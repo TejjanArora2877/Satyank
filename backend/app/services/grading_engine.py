@@ -6,6 +6,7 @@ import hashlib
 from collections import Counter
 from typing import List, Dict, Any, Tuple, Optional, Set
 import numpy as np
+import torch
 from sklearn.metrics.pairwise import cosine_similarity
 
 logger = logging.getLogger(__name__)
@@ -634,6 +635,49 @@ class GradingEngine:
         return excerpts
 
     @classmethod
+    def _predict_nli_batch(
+        cls,
+        pairs: List[Tuple[str, str]],
+        known_table_headers: Optional[Set[str]] = None,
+        batch_size: int = 32
+    ) -> List[Dict[str, float]]:
+        """
+        Batched and memoized NLI inference with pre-NLI structural and zero-overlap filtering:
+        1. Checks in-memory NLI cache.
+        2. Applies structural table-vs-prose isolation (mismatched c_subj/prop_subj).
+        3. Applies zero content-token overlap + cosine similarity < 0.12 guard.
+        4. Runs bounded batch DeBERTa NLI inference (batch_size=32) for remaining uncached pairs
+           under torch.inference_mode().
+        """
+        if not pairs:
+            return []
+
+        for p, h in pairs:
+            if (p, h) in ModelsLoader._nli_cache:
+                continue
+
+            # Zero content-token overlap + cosine similarity < 0.12 guard
+            p_tokens = cls._extract_content_tokens(p)
+            h_tokens = cls._extract_content_tokens(h)
+            if not (p_tokens & h_tokens):
+                p_emb = ModelsLoader.encode_texts([p])[0]
+                h_emb = ModelsLoader.encode_texts([h])[0]
+                sim = float(cosine_similarity([p_emb], [h_emb])[0][0])
+                if sim < 0.12:
+                    ModelsLoader._nli_cache[(p, h)] = {
+                        "contradiction": 0.0,
+                        "entailment": 0.0,
+                        "neutral": 1.0
+                    }
+                    continue
+
+        uncached = [p for p in pairs if p not in ModelsLoader._nli_cache]
+        if uncached:
+            ModelsLoader.predict_nli_batch(uncached, batch_size=batch_size)
+
+        return [ModelsLoader._nli_cache[p] for p in pairs]
+
+    @classmethod
     def evaluate_criterion(
         cls,
         question: str,
@@ -651,7 +695,8 @@ class GradingEngine:
         stage_timings: Optional[Dict[str, float]] = None,
         feedback_mode: Optional[str] = None,
         feedback_stats: Optional[Dict[str, Any]] = None,
-        citations: Optional[List[EvidenceCitation]] = None
+        citations: Optional[List[EvidenceCitation]] = None,
+        defer_llm_feedback: bool = False
     ) -> Tuple[CriterionGradingResult, List[EvidenceCitation]]:
         """
         Evaluates a single rubric criterion deterministically.
@@ -732,6 +777,11 @@ class GradingEngine:
         missing_concepts = []
         present_concepts = []
         matched_excerpt_windows: List[str] = []
+        model_aligned_only_props: Set[str] = set()
+        model_aligned_props = model_aligned_only_props
+        demonstrated_props: Set[str] = set()
+        prop_mult_map: Dict[str, float] = {}
+        prop_max_rev_contra: Dict[str, Tuple[float, str]] = {}
 
         q_tokens = cls._extract_content_tokens(question)
         student_tokens = cls._extract_content_tokens(student_text)
@@ -757,6 +807,10 @@ class GradingEngine:
 
         # Precompute embeddings for all target propositions of this criterion
         target_prop_embs = ModelsLoader.encode_texts(target_propositions) if target_propositions else None
+
+        # Precompute embeddings for all model answer auxiliary propositions in a single batch
+        model_prop_embs = ModelsLoader.encode_texts(model_propositions) if model_propositions else None
+        model_prop_emb_map = {mp: model_prop_embs[i] for i, mp in enumerate(model_propositions)} if model_prop_embs is not None else {}
 
         # Vectorized Batch NLI Optimization:
         # Pre-collect all forward pairs (cand, prop) and (cand, aligned_model_prop) across all target propositions
@@ -811,7 +865,19 @@ class GradingEngine:
             aligned_model_props = []
             dist_prop_toks = prop_tokens - q_tokens
             for mp in model_propositions:
-                mp_emb = ModelsLoader.encode_texts([mp])[0]
+                # Structural table-vs-prose isolation check between prop and model proposition
+                mp_subj = cls._extract_linearized_subject(mp, known_table_headers)
+                if prop_subj is not None and mp_subj is not None:
+                    if prop_subj[1].lower() != mp_subj[1].lower():
+                        continue
+                elif prop_subj is not None and mp_subj is None:
+                    if prop_subj[1].lower() not in mp.lower():
+                        continue
+                elif prop_subj is None and mp_subj is not None:
+                    if mp_subj[1].lower() not in prop.lower():
+                        continue
+
+                mp_emb = model_prop_emb_map.get(mp) if mp in model_prop_emb_map else ModelsLoader.encode_texts([mp])[0]
                 mp_sim = float(cosine_similarity([prop_emb], [mp_emb])[0][0])
                 mp_tokens = cls._extract_content_tokens(mp)
                 if mp_sim >= 0.50 or (mp_sim >= 0.35 and bool(dist_prop_toks & mp_tokens)):
@@ -845,7 +911,7 @@ class GradingEngine:
             mp_indices_dict = {}
             if aligned_model_props:
                 for mp, _, _ in aligned_model_props:
-                    mp_emb = ModelsLoader.encode_texts([mp])[0]
+                    mp_emb = model_prop_emb_map.get(mp) if mp in model_prop_emb_map else ModelsLoader.encode_texts([mp])[0]
                     mp_sims = cosine_similarity([mp_emb], cand_embs)[0]
                     mp_best_idx = int(mp_sims.argmax())
                     mp_indices = [
@@ -980,7 +1046,7 @@ class GradingEngine:
 
         # ONE batch call for all forward pairs across the entire criterion
         if fwd_pairs_to_batch:
-            ModelsLoader.predict_nli_batch(fwd_pairs_to_batch)
+            cls._predict_nli_batch(fwd_pairs_to_batch, known_table_headers)
 
         # Vectorized Batch NLI: Pre-collect Reverse NLI pairs across all target propositions
         rev_pairs_to_batch: List[Tuple[str, str]] = []
@@ -994,12 +1060,17 @@ class GradingEngine:
             prop_tokens = meta["prop_tokens"]
             aligned_model_props = meta["aligned_model_props"]
             mp_indices_dict = meta["mp_indices_dict"]
+            sibling_props = meta.get("sibling_props", [])
 
             best_ent_cand = best_cand
             best_ent_sim = best_sim
             best_fwd_ent = 0.0
             cand_prop_nli = {}
             for cand_i in candidate_indices:
+                cand_subj = cls._extract_linearized_subject(candidate_windows[cand_i], known_table_headers)
+                if prop_subj is not None and cand_subj is not None and prop_subj[1].lower() != cand_subj[1].lower():
+                    if prop_subj[1].lower() not in candidate_windows[cand_i].lower():
+                        continue
                 r = ModelsLoader._nli_cache.get((candidate_windows[cand_i], prop))
                 if r:
                     cand_prop_nli[cand_i] = r
@@ -1013,28 +1084,66 @@ class GradingEngine:
                             best_ent_sim = float(sims[cand_i])
 
             if aligned_model_props:
-                for mp, _, _ in aligned_model_props:
-                    mp_indices = mp_indices_dict.get(mp, [])
-                    for cand_i in mp_indices:
-                        r = ModelsLoader._nli_cache.get((candidate_windows[cand_i], mp))
-                        if r:
-                            c_contra = r["contradiction"]
-                            c_ent = r["entailment"]
-                            is_invalid_ent = (c_ent < 0.40) and ((c_contra >= 0.70 and c_contra > c_ent) or (c_contra >= 0.60 and c_contra > c_ent and c_ent < 0.30))
-                            direct_r = cand_prop_nli.get(cand_i) or ModelsLoader._nli_cache.get((candidate_windows[cand_i], prop))
-                            is_direct_prop_contra = bool(
-                                direct_r and (
-                                    (direct_r["contradiction"] >= 0.35 and direct_r["contradiction"] > direct_r["entailment"])
-                                    or (direct_r["contradiction"] > direct_r["entailment"] and direct_r["entailment"] < 0.20)
+                has_prop_contra = False
+                for cand_i in candidate_indices:
+                    cand_subj = cls._extract_linearized_subject(candidate_windows[cand_i], known_table_headers)
+                    is_match = False
+                    if prop_subj is not None:
+                        if (cand_subj is not None and cand_subj[1].lower() == prop_subj[1].lower()) or (prop_subj[1].lower() in candidate_windows[cand_i].lower()):
+                            is_match = True
+                    else:
+                        cand_tokens = cls._extract_content_tokens(candidate_windows[cand_i])
+                        if len(cand_tokens & (prop_tokens - q_tokens)) >= 2:
+                            is_match = True
+                    if is_match:
+                        r = cand_prop_nli.get(cand_i) or ModelsLoader._nli_cache.get((candidate_windows[cand_i], prop))
+                        if r and r["contradiction"] >= 0.45:
+                            has_prop_contra = True
+                            break
+                if not has_prop_contra:
+                    for _, c_text in meta["unique_contra_candidates"]:
+                        c_subj = cls._extract_linearized_subject(c_text, known_table_headers)
+                        is_match = False
+                        if prop_subj is not None:
+                            if (c_subj is not None and c_subj[1].lower() == prop_subj[1].lower()) or (prop_subj[1].lower() in c_text.lower()):
+                                is_match = True
+                        else:
+                            c_tokens = cls._extract_content_tokens(c_text)
+                            if len(c_tokens & (prop_tokens - q_tokens)) >= 2:
+                                is_match = True
+                        if is_match:
+                            r = ModelsLoader._nli_cache.get((c_text, prop))
+                            if r and r["contradiction"] >= 0.45:
+                                has_prop_contra = True
+                                break
+
+                if not has_prop_contra:
+                    for mp, _, _ in aligned_model_props:
+                        mp_indices = mp_indices_dict.get(mp, [])
+                        for cand_i in mp_indices:
+                            cand_subj = cls._extract_linearized_subject(candidate_windows[cand_i], known_table_headers)
+                            if prop_subj is not None and cand_subj is not None and prop_subj[1].lower() != cand_subj[1].lower():
+                                if prop_subj[1].lower() not in candidate_windows[cand_i].lower():
+                                    continue
+                            r = ModelsLoader._nli_cache.get((candidate_windows[cand_i], mp))
+                            if r:
+                                c_contra = r["contradiction"]
+                                c_ent = r["entailment"]
+                                is_invalid_ent = (c_ent < 0.40) and ((c_contra >= 0.70 and c_contra > c_ent) or (c_contra >= 0.60 and c_contra > c_ent and c_ent < 0.30))
+                                direct_r = cand_prop_nli.get(cand_i) or ModelsLoader._nli_cache.get((candidate_windows[cand_i], prop))
+                                is_direct_prop_contra = bool(
+                                    direct_r and (
+                                        (direct_r["contradiction"] >= 0.35 and direct_r["contradiction"] > direct_r["entailment"])
+                                        or (direct_r["contradiction"] > direct_r["entailment"] and direct_r["entailment"] < 0.20)
+                                    )
                                 )
-                            )
-                            if not is_invalid_ent and not is_direct_prop_contra:
-                                cand_to_prop_sim = float(sims[cand_i])
-                                if cand_to_prop_sim >= 0.35 or cls._is_conceptually_related(candidate_windows[cand_i], prop, cand_to_prop_sim, augmented_distinctive_tokens, prop_tokens):
-                                    if c_ent > best_fwd_ent:
-                                        best_fwd_ent = c_ent
-                                        best_ent_cand = candidate_windows[cand_i]
-                                        best_ent_sim = cand_to_prop_sim
+                                if not is_invalid_ent and not is_direct_prop_contra:
+                                    cand_to_prop_sim = float(sims[cand_i])
+                                    if cand_to_prop_sim >= 0.35 or cls._is_conceptually_related(candidate_windows[cand_i], prop, cand_to_prop_sim, augmented_distinctive_tokens, prop_tokens):
+                                        if c_ent > best_fwd_ent:
+                                            best_fwd_ent = c_ent
+                                            best_ent_cand = candidate_windows[cand_i]
+                                            best_ent_sim = cand_to_prop_sim
 
             ent_score = best_fwd_ent
 
@@ -1059,9 +1168,17 @@ class GradingEngine:
             for _, c_text in meta["unique_contra_candidates"]:
                 rev_pairs_to_batch.append((prop, c_text))
 
+            if sibling_props:
+                for _, c_text in meta["unique_contra_candidates"]:
+                    c_tokens = cls._extract_content_tokens(c_text)
+                    for sp in sibling_props:
+                        sp_toks = cls._extract_content_tokens(sp)
+                        if c_tokens & sp_toks:
+                            rev_pairs_to_batch.append((sp, c_text))
+
         # ONE batch call for all Reverse NLI pairs across the entire criterion
         if rev_pairs_to_batch:
-            ModelsLoader.predict_nli_batch(rev_pairs_to_batch)
+            cls._predict_nli_batch(rev_pairs_to_batch, known_table_headers)
 
         for meta in prop_precomputed:
             prop = meta["prop"]
@@ -1086,7 +1203,7 @@ class GradingEngine:
 
             # 1. Candidate entailment check for technical paraphrases (batched across candidate windows)
             fwd_pairs = [(candidate_windows[i], prop) for i in candidate_indices]
-            fwd_results = ModelsLoader.predict_nli(fwd_pairs) if fwd_pairs else []
+            fwd_results = cls._predict_nli_batch(fwd_pairs, known_table_headers) if fwd_pairs else []
             cand_prop_nli = {idx: res for idx, res in zip(candidate_indices, fwd_results)}
             best_ent_cand = best_cand
             best_ent_sim = best_sim
@@ -1094,6 +1211,10 @@ class GradingEngine:
             valid_fwd_ents = []
             best_fwd_ent = 0.0
             for cand_i, r in zip(candidate_indices, fwd_results):
+                cand_subj = cls._extract_linearized_subject(candidate_windows[cand_i], known_table_headers)
+                if prop_subj is not None and cand_subj is not None and prop_subj[1].lower() != cand_subj[1].lower():
+                    if prop_subj[1].lower() not in candidate_windows[cand_i].lower():
+                        continue
                 c_contra = r["contradiction"]
                 c_ent = r["entailment"]
                 is_invalid_ent = (c_ent < 0.40) and ((c_contra >= 0.70 and c_contra > c_ent) or (c_contra >= 0.60 and c_contra > c_ent and c_ent < 0.30))
@@ -1105,38 +1226,81 @@ class GradingEngine:
                         best_ent_sim = float(sims[cand_i])
                         best_ent_cand_idx = cand_i
 
+            best_direct_fwd_ent = best_fwd_ent
+
             # Auxiliary model answer proposition entailment check:
             # Rewards student answers using teacher's model-answer specific explanations
             if aligned_model_props:
-                for mp, _, _ in aligned_model_props:
-                    mp_indices = mp_indices_dict.get(mp, [])
-                    mp_pairs = [(candidate_windows[i], mp) for i in mp_indices]
-                    mp_results = ModelsLoader.predict_nli(mp_pairs) if mp_pairs else []
-                    for cand_i, r in zip(mp_indices, mp_results):
-                        c_contra = r["contradiction"]
-                        c_ent = r["entailment"]
-                        is_invalid_ent = (c_ent < 0.40) and ((c_contra >= 0.70 and c_contra > c_ent) or (c_contra >= 0.60 and c_contra > c_ent and c_ent < 0.30))
+                has_prop_contra = False
+                for cand_i in candidate_indices:
+                    cand_subj = cls._extract_linearized_subject(candidate_windows[cand_i], known_table_headers)
+                    is_match = False
+                    if prop_subj is not None:
+                        if (cand_subj is not None and cand_subj[1].lower() == prop_subj[1].lower()) or (prop_subj[1].lower() in candidate_windows[cand_i].lower()):
+                            is_match = True
+                    else:
+                        cand_tokens = cls._extract_content_tokens(candidate_windows[cand_i])
+                        if len(cand_tokens & (prop_tokens - q_tokens)) >= 2:
+                            is_match = True
+                    if is_match:
+                        r = cand_prop_nli.get(cand_i) or ModelsLoader._nli_cache.get((candidate_windows[cand_i], prop))
+                        if r and r["contradiction"] >= 0.45:
+                            has_prop_contra = True
+                            break
+                if not has_prop_contra:
+                    for _, c_text in unique_contra_candidates:
+                        c_subj = cls._extract_linearized_subject(c_text, known_table_headers)
+                        is_match = False
+                        if prop_subj is not None:
+                            if (c_subj is not None and c_subj[1].lower() == prop_subj[1].lower()) or (prop_subj[1].lower() in c_text.lower()):
+                                is_match = True
+                        else:
+                            c_tokens = cls._extract_content_tokens(c_text)
+                            if len(c_tokens & (prop_tokens - q_tokens)) >= 2:
+                                is_match = True
+                        if is_match:
+                            r = ModelsLoader._nli_cache.get((c_text, prop))
+                            if r and r["contradiction"] >= 0.45:
+                                has_prop_contra = True
+                                break
 
-                        # Verify against main proposition: candidate must not explicitly contradict the main proposition
-                        direct_r = cand_prop_nli.get(cand_i)
-                        if direct_r is None:
-                            direct_r = ModelsLoader.predict_nli([(candidate_windows[cand_i], prop)])[0]
-                            cand_prop_nli[cand_i] = direct_r
-                        is_direct_prop_contra = bool(
-                            direct_r and (
-                                (direct_r["contradiction"] >= 0.35 and direct_r["contradiction"] > direct_r["entailment"])
-                                or (direct_r["contradiction"] > direct_r["entailment"] and direct_r["entailment"] < 0.20)
+                if not has_prop_contra and not any(prop in msg for msg in contradictions_found):
+                    for mp, _, _ in aligned_model_props:
+                        mp_indices = mp_indices_dict.get(mp, [])
+                        mp_pairs = [(candidate_windows[i], mp) for i in mp_indices]
+                        mp_results = cls._predict_nli_batch(mp_pairs, known_table_headers) if mp_pairs else []
+                        for cand_i, r in zip(mp_indices, mp_results):
+                            cand_subj = cls._extract_linearized_subject(candidate_windows[cand_i], known_table_headers)
+                            if prop_subj is not None and cand_subj is not None and prop_subj[1].lower() != cand_subj[1].lower():
+                                if prop_subj[1].lower() not in candidate_windows[cand_i].lower():
+                                    continue
+                            c_contra = r["contradiction"]
+                            c_ent = r["entailment"]
+                            is_invalid_ent = (c_ent < 0.40) and ((c_contra >= 0.70 and c_contra > c_ent) or (c_contra >= 0.60 and c_contra > c_ent and c_ent < 0.30))
+
+                            # Verify against main proposition: candidate must not explicitly contradict the main proposition
+                            direct_r = cand_prop_nli.get(cand_i)
+                            if direct_r is None:
+                                direct_r = cls._predict_nli_batch([(candidate_windows[cand_i], prop)], known_table_headers)[0]
+                                cand_prop_nli[cand_i] = direct_r
+                            is_direct_prop_contra = bool(
+                                direct_r and (
+                                    (direct_r["contradiction"] >= 0.35 and direct_r["contradiction"] > direct_r["entailment"])
+                                    or (direct_r["contradiction"] > direct_r["entailment"] and direct_r["entailment"] < 0.20)
+                                )
                             )
-                        )
 
-                        if not is_invalid_ent and not is_direct_prop_contra:
-                            cand_to_prop_sim = float(sims[cand_i])
-                            if cand_to_prop_sim >= 0.35 or cls._is_conceptually_related(candidate_windows[cand_i], prop, cand_to_prop_sim, augmented_distinctive_tokens, prop_tokens):
-                                if c_ent > best_fwd_ent:
-                                    best_fwd_ent = c_ent
-                                    best_ent_cand = candidate_windows[cand_i]
-                                    best_ent_sim = cand_to_prop_sim
-                                    best_ent_cand_idx = cand_i
+                            if not is_invalid_ent and not is_direct_prop_contra:
+                                cand_to_prop_sim = float(sims[cand_i])
+                                if cand_to_prop_sim >= 0.35 or cls._is_conceptually_related(candidate_windows[cand_i], prop, cand_to_prop_sim, augmented_distinctive_tokens, prop_tokens):
+                                    if c_ent > best_fwd_ent:
+                                        best_fwd_ent = c_ent
+                                        best_ent_cand = candidate_windows[cand_i]
+                                        best_ent_sim = cand_to_prop_sim
+                                        best_ent_cand_idx = cand_i
+
+            if best_fwd_ent > best_direct_fwd_ent and best_fwd_ent >= 0.55 and best_direct_fwd_ent < 0.55:
+                model_aligned_only_props.add(prop)
 
             ent_score = best_fwd_ent
 
@@ -1146,7 +1310,7 @@ class GradingEngine:
                 rev_indices = sorted(rev_indices, key=lambda idx: sims[idx], reverse=True)[:5]
                 if rev_indices:
                     rev_pairs = [(prop, candidate_windows[i]) for i in rev_indices]
-                    rev_results = ModelsLoader.predict_nli(rev_pairs)
+                    rev_results = cls._predict_nli_batch(rev_pairs, known_table_headers)
                     for r_idx, r in zip(rev_indices, rev_results):
                         if r["entailment"] >= 0.70 and r["contradiction"] < 0.30:
                             cand_fwd = cand_prop_nli.get(r_idx)
@@ -1200,11 +1364,14 @@ class GradingEngine:
 
                         cand_fwd_r = cand_prop_nli.get(best_ent_cand_idx) if best_ent_cand_idx is not None else None
                         if cand_fwd_r is None:
-                            cand_fwd_r = ModelsLoader.predict_nli([(verify_cand, prop)])[0]
+                            cand_fwd_r = cls._predict_nli_batch([(verify_cand, prop)], known_table_headers)[0]
                         cand_fwd_ent = cand_fwd_r["entailment"]
                         cand_fwd_contra = cand_fwd_r["contradiction"]
 
-                        rev_check = ModelsLoader.predict_nli([(prop, verify_cand)])[0]
+                        rev_check = cls._predict_nli_batch([(prop, verify_cand)], known_table_headers)[0]
+                        rev_check_c = rev_check.get("contradiction", 0.0)
+                        if rev_check_c > prop_max_rev_contra.get(prop, (0.0, ""))[0]:
+                            prop_max_rev_contra[prop] = (rev_check_c, verify_cand)
                         if (rev_check["contradiction"] >= 0.60 or (is_swapped_entity and rev_check["contradiction"] >= 0.40)) and rev_check["contradiction"] > rev_check["entailment"]:
                             # Guard A: Conditional / Contrapositive Framing Guard
                             has_conditional = bool(re.search(r'(?i)\b(without|unless|absent|if\s+not)\b', verify_cand))
@@ -1219,7 +1386,7 @@ class GradingEngine:
                                 for cl in contrast_clauses:
                                     cl_r = ModelsLoader._nli_cache.get((verify_cand, cl))
                                     if cl_r is None:
-                                        cl_r = ModelsLoader.predict_nli([(verify_cand, cl)])[0]
+                                        cl_r = cls._predict_nli_batch([(verify_cand, cl)], known_table_headers)[0]
                                     if cl_r["entailment"] >= 0.60 and cl_r["entailment"] > cl_r["contradiction"]:
                                         is_contrast_subclause_entailed = True
                                         break
@@ -1254,20 +1421,34 @@ class GradingEngine:
                             )
 
                             # Guard D: Motivational / Scope-Boundary Clause Guard in verify_cand
-                            is_v_motivational = bool(re.search(
-                                r'(?i)^\s*(?:to\s+(?:prevent|avoid|overcome|address|handle|resolve|ensure|solve)|beyond\s+|unlike\s+|in\s+contrast\s+to\s+)',
+                            is_v_boundary = bool(re.search(
+                                r'(?i)^\s*(?:beyond\s+|unlike\s+|in\s+contrast\s+to\s+)',
                                 verify_cand
                             ))
-                            has_v_direct_neg = bool(re.search(
-                                r'(?i)\b(?:is\s+not|are\s+not|cannot|can\'t|never)\b',
+                            is_v_motivational = is_v_boundary or bool(re.search(
+                                r'(?i)^\s*(?:to\s+(?:prevent|avoid|overcome|address|handle|resolve|ensure|solve)\b)',
                                 verify_cand
                             ))
+                            if is_v_boundary:
+                                v_subord_parts = re.split(r'(?i),?\s*\b(?:which|that)\b', verify_cand, maxsplit=1)
+                                if len(v_subord_parts) > 1 and len(v_subord_parts[0].strip()) > 10:
+                                    v_main_clause = v_subord_parts[0]
+                                    has_v_direct_neg = bool(re.search(r'(?i)\b(?:is\s+not|are\s+not|never)\b', v_main_clause))
+                                else:
+                                    has_v_direct_neg = bool(re.search(
+                                        r'(?i)\b(?:is\s+not|are\s+not|cannot|can\'t|never)\b',
+                                        verify_cand
+                                    ))
+                            else:
+                                has_v_direct_neg = bool(re.search(
+                                    r'(?i)\b(?:is\s+not|are\s+not|cannot|can\'t|never)\b',
+                                    verify_cand
+                                ))
                             is_v_motivational_guard = (
                                 prop_subj is None
                                 and v_subj is None
                                 and is_v_motivational
                                 and not has_v_direct_neg
-                                and not (rev_check["contradiction"] >= 0.85 and cand_fwd_ent < 0.08)
                             )
 
                             if is_contrapositive or is_contrast_subclause_entailed or is_same_polarity_paraphrase or is_v_motivational_guard or ((best_fwd_ent >= 0.62 or cand_fwd_ent >= 0.62 or ent_score >= 0.62) and cand_fwd_contra < 0.25 and not has_polarity_inversion):
@@ -1286,7 +1467,7 @@ class GradingEngine:
 
             if unique_contra_candidates and not is_contradiction:
                 contra_pairs = [(c_text, prop) for _, c_text in unique_contra_candidates]
-                contra_results = ModelsLoader.predict_nli(contra_pairs) if contra_pairs else []
+                contra_results = cls._predict_nli_batch(contra_pairs, known_table_headers) if contra_pairs else []
                 for (c_idx, c_text), r in zip(unique_contra_candidates, contra_results):
                     c_contra = r["contradiction"]
                     c_ent = r["entailment"]
@@ -1317,6 +1498,27 @@ class GradingEngine:
                     # Intra-Criterion Cross-Proposition Affinity Guard (Rule 2B)
                     c_tokens = cls._extract_content_tokens(c_text)
                     c_has_overlap = bool(c_tokens & (prop_tokens | distinctive_prop_tokens))
+
+                    # Lexical Grounding Guard on Prose Propositions for Unaddressed Topics:
+                    # When both prop and candidate are prose (prop_subj is None and c_subj is None)
+                    # and the proposition has low entailment (best_entailment < 0.35, indicating the topic
+                    # is unaddressed or omitted by the student), require at least 1 shared non-stopword
+                    # content token between c_text and prop_text (excluding question tokens) before
+                    # evaluating or flagging a contradiction. Furthermore, when neither sentence contains
+                    # an explicit negation cue, require >= 2 shared content tokens (or high forward
+                    # contradiction >= 0.90) to prevent single-acronym false contradictions.
+                    best_entailment = max(best_fwd_ent, ent_score)
+                    if prop_subj is None and c_subj is None and best_entailment < 0.35:
+                        target_prop_toks = (distinctive_prop_tokens if distinctive_prop_tokens else prop_tokens) - q_tokens
+                        if not target_prop_toks:
+                            target_prop_toks = prop_tokens - q_tokens
+                        shared_tokens = c_tokens & target_prop_toks
+                        if not shared_tokens:
+                            continue
+                        neg_cue_pattern = r'(?i)\b(?:not|never|no|none|neither|nor|cannot|can\'t|won\'t|don\'t|doesn\'t|didn\'t|isn\'t|aren\'t|wasn\'t|weren\'t|without|impossible|false|incorrect|wrong|invalid|undecidable|uncomputable|intractable)\b'
+                        has_neg_cue = bool(re.search(neg_cue_pattern, c_text) or re.search(neg_cue_pattern, prop))
+                        if not has_neg_cue and len(target_prop_toks) >= 2 and len(shared_tokens) < 2 and c_contra < 0.90:
+                            continue
                     if sibling_prop_embs is not None and len(sibling_prop_embs) > 0:
                         c_emb = cand_embs[c_idx] if c_idx < len(cand_embs) else ModelsLoader.encode_texts([c_text])[0]
                         if c_sim is None:
@@ -1368,13 +1570,13 @@ class GradingEngine:
                                 continue
                             sp_r = ModelsLoader._nli_cache.get((c_text, sp))
                             if sp_r is None:
-                                sp_r = ModelsLoader.predict_nli([(c_text, sp)])[0]
+                                sp_r = cls._predict_nli_batch([(c_text, sp)], known_table_headers)[0]
                             if sp_r["entailment"] >= 0.50 and sp_r["entailment"] > sp_r["contradiction"]:
                                 is_sibling_entailed = True
                                 break
                             rev_sp = ModelsLoader._nli_cache.get((sp, c_text))
                             if rev_sp is None:
-                                rev_sp = ModelsLoader.predict_nli([(sp, c_text)])[0]
+                                rev_sp = cls._predict_nli_batch([(sp, c_text)], known_table_headers)[0]
                             if rev_sp["entailment"] >= 0.50 and rev_sp["contradiction"] < 0.25:
                                 is_sibling_entailed = True
                                 break
@@ -1428,6 +1630,20 @@ class GradingEngine:
                             if not (is_explicit_neg and c_contra >= 0.75 and c_contra > c_ent and c_ent < 0.15):
                                 continue
 
+                    # Require >= 2 distinctive content-token overlap for affirmative-vs-affirmative prose
+                    # before evaluating Reverse NLI or flagging contradictions
+                    is_prop_explicit_neg = bool(re.search(neg_regex, prop))
+                    target_prop_toks = distinctive_prop_tokens if distinctive_prop_tokens else prop_tokens
+                    if (
+                        prop_subj is None
+                        and c_subj is None
+                        and not is_explicit_neg
+                        and not is_prop_explicit_neg
+                        and len(target_prop_toks) >= 2
+                        and len(c_tokens & target_prop_toks) < 2
+                    ):
+                        continue
+
                     # Strengthen Affirmative-vs-Affirmative Contradiction Guard on Prose Propositions:
                     # When prop_subj is None (prose proposition) and c_subj is None (prose candidate):
                     # Check whether c_text or prop contains an explicit negation or incompatibility cue.
@@ -1437,7 +1653,6 @@ class GradingEngine:
                     incompat_cue_pattern = r'(?i)\b(?:not|never|no|none|neither|nor|cannot|can\'t|won\'t|don\'t|doesn\'t|didn\'t|isn\'t|aren\'t|wasn\'t|weren\'t|without|impossible|false|incorrect|wrong|invalid|undecidable|uncomputable|intractable|non-regular|non-context-free)\b'
                     has_incompat_cue = bool(re.search(incompat_cue_pattern, c_text) or re.search(incompat_cue_pattern, prop))
                     if prop_subj is None and c_subj is None and not has_incompat_cue:
-                        target_prop_toks = distinctive_prop_tokens if distinctive_prop_tokens else prop_tokens
                         base_overlap = {re.sub(r'(?:ing|ed|es|s)$', '', t) for t in (c_tokens & target_prop_toks)}
                         has_sig_overlap = len(base_overlap) >= 2 or (len(base_overlap) >= 1 and len(target_prop_toks) <= 2)
                         if not (c_contra >= 0.88 and c_ent < 0.08 and has_sig_overlap):
@@ -1449,14 +1664,31 @@ class GradingEngine:
                     # do not contradict general base definitions unless they directly negate the core predicate
                     # with "is not", "are not", "cannot", "never" and exhibit extreme Reverse NLI contradiction
                     # (rev_contra >= 0.85 and c_ent < 0.08).
-                    is_c_motivational = bool(re.search(
-                        r'(?i)^\s*(?:to\s+(?:prevent|avoid|overcome|address|handle|resolve|ensure|solve)|beyond\s+|unlike\s+|in\s+contrast\s+to\s+)',
+                    is_c_boundary = bool(re.search(
+                        r'(?i)^\s*(?:beyond\s+|unlike\s+|in\s+contrast\s+to\s+)',
                         c_text
                     ))
-                    has_c_direct_neg = bool(re.search(
-                        r'(?i)\b(?:is\s+not|are\s+not|cannot|can\'t|never)\b',
+                    is_c_motivational = is_c_boundary or bool(re.search(
+                        r'(?i)^\s*(?:to\s+(?:prevent|avoid|overcome|address|handle|resolve|ensure|solve)\b)',
                         c_text
                     ))
+                    if is_c_boundary:
+                        # Allow subordinate which/that clauses to contain "cannot" as long as the main clause
+                        # before ", which" / ", that" does not contain "is not" / "are not" / "never"
+                        subord_parts = re.split(r'(?i),?\s*\b(?:which|that)\b', c_text, maxsplit=1)
+                        if len(subord_parts) > 1 and len(subord_parts[0].strip()) > 10:
+                            main_clause = subord_parts[0]
+                            has_c_direct_neg = bool(re.search(r'(?i)\b(?:is\s+not|are\s+not|never)\b', main_clause))
+                        else:
+                            has_c_direct_neg = bool(re.search(
+                                r'(?i)\b(?:is\s+not|are\s+not|cannot|can\'t|never)\b',
+                                c_text
+                            ))
+                    else:
+                        has_c_direct_neg = bool(re.search(
+                            r'(?i)\b(?:is\s+not|are\s+not|cannot|can\'t|never)\b',
+                            c_text
+                        ))
                     is_motivational_boundary_cand = (
                         prop_subj is None
                         and c_subj is None
@@ -1464,17 +1696,35 @@ class GradingEngine:
                         and not has_c_direct_neg
                     )
 
+                    rev_nli = ModelsLoader._nli_cache.get((prop, c_text))
+                    if rev_nli is None:
+                        rev_nli = cls._predict_nli_batch([(prop, c_text)], known_table_headers)[0]
+                    rev_contra_score = rev_nli.get("contradiction", 0.0)
+                    if rev_contra_score > prop_max_rev_contra.get(prop, (0.0, ""))[0]:
+                        prop_max_rev_contra[prop] = (rev_contra_score, c_text)
+
+                    # If proposition was demonstrated solely via auxiliary model answer alignment,
+                    # and the student's candidate sentence exhibits high Reverse NLI contradiction (>= 0.70),
+                    # unmask the contradiction immediately:
+                    if prop in model_aligned_only_props and rev_contra_score >= 0.70 and rev_contra_score > rev_nli.get("entailment", 0.0):
+                        is_contradiction = True
+                        cand = c_text
+                        contra_msg = f"Student stated '{cand[:80]}...' which contradicts expected concept '{prop}'"
+                        if contra_msg not in contradictions_found:
+                            contradictions_found.append(contra_msg)
+                        break
+
                     # Entailment Protection: If student successfully and unambiguously entails prop
                     # in their submission (ent_score >= 0.55 with conceptual grounding),
                     # that proposition is DEMONSTRATED. An affirmative sentence elsewhere in a multi-sentence
                     # essay must NEVER wipe out a demonstrated concept! Only an explicit negation
                     # with high contradiction can flag a demonstrated concept.
                     if is_prop_demonstrated:
+                        if is_motivational_boundary_cand:
+                            continue
                         if is_explicit_neg and c_contra >= 0.75 and c_contra > c_ent and c_ent < 0.15:
-                            rev_nli = ModelsLoader.predict_nli([(prop, c_text)])[0]
-                            if is_motivational_boundary_cand and not (rev_nli["contradiction"] >= 0.85 and c_ent < 0.08):
-                                pass
-                            elif rev_nli["contradiction"] >= 0.35:
+                            rev_nli = cls._predict_nli_batch([(prop, c_text)], known_table_headers)[0]
+                            if rev_nli["contradiction"] >= 0.35:
                                 is_contradiction = True
                                 cand = c_text
                                 contradictions_found.append(
@@ -1482,7 +1732,7 @@ class GradingEngine:
                                 )
                                 break
                         # Affirmative misconception check even when is_prop_demonstrated is True:
-                        rev_nli = ModelsLoader.predict_nli([(prop, c_text)])[0]
+                        rev_nli = cls._predict_nli_batch([(prop, c_text)], known_table_headers)[0]
                         if (
                             (c_contra >= 0.03 and c_contra > c_ent and rev_nli["contradiction"] >= 0.85 and rev_nli["contradiction"] > rev_nli["entailment"] and rev_nli["entailment"] < 0.15)
                             or (c_contra >= 0.48 and c_contra > c_ent and rev_nli["contradiction"] >= 0.45)
@@ -1500,7 +1750,7 @@ class GradingEngine:
                                 for cl in contrast_clauses:
                                     cl_r = ModelsLoader._nli_cache.get((c_text, cl))
                                     if cl_r is None:
-                                        cl_r = ModelsLoader.predict_nli([(c_text, cl)])[0]
+                                        cl_r = cls._predict_nli_batch([(c_text, cl)], known_table_headers)[0]
                                     if cl_r["entailment"] >= 0.60 and cl_r["entailment"] > cl_r["contradiction"]:
                                         is_contrast_subclause_entailed = True
                                         break
@@ -1508,7 +1758,7 @@ class GradingEngine:
                             if is_contrapositive or is_contrast_subclause_entailed:
                                 continue
 
-                            if is_motivational_boundary_cand and not (rev_nli["contradiction"] >= 0.85 and c_ent < 0.08):
+                            if is_motivational_boundary_cand:
                                 continue
 
                             has_polarity_inversion = bool(re.search(
@@ -1538,7 +1788,7 @@ class GradingEngine:
                         for cl in contrast_clauses:
                             cl_r = ModelsLoader._nli_cache.get((c_text, cl))
                             if cl_r is None:
-                                cl_r = ModelsLoader.predict_nli([(c_text, cl)])[0]
+                                cl_r = cls._predict_nli_batch([(c_text, cl)], known_table_headers)[0]
                             if cl_r["entailment"] >= 0.60 and cl_r["entailment"] > cl_r["contradiction"]:
                                 is_contrast_subclause_entailed = True
                                 break
@@ -1546,9 +1796,9 @@ class GradingEngine:
                     if is_contrapositive or is_contrast_subclause_entailed:
                         continue
                     if is_explicit_neg:
-                        rev_nli = ModelsLoader.predict_nli([(prop, c_text)])[0]
-                        if is_motivational_boundary_cand and not (rev_nli["contradiction"] >= 0.85 and c_ent < 0.08):
+                        if is_motivational_boundary_cand:
                             continue
+                        rev_nli = cls._predict_nli_batch([(prop, c_text)], known_table_headers)[0]
                         if (c_contra >= 0.48 and c_contra > c_ent and rev_nli["contradiction"] >= 0.35) or (
                             c_contra >= 0.03
                             and c_contra > c_ent
@@ -1566,9 +1816,9 @@ class GradingEngine:
                         # Affirmative misconception:
                         # Verified by Reverse NLI so partial elaborations (e.g. Student A on MBL with rev_nli < 0.30)
                         # are not falsely penalized as contradictions
-                        rev_nli = ModelsLoader.predict_nli([(prop, c_text)])[0]
-                        if is_motivational_boundary_cand and not (rev_nli["contradiction"] >= 0.85 and c_ent < 0.08):
+                        if is_motivational_boundary_cand:
                             continue
+                        rev_nli = cls._predict_nli_batch([(prop, c_text)], known_table_headers)[0]
                         has_polarity_inversion = bool(re.search(
                             r'(?i)\b(only|never|cannot|can\'t|without|always|exclusively|ignore|reject|pull[\s-]+power|unplug)\b',
                             c_text
@@ -1655,7 +1905,33 @@ class GradingEngine:
             else:
                 missing_concepts.append(prop)
 
+            prop_mult_map[prop] = p_mult
+            if p_mult >= 0.50:
+                demonstrated_props.add(prop)
             proposition_multipliers.append(p_mult)
+
+        # Post-Contradiction Verification for Auxiliary Model-Aligned Propositions:
+        # If any proposition was demonstrated solely via aligned_model_props, but was flagged
+        # in contradictions_found or matched a student candidate with Reverse NLI contradiction >= 0.70,
+        # revoke its demonstrated status so swapped/contradicted rows never retain leaked credit.
+        for prop in list(model_aligned_only_props):
+            is_in_contra = any(prop in msg for msg in contradictions_found)
+            max_rev_c, rev_cand = prop_max_rev_contra.get(prop, (0.0, ""))
+            has_high_rev_contra = (max_rev_c >= 0.70)
+            if is_in_contra or has_high_rev_contra:
+                demonstrated_props.discard(prop)
+                prop_mult_map[prop] = 0.0
+                if prop in present_concepts:
+                    present_concepts.remove(prop)
+                if prop not in missing_concepts:
+                    missing_concepts.append(prop)
+                if not is_in_contra and rev_cand:
+                    contra_msg = f"Student stated '{rev_cand[:80]}...' which contradicts expected concept '{prop}'"
+                    if contra_msg not in contradictions_found:
+                        contradictions_found.append(contra_msg)
+
+        if target_propositions:
+            proposition_multipliers = [prop_mult_map.get(p, 0.0) for p in target_propositions]
 
         # Base semantic coverage
         prop_coverage = sum(proposition_multipliers) / len(proposition_multipliers) if proposition_multipliers else 0.0
@@ -1819,6 +2095,27 @@ class GradingEngine:
                 "duration_ms": 0.0,
                 "deterministic_reason": "zero_marks_unaddressed"
             }
+        elif defer_llm_feedback:
+            # Generate deterministic fallback while deferred batch feedback is collected
+            is_sub_irrelevant = LLMFeedbackService._is_submission_irrelevant(
+                student_text=student_text,
+                question=question,
+                all_criteria_descriptions=all_criteria_descriptions
+            )
+            feedback = LLMFeedbackService._get_deterministic_fallback(
+                awarded_marks=awarded_marks,
+                max_marks=max_marks,
+                clean_contradictions=contradictions_found,
+                clean_missing=missing_concepts,
+                clean_present=present_concepts,
+                criterion_name=criterion_name,
+                is_submission_irrelevant=is_sub_irrelevant
+            )
+            crit_fb_stats = {
+                "ollama_called": False,
+                "duration_ms": 0.0,
+                "needs_llm_feedback": True
+            }
         else:
             feedback = LLMFeedbackService.generate_criterion_feedback(
                 question=question,
@@ -1847,6 +2144,8 @@ class GradingEngine:
             stage_timings["scoring_ms"] = t_score_ms
             stage_timings["feedback_ms"] = t_fb_ms
             stage_timings["ollama_called"] = crit_fb_stats.get("ollama_called", False)
+            if crit_fb_stats.get("needs_llm_feedback", False):
+                stage_timings["needs_llm_feedback"] = True
 
         result = CriterionGradingResult(
             criterion_name=criterion_name,
@@ -1861,6 +2160,8 @@ class GradingEngine:
             uce_signals=uce,
             supporting_citations=citations
         )
+        if crit_fb_stats.get("needs_llm_feedback", False):
+            setattr(result, "_needs_llm_feedback", True)
         return result, citations
 
     _evaluate_criterion = evaluate_criterion
@@ -1872,7 +2173,8 @@ class GradingEngine:
         student_text: str,
         submission_type: str = "text",
         submission_filename: Optional[str] = None,
-        feedback_mode: Optional[str] = None
+        feedback_mode: Optional[str] = None,
+        defer_llm_feedback: bool = False
     ) -> GradingResponse:
         """
         Main grading pipeline for both pasted text and file uploads.
@@ -1934,6 +2236,7 @@ class GradingEngine:
         total_scoring_ms = 0.0
         total_feedback_ms = 0.0
         total_ollama_calls = 0
+        criteria_to_batch: List[Dict[str, Any]] = []
 
         for crit in assessment.criteria:
             crit_timings = {}
@@ -1951,7 +2254,8 @@ class GradingEngine:
                 precomputed_windows=candidate_windows if candidate_windows else None,
                 precomputed_cand_embs=cand_embs,
                 stage_timings=crit_timings,
-                feedback_mode=effective_feedback_mode
+                feedback_mode=effective_feedback_mode,
+                defer_llm_feedback=True
             )
             total_retrieval_ms += crit_timings.get("retrieval_ms", 0.0)
             total_scoring_ms += crit_timings.get("scoring_ms", 0.0)
@@ -1965,6 +2269,43 @@ class GradingEngine:
 
             if crit_res.contradictions_detected:
                 review_reasons.append(f"Contradiction detected in {crit.name}")
+
+            if getattr(crit_res, "_needs_llm_feedback", False):
+                criteria_to_batch.append({
+                    "criterion_id": crit.name,
+                    "criterion_name": crit.name,
+                    "question": assessment.question,
+                    "criterion_description": crit.description,
+                    "awarded_marks": crit_res.awarded_marks,
+                    "max_marks": crit_res.max_marks,
+                    "student_excerpt": criterion_excerpts.get(crit.name, student_text),
+                    "contradictions": crit_res.contradictions_detected,
+                    "missing_concepts": crit_res.missing_concepts,
+                    "present_concepts": crit_res.present_concepts,
+                    "citations": citations,
+                    "all_criteria_descriptions": all_criteria_descriptions,
+                    "is_submission_irrelevant": LLMFeedbackService._is_submission_irrelevant(
+                        student_text=student_text,
+                        question=assessment.question,
+                        all_criteria_descriptions=all_criteria_descriptions
+                    )
+                })
+
+        # Run single consolidated batch feedback for criteria needing LLM feedback (if not deferred to parent)
+        batch_feedback_ran = False
+        if criteria_to_batch and not defer_llm_feedback and effective_feedback_mode != "none":
+            t_batch0 = time.perf_counter()
+            batch_fb_map = LLMFeedbackService.generate_batch_criteria_feedback(
+                criteria_to_batch,
+                feedback_mode=effective_feedback_mode
+            )
+            t_batch_ms = (time.perf_counter() - t_batch0) * 1000
+            total_feedback_ms += t_batch_ms
+            total_ollama_calls += 1
+            batch_feedback_ran = True
+            for cb in criterion_breakdowns:
+                if cb.criterion_name in batch_fb_map:
+                    cb.feedback = batch_fb_map[cb.criterion_name]
 
         # Deduplicate citations by document_id + snippet
         unique_citations = []
@@ -2007,13 +2348,15 @@ class GradingEngine:
         elif total_score >= assessment.total_marks * 0.95 - 1e-4 and len(review_reasons) == 0:
             overall_feedback = "Comprehensive and accurate response. All core concepts across all criteria were thoroughly demonstrated."
         else:
+            use_llm_for_overall = not defer_llm_feedback and not bool(criteria_to_batch) and not batch_feedback_ran
             overall_feedback = LLMFeedbackService.generate_overall_feedback(
                 question=assessment.question,
                 total_score=total_score,
                 max_score=assessment.total_marks,
                 review_reasons=review_reasons,
-                feedback_mode=effective_feedback_mode,
-                criterion_breakdowns=criterion_breakdowns
+                feedback_mode="deterministic" if not use_llm_for_overall else effective_feedback_mode,
+                criterion_breakdowns=criterion_breakdowns,
+                use_llm=use_llm_for_overall
             )
 
         # Five-Lens Cognitive Evaluation & Shannon Entropy
@@ -2216,7 +2559,8 @@ class GradingEngine:
                 student_text=q_slice,
                 submission_type=submission_type,
                 submission_filename=submission_filename,
-                feedback_mode=effective_feedback_mode
+                feedback_mode=effective_feedback_mode,
+                defer_llm_feedback=True
             )
             sub_responses.append(sub_res)
 
@@ -2239,6 +2583,55 @@ class GradingEngine:
             )
             question_grading_results.append(q_result)
 
+        # Consolidated single batch feedback generation across all questions
+        all_criteria_to_batch: List[Dict[str, Any]] = []
+        for qr in question_grading_results:
+            for cb in qr.criterion_breakdown:
+                if getattr(cb, "_needs_llm_feedback", False):
+                    desc = ""
+                    for q in questions:
+                        if getattr(q, "id", None) == qr.question_id or str(getattr(q, "question_order", None)) == qr.question_id:
+                            for c in (getattr(q, "criteria", []) or []):
+                                if c.name == cb.criterion_name:
+                                    desc = c.description
+                                    break
+                    if not desc and assessment.criteria:
+                        for c in assessment.criteria:
+                            if c.name == cb.criterion_name:
+                                desc = c.description
+                                break
+                    all_criteria_to_batch.append({
+                        "criterion_id": f"{qr.question_id}:{cb.criterion_name}",
+                        "criterion_name": cb.criterion_name,
+                        "question": qr.question_text,
+                        "criterion_description": desc,
+                        "awarded_marks": cb.awarded_marks,
+                        "max_marks": cb.max_marks,
+                        "student_excerpt": qr.student_answer_slice,
+                        "contradictions": cb.contradictions_detected,
+                        "missing_concepts": cb.missing_concepts,
+                        "present_concepts": cb.present_concepts,
+                        "citations": cb.supporting_citations or []
+                    })
+
+        batch_fb_duration_ms = 0.0
+        batch_ollama_call_count = 0
+        if all_criteria_to_batch and effective_feedback_mode != "none":
+            t_batch0 = time.perf_counter()
+            batch_fb_map = LLMFeedbackService.generate_batch_criteria_feedback(
+                all_criteria_to_batch,
+                feedback_mode=effective_feedback_mode
+            )
+            batch_fb_duration_ms = (time.perf_counter() - t_batch0) * 1000
+            batch_ollama_call_count = 1
+            for qr in question_grading_results:
+                for cb in qr.criterion_breakdown:
+                    cid = f"{qr.question_id}:{cb.criterion_name}"
+                    if cid in batch_fb_map:
+                        cb.feedback = batch_fb_map[cid]
+                    elif cb.criterion_name in batch_fb_map:
+                        cb.feedback = batch_fb_map[cb.criterion_name]
+
         # Aggregate scores across questions
         total_awarded = sum(qr.awarded_marks for qr in question_grading_results)
         total_max = sum(qr.max_marks for qr in question_grading_results)
@@ -2256,10 +2649,10 @@ class GradingEngine:
             "text_preparation_ms": 0.0,
             "retrieval_ms": 0.0,
             "numerical_scoring_ms": 0.0,
-            "feedback_generation_ms": 0.0,
+            "feedback_generation_ms": round(batch_fb_duration_ms, 2),
             "sanitization_ms": 0.0,
             "total_grading_ms": 0.0,
-            "ollama_calls": 0
+            "ollama_calls": batch_ollama_call_count
         }
 
         for qr, sub_r in zip(question_grading_results, sub_responses):

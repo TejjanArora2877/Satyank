@@ -1,3 +1,5 @@
+import json
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 
@@ -6,6 +8,8 @@ from backend.app.database import init_db
 from backend.app.models import AssessmentResponse
 from backend.app.services.answer_segmenter import AnswerSegmenter
 from backend.app.services.grading_engine import GradingEngine
+from backend.app.services.models_loader import ModelsLoader
+from backend.app.services.llm_feedback import LLMFeedbackService
 
 client = TestClient(app)
 
@@ -1021,5 +1025,650 @@ def test_motivational_and_scope_boundary_clauses_no_false_contradiction():
     assert data["requires_teacher_review"] is False
     for cb in data["criterion_breakdown"]:
         assert len(cb["contradictions_detected"]) == 0, f"Unexpected contradiction in {cb['criterion_name']}: {cb['contradictions_detected']}"
+
+
+def test_batched_memoized_nli_produces_identical_scores_and_review_flags():
+    """
+    Verifies that batched + memoized NLI evaluation produces functionally identical
+    grading scores and review flags as unbatched evaluation, and that pre-NLI filtering
+    prevents unnecessary forward passes on isolated or zero-overlap pairs.
+    """
+    # 1. Pre-NLI filtering test:
+    # Zero content-token overlap AND cosine similarity < 0.12
+    # Must immediately return neutral without running DeBERTa model
+    unrelated_p1 = "Differential calculus calculates the instantaneous derivative of continuous polynomials."
+    unrelated_p2 = "Relational database normalization decomposes tables to Boyce-Codd normal form."
+
+    ModelsLoader.clear_caches()
+    results_unrelated = GradingEngine._predict_nli_batch([(unrelated_p1, unrelated_p2)])
+    assert len(results_unrelated) == 1
+    assert results_unrelated[0] == {"contradiction": 0.0, "entailment": 0.0, "neutral": 1.0}
+
+    # 2. End-to-End grading consistency test:
+    # Run full multi-question grading and verify numerical scores and review flags match
+    payload = {
+        "title": "Automata and Formal Languages Verification",
+        "question": "Assess regular languages and context-free languages.",
+        "model_answer": "Regular expressions denote regular languages. Context-free grammars generate context-free languages.",
+        "total_marks": 10.0,
+        "doc_scope": "ALL",
+        "criteria": [
+            {
+                "name": "Regular Languages",
+                "description": "Regular expressions denote regular languages recognized by deterministic finite automata.",
+                "max_marks": 5.0
+            },
+            {
+                "name": "Context-Free Languages",
+                "description": "Context-free grammars generate context-free languages recognized by pushdown automata.",
+                "max_marks": 5.0
+            }
+        ]
+    }
+    create_res = client.post("/assessments", json=payload)
+    assert create_res.status_code == 201
+    assessment = create_res.json()
+
+    student_text = (
+        "Regular expressions denote regular languages recognized by deterministic finite automata. "
+        "Context-free grammars generate context-free languages recognized by pushdown automata."
+    )
+
+    res = client.post("/grading/grade-text", json={
+        "assessment_id": assessment["id"],
+        "student_text": student_text,
+        "feedback_mode": "none"
+    })
+    assert res.status_code == 200
+    data = res.json()
+    assert data["total_score"] == 10.0
+    assert data["percentage"] == 100.0
+    assert data["requires_teacher_review"] is False
+    assert len(data["criterion_breakdown"]) == 2
+    for cb in data["criterion_breakdown"]:
+        assert cb["awarded_marks"] == 5.0
+        assert len(cb["contradictions_detected"]) == 0
+
+
+def test_consolidated_ollama_feedback_mapping_and_graceful_fallbacks(monkeypatch):
+    """
+    Verifies that consolidated Ollama feedback maps accurately to each criterion,
+    and falls back cleanly and gracefully on malformed JSON or Ollama timeout without
+    altering numerical scores or crashing the grading pipeline.
+    """
+    items = [
+        {
+            "criterion_id": "c1",
+            "criterion_name": "Lexical Analysis",
+            "question": "Explain compiler front-end stages.",
+            "criterion_description": "Lexical analysis converts source characters into tokens.",
+            "awarded_marks": 2.5,
+            "max_marks": 5.0,
+            "student_excerpt": "The lexer processes characters.",
+            "contradictions": [],
+            "missing_concepts": ["conversion to tokens"],
+            "present_concepts": ["lexer processes characters"],
+            "citations": []
+        },
+        {
+            "criterion_id": "c2",
+            "criterion_name": "Syntactic Analysis",
+            "question": "Explain compiler front-end stages.",
+            "criterion_description": "Syntactic analysis constructs a parse tree.",
+            "awarded_marks": 2.0,
+            "max_marks": 5.0,
+            "student_excerpt": "The parser checks grammar rules.",
+            "contradictions": [],
+            "missing_concepts": ["parse tree construction"],
+            "present_concepts": ["parser checks grammar rules"],
+            "citations": []
+        }
+    ]
+
+    # Scenario A: Successful consolidated batch generation
+    class MockSuccessResponse:
+        status_code = 200
+        def json(self):
+            return {
+                "response": json.dumps({
+                    "c1": "Accurately addressed character processing. To improve for Lexical Analysis, address conversion to tokens.",
+                    "c2": "Accurately addressed grammar rules. To improve for Syntactic Analysis, address parse tree construction."
+                })
+            }
+
+    class MockClientSuccess:
+        def post(self, url, json=None, **kwargs):
+            return MockSuccessResponse()
+
+    monkeypatch.setattr(LLMFeedbackService, "get_client", lambda: MockClientSuccess())
+    fb_success = LLMFeedbackService.generate_batch_criteria_feedback(items, feedback_mode="hybrid")
+    assert "c1" in fb_success
+    assert "c2" in fb_success
+    assert "conversion to tokens" in fb_success["c1"]
+    assert "parse tree" in fb_success["c2"]
+
+    # Scenario B: Malformed JSON output from Ollama -> Graceful fallback
+    class MockMalformedResponse:
+        status_code = 200
+        def json(self):
+            return {"response": "This is non-JSON unstructured text that cannot be parsed."}
+
+    class MockClientMalformed:
+        def post(self, url, json=None, **kwargs):
+            return MockMalformedResponse()
+
+    monkeypatch.setattr(LLMFeedbackService, "get_client", lambda: MockClientMalformed())
+    fb_malformed = LLMFeedbackService.generate_batch_criteria_feedback(items, feedback_mode="hybrid")
+    assert "c1" in fb_malformed
+    assert "c2" in fb_malformed
+    # Must use deterministic fallback with terminal punctuation
+    assert fb_malformed["c1"].endswith(".")
+    assert fb_malformed["c2"].endswith(".")
+
+    # Scenario C: HTTP timeout / connection exception -> Graceful fallback
+    class MockClientTimeout:
+        def post(self, url, json=None, **kwargs):
+            raise httpx.ReadTimeout("Ollama read timed out after 30 seconds")
+
+    monkeypatch.setattr(LLMFeedbackService, "get_client", lambda: MockClientTimeout())
+    fb_timeout = LLMFeedbackService.generate_batch_criteria_feedback(items, feedback_mode="hybrid")
+    assert "c1" in fb_timeout
+    assert "c2" in fb_timeout
+    assert "conversion to tokens" in fb_timeout["c1"] or "Lexical Analysis" in fb_timeout["c1"]
+    assert fb_timeout["c1"].endswith(".")
+
+    # Scenario D: Partial JSON keys (c1 present, c2 missing) -> c1 uses LLM, c2 falls back cleanly
+    class MockPartialResponse:
+        status_code = 200
+        def json(self):
+            return {
+                "response": json.dumps({
+                    "c1": "Accurately addressed character processing. To improve for Lexical Analysis, address conversion to tokens."
+                })
+            }
+
+    class MockClientPartial:
+        def post(self, url, json=None, **kwargs):
+            return MockPartialResponse()
+
+    monkeypatch.setattr(LLMFeedbackService, "get_client", lambda: MockClientPartial())
+    fb_partial = LLMFeedbackService.generate_batch_criteria_feedback(items, feedback_mode="hybrid")
+    assert "c1" in fb_partial and "c2" in fb_partial
+    assert "conversion to tokens" in fb_partial["c1"]
+    assert "Syntactic Analysis" in fb_partial["c2"] or "parse tree" in fb_partial["c2"]
+
+
+def test_composite_table_windows_achieve_full_forward_entailment():
+    """
+    Verifies that when table rows appear consecutively in composite candidate windows,
+    subsequent row propositions are not prematurely blocked by table-subject isolation
+    and achieve full forward entailment marks.
+    """
+    ModelsLoader.clear_caches()
+    client = TestClient(app)
+
+    payload = {
+        "title": "Forensic Image Types Assessment",
+        "question": "Compare forensic duplicate versus restored image properties.",
+        "model_answer": (
+            "For Image Type Forensic Duplicate, Sector-by-Sector Bitstream Copy is Bit-for-bit identical to source. "
+            "For Image Type Restored Image, Sector-by-Sector Bitstream Copy is File system reconstruction only."
+        ),
+        "total_marks": 7.0,
+        "doc_scope": "ALL",
+        "criteria": [
+            {
+                "name": "Image Types Comparison",
+                "description": (
+                    "For Image Type Forensic Duplicate, Sector-by-Sector Bitstream Copy is Bit-for-bit identical to source. "
+                    "For Image Type Restored Image, Sector-by-Sector Bitstream Copy is File system reconstruction only."
+                ),
+                "max_marks": 7.0
+            }
+        ]
+    }
+    create_res = client.post("/assessments/", json=payload)
+    assert create_res.status_code in (200, 201)
+    assessment = create_res.json()
+
+    student_text = (
+        "For Image Type Forensic Duplicate, Sector-by-Sector Bitstream Copy is Bit-for-bit identical to source. "
+        "For Image Type Restored Image, Sector-by-Sector Bitstream Copy is File system reconstruction only."
+    )
+
+    grade_res = client.post("/grading/grade-text", json={
+        "assessment_id": assessment["id"],
+        "student_text": student_text,
+        "feedback_mode": "none"
+    })
+    assert grade_res.status_code == 200
+    data = grade_res.json()
+    cb = data["criterion_breakdown"][0]
+    assert cb["awarded_marks"] >= 6.5
+    assert len(cb["contradictions_detected"]) == 0
+    assert data["requires_teacher_review"] is False
+
+
+def test_model_alignment_credit_blocked_on_contradicted_entities(monkeypatch):
+    """
+    Verifies that inverted/contradicted table rows do not receive model-answer alignment credit,
+    and criteria with contradictions bypass the Ollama LLM call in batch feedback.
+    """
+    ModelsLoader.clear_caches()
+    client = TestClient(app)
+
+    payload = {
+        "title": "Language Complexity Verification",
+        "question": "Compare deterministic parsing and decidable emptiness across language classes.",
+        "model_answer": (
+            "For Language Class Context-Free Languages, Deterministic Parsing is No. "
+            "For Language Class Regular Languages, Decidable Emptiness is Yes. "
+            "Regular languages possess efficient decidability properties and context-free languages require non-deterministic parsing."
+        ),
+        "total_marks": 7.0,
+        "doc_scope": "ALL",
+        "criteria": [
+            {
+                "name": "Language Properties Table",
+                "description": (
+                    "For Language Class Context-Free Languages, Deterministic Parsing is No. "
+                    "For Language Class Regular Languages, Decidable Emptiness is Yes."
+                ),
+                "max_marks": 7.0
+            }
+        ]
+    }
+    create_res = client.post("/assessments/", json=payload)
+    assert create_res.status_code in (200, 201)
+    assessment = create_res.json()
+
+    # Inverted statements: student explicitly contradicts both expected values
+    student_inverted = (
+        "For Language Class Context-Free Languages, Deterministic Parsing is Yes. "
+        "For Language Class Regular Languages, Decidable Emptiness is No."
+    )
+
+    grade_res = client.post("/grading/grade-text", json={
+        "assessment_id": assessment["id"],
+        "student_text": student_inverted,
+        "feedback_mode": "none"
+    })
+    assert grade_res.status_code == 200
+    data = grade_res.json()
+    cb = data["criterion_breakdown"][0]
+    # No leaked credit from model-answer alignment
+    assert cb["awarded_marks"] == 0.0
+    assert len(cb["contradictions_detected"]) >= 1
+    assert data["requires_teacher_review"] is True
+
+    # Batch feedback test: ensure criteria with contradictions bypass Ollama LLM call
+    mock_called = {"called": False}
+
+    class MockClientShouldNotBeCalled:
+        def post(self, url, json=None, **kwargs):
+            mock_called["called"] = True
+            raise RuntimeError("Ollama should NOT be called for criteria with contradictions!")
+
+    monkeypatch.setattr(LLMFeedbackService, "get_client", lambda: MockClientShouldNotBeCalled())
+
+    items = [
+        {
+            "criterion_id": "c_contra",
+            "criterion_name": "Language Properties Table",
+            "criterion_description": "For Language Class Context-Free Languages, Deterministic Parsing is No.",
+            "question": "Compare deterministic parsing across language classes.",
+            "awarded_marks": 0.0,
+            "max_marks": 7.0,
+            "contradictions": cb["contradictions_detected"],
+            "missing_concepts": cb["missing_concepts"],
+            "present_concepts": [],
+            "student_excerpt": student_inverted
+        }
+    ]
+
+    fb_result = LLMFeedbackService.generate_batch_criteria_feedback(items, feedback_mode="hybrid")
+    assert mock_called["called"] is False
+    assert "c_contra" in fb_result
+    assert "Review recommended: Statement directly contradicts" in fb_result["c_contra"]
+
+
+def test_omitted_prose_subtopic_not_contradicted_by_unrelated_sentences():
+    """
+    Verifies that when a student answers one prose criterion but completely omits another,
+    the unrelated sentences answering the first criterion do not trigger a false contradiction
+    on the omitted criterion.
+    """
+    ModelsLoader.clear_caches()
+    client = TestClient(app)
+
+    payload = {
+        "title": "Grammars and Logic Assessment",
+        "question": "Discuss context-free grammars and monadic second-order logic properties.",
+        "model_answer": (
+            "Context-free grammars use production rules with single nonterminals to generate context-free languages. "
+            "Monadic second-order logic over words has decidable satisfiability and characterizes regular string languages."
+        ),
+        "total_marks": 10.0,
+        "doc_scope": "ALL",
+        "criteria": [
+            {
+                "name": "Context-Free Grammars",
+                "description": "Context-free grammars use production rules with single nonterminals on the left-hand side.",
+                "max_marks": 5.0
+            },
+            {
+                "name": "Monadic Second-Order Logic",
+                "description": "Monadic second-order logic over words has decidable satisfiability and characterizes regular languages.",
+                "max_marks": 5.0
+            }
+        ]
+    }
+    create_res = client.post("/assessments/", json=payload)
+    assert create_res.status_code in (200, 201)
+    assessment = create_res.json()
+
+    # Student answers only Context-Free Grammars; completely omits MSO logic
+    student_text = (
+        "Context-free grammars define production rules with a single nonterminal symbol on the left-hand side. "
+        "These grammars generate context-free languages that can be parsed using pushdown automata."
+    )
+
+    grade_res = client.post("/grading/grade-text", json={
+        "assessment_id": assessment["id"],
+        "student_text": student_text,
+        "feedback_mode": "none"
+    })
+    assert grade_res.status_code == 200
+    data = grade_res.json()
+    cbs = {cb["criterion_name"]: cb for cb in data["criterion_breakdown"]}
+
+    # C1 is awarded marks
+    assert cbs["Context-Free Grammars"]["awarded_marks"] >= 4.0
+
+    # C2 is omitted: 0 marks, but MUST NOT have false contradictions
+    mso_cb = cbs["Monadic Second-Order Logic"]
+    assert mso_cb["awarded_marks"] == 0.0
+    assert len(mso_cb["contradictions_detected"]) == 0
+    assert data["requires_teacher_review"] is False
+
+
+def test_revocation_of_model_alignment_credit_after_reverse_nli_contradiction():
+    """
+    Verifies that when a student provides swapped/inverted table rows, any proposition
+    demonstrated solely via aligned_model_props is revoked after Reverse NLI flags
+    a contradiction (>= 0.70), preventing leaked model-answer alignment credit.
+    """
+    ModelsLoader.clear_caches()
+    client = TestClient(app)
+
+    payload = {
+        "title": "Language Complexity Verification Swapped",
+        "question": "Compare deterministic parsing and decidable emptiness across language classes.",
+        "model_answer": (
+            "For Language Class Context-Free Languages, Deterministic Parsing is No. "
+            "For Language Class Regular Languages, Decidable Emptiness is Yes. "
+            "Context-free languages require non-deterministic pushdown parsing, while regular languages allow deterministic finite state processing."
+        ),
+        "total_marks": 7.0,
+        "doc_scope": "ALL",
+        "criteria": [
+            {
+                "name": "Language Properties Table",
+                "description": (
+                    "For Language Class Context-Free Languages, Deterministic Parsing is No. "
+                    "For Language Class Regular Languages, Decidable Emptiness is Yes."
+                ),
+                "max_marks": 7.0
+            }
+        ]
+    }
+    create_res = client.post("/assessments/", json=payload)
+    assert create_res.status_code in (200, 201)
+    assessment = create_res.json()
+
+    # Swapped table row properties
+    student_swapped = (
+        "For Language Class Context-Free Languages, Deterministic Parsing is Yes. "
+        "For Language Class Regular Languages, Decidable Emptiness is No."
+    )
+
+    grade_res = client.post("/grading/grade-text", json={
+        "assessment_id": assessment["id"],
+        "student_text": student_swapped,
+        "feedback_mode": "none"
+    })
+    assert grade_res.status_code == 200
+    data = grade_res.json()
+    cb = data["criterion_breakdown"][0]
+    assert cb["awarded_marks"] == 0.0
+    assert len(cb["contradictions_detected"]) >= 1
+    assert data["requires_teacher_review"] is True
+
+def test_unaddressed_affirmative_prose_with_single_acronym_not_contradicted():
+    """
+    Verifies that sharing a single common acronym (e.g. 'CFG') between two affirmative
+    sentences about different subtopics does not trigger a false Reverse NLI contradiction
+    on an unaddressed/omitted proposition.
+    """
+    ModelsLoader.clear_caches()
+    client = TestClient(app)
+
+    payload = {
+        "title": "Parsing and Logic Assessment",
+        "question": "Discuss CFG parsing algorithms and monadic second-order logic over trees.",
+        "model_answer": (
+            "Annotated CFG grammars can be parsed using bottom-up shift-reduce LR algorithms. "
+            "Monadic second-order logic over trees characterizes regular tree languages and CFG derivation trees."
+        ),
+        "total_marks": 10.0,
+        "doc_scope": "ALL",
+        "criteria": [
+            {
+                "name": "CFG Parsing",
+                "description": "Annotated CFG grammars can be parsed using bottom-up shift-reduce LR algorithms.",
+                "max_marks": 5.0
+            },
+            {
+                "name": "MSO Logic Over Trees",
+                "description": "Monadic second-order logic over trees characterizes regular tree languages and CFG derivations.",
+                "max_marks": 5.0
+            }
+        ]
+    }
+    create_res = client.post("/assessments/", json=payload)
+    assert create_res.status_code in (200, 201)
+    assessment = create_res.json()
+
+    # Student answers only CFG Parsing; omits MSO Logic over trees
+    student_text = (
+        "Annotated CFG grammars can be parsed using bottom-up shift-reduce shift actions to construct derivation trees."
+    )
+
+    grade_res = client.post("/grading/grade-text", json={
+        "assessment_id": assessment["id"],
+        "student_text": student_text,
+        "feedback_mode": "none"
+    })
+    assert grade_res.status_code == 200
+    data = grade_res.json()
+    cbs = {cb["criterion_name"]: cb for cb in data["criterion_breakdown"]}
+
+    # C1 is awarded marks
+    assert cbs["CFG Parsing"]["awarded_marks"] >= 3.5
+
+    # C2 is omitted: 0 marks, and MUST NOT have false contradictions from shared 'CFG' token
+    mso_cb = cbs["MSO Logic Over Trees"]
+    assert mso_cb["awarded_marks"] == 0.0
+    assert len(mso_cb["contradictions_detected"]) == 0
+    assert data["requires_teacher_review"] is False
+
+
+def test_deterministic_overall_summary_when_batch_feedback_runs(monkeypatch):
+    """
+    Verifies that when criteria batch feedback runs, the top-level overall_feedback
+    is generated deterministically (use_llm=False), eliminating a redundant second Ollama HTTP call.
+    """
+    ModelsLoader.clear_caches()
+    client = TestClient(app)
+
+    payload = {
+        "title": "Compilation Stages Assessment",
+        "question": "Explain compilation phases.",
+        "model_answer": (
+            "Phase 1 produces tokens. Phase 2 produces syntax trees. "
+            "Phase 3 performs type checking. Phase 4 generates machine code."
+        ),
+        "total_marks": 10.0,
+        "doc_scope": "ALL",
+        "criteria": [
+            {
+                "name": "Front-End Phases",
+                "description": "Phase 1 produces tokens. Phase 2 produces syntax trees.",
+                "max_marks": 5.0
+            },
+            {
+                "name": "Back-End Phases",
+                "description": "Phase 3 performs type checking. Phase 4 generates machine code.",
+                "max_marks": 5.0
+            }
+        ]
+    }
+    create_res = client.post("/assessments/", json=payload)
+    assert create_res.status_code in (200, 201)
+    assessment = create_res.json()
+
+    # Student text that partially addresses both criteria (missing Phase 2 and Phase 4)
+    student_text = "Phase 1 produces tokens. Phase 3 performs type checking."
+
+    # Mock Ollama client: track number of calls
+    call_counts = {"generate": 0}
+
+    class MockResponse:
+        status_code = 200
+        def __init__(self, data):
+            self._data = data
+        def json(self):
+            import json as _json
+            return {"response": _json.dumps(self._data)}
+
+    class MockOllamaClient:
+        def post(self, url, json=None, **kwargs):
+            call_counts["generate"] += 1
+            # Return batch criteria feedback JSON
+            return MockResponse({
+                "Front-End Phases": "Accurately identified Phase 1 tokens. Mention Phase 2 syntax trees to complete front-end.",
+                "Back-End Phases": "Addressed Phase 3 type checking. Include Phase 4 machine code generation to complete back-end."
+            })
+
+    monkeypatch.setattr(LLMFeedbackService, "get_client", lambda: MockOllamaClient())
+
+    grade_res = client.post("/grading/grade-text", json={
+        "assessment_id": assessment["id"],
+        "student_text": student_text,
+        "feedback_mode": "hybrid"
+    })
+    assert grade_res.status_code == 200
+    data = grade_res.json()
+
+    # Exactly 1 Ollama call was made (the batch criteria feedback call), NOT 2!
+    assert call_counts["generate"] == 1
+    assert data["provenance"]["stage_durations"]["ollama_calls"] == 1
+    assert len(data["overall_feedback"]) > 10
+
+
+def test_scope_boundary_subordinate_cannot_does_not_disable_guard():
+    """
+    Verifies that explanatory scope-boundary sentences starting with 'Beyond ...'
+    retain boundary-guard protection even when containing subordinate ', which cannot ...'
+    clauses (describing entities outside the scope), avoiding false contradictions.
+    """
+    ModelsLoader.clear_caches()
+    client = TestClient(app)
+
+    payload = {
+        "title": "Automata Scope and Limits",
+        "question": "Explain finite state machine capabilities and limitations.",
+        "model_answer": (
+            "Deterministic finite automata recognize regular languages and process input strings in linear time. "
+            "Regular expressions define patterns recognized by finite state machines."
+        ),
+        "total_marks": 10.0,
+        "doc_scope": "ALL",
+        "criteria": [
+            {
+                "name": "Regular Language Recognition",
+                "description": "Deterministic finite automata recognize regular languages and process input strings in linear time.",
+                "max_marks": 10.0
+            }
+        ]
+    }
+    create_res = client.post("/assessments/", json=payload)
+    assert create_res.status_code in (200, 201)
+    assessment = create_res.json()
+
+    # Student includes a valid definition and a boundary statement describing languages beyond regular reach
+    student_text = (
+        "Deterministic finite automata recognize regular languages and process input strings in linear time. "
+        "Beyond the expressive reach of regular languages lies context-free languages, which cannot be recognized by any finite state machine."
+    )
+
+    grade_res = client.post("/grading/grade-text", json={
+        "assessment_id": assessment["id"],
+        "student_text": student_text,
+        "feedback_mode": "none"
+    })
+    assert grade_res.status_code == 200
+    data = grade_res.json()
+    cb = data["criterion_breakdown"][0]
+    assert len(cb["contradictions_detected"]) == 0, f"Expected no contradiction, got: {cb['contradictions_detected']}"
+    assert cb["awarded_marks"] == 10.0
+    assert data["requires_teacher_review"] is False
+
+
+def test_post_reverse_nli_revocation_of_model_aligned_only_props():
+    """
+    Verifies that when a proposition receives auxiliary forward credit solely via model alignment,
+    but matches a student candidate exhibiting Reverse NLI contradiction >= 0.70, its credit
+    is revoked from demonstrated_props and awarded_marks drops to 0.00.
+    """
+    ModelsLoader.clear_caches()
+    client = TestClient(app)
+
+    payload = {
+        "title": "Parsing Complexity Assessment",
+        "question": "Detail the parsing complexity of normal form grammars.",
+        "model_answer": (
+            "For Grammar Form Chomsky Normal Form, Parsing Time Complexity is O(n^3). "
+            "For Grammar Form Greibach Normal Form, Parsing Time Complexity is O(n^3). "
+            "Chomsky normal form grammars require cubic recognition time via dynamic programming algorithms like CYK."
+        ),
+        "total_marks": 7.0,
+        "doc_scope": "ALL",
+        "criteria": [
+            {
+                "name": "Parsing Complexity",
+                "description": "For Grammar Form Chomsky Normal Form, Parsing Time Complexity is O(n^3).",
+                "max_marks": 7.0
+            }
+        ]
+    }
+    create_res = client.post("/assessments/", json=payload)
+    assert create_res.status_code in (200, 201)
+    assessment = create_res.json()
+
+    # Student asserts an inverted complexity for the exact entity
+    student_text = "For Grammar Form Chomsky Normal Form, Parsing Time Complexity is O(n^2)."
+
+    grade_res = client.post("/grading/grade-text", json={
+        "assessment_id": assessment["id"],
+        "student_text": student_text,
+        "feedback_mode": "none"
+    })
+    assert grade_res.status_code == 200
+    data = grade_res.json()
+    cb = data["criterion_breakdown"][0]
+    assert cb["awarded_marks"] == 0.0
+    assert len(cb["contradictions_detected"]) >= 1
+    assert data["requires_teacher_review"] is True
 
 

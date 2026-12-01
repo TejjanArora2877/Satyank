@@ -1,6 +1,7 @@
 import time
 import logging
 import re
+import json
 import httpx
 from typing import Optional, List, Dict, Any
 from backend.app.config import settings
@@ -372,7 +373,7 @@ class LLMFeedbackService:
 
         # Strip leading phrases matching conversational preambles (case-insensitive)
         s = re.sub(
-            r'(?i)^(?:here\s+is\s+(?:the\s+)?feedback:?|feedback:?|evaluation:?|constructive\s+feedback:?)\s*',
+            r'(?i)^(?:here\s+(?:is|are)\b[^:\n]*:?|feedback:?|evaluation:?|constructive\s+feedback:?)\s*',
             '',
             s
         ).strip()
@@ -423,6 +424,62 @@ class LLMFeedbackService:
         joined = re.sub(r'\.{2,}', '.', joined)
         joined = joined.rstrip(' ;,').rstrip('.')
         return f"{label} {joined}"
+
+    @classmethod
+    def _build_criterion_directive(
+        cls,
+        criterion_name: str,
+        awarded_marks: float,
+        max_marks: float,
+        clean_contradictions: List[str],
+        clean_missing: List[str]
+    ) -> str:
+        """Constructs score-anchored, criterion-specific directive for LLM feedback generation."""
+        is_full = awarded_marks >= max_marks - 1e-4
+        is_zero = awarded_marks <= 1e-4
+
+        if is_full:
+            return (
+                f"STATUS: FULL MARKS AWARDED ({awarded_marks:.2f} / {max_marks:.2f}). "
+                f"The student's answer completely satisfied the requirements for '{criterion_name}'. "
+                f"Acknowledge specifically how the student addressed '{criterion_name}'. "
+                f"CRITICAL: Focus EXCLUSIVELY on '{criterion_name}'. Do NOT mention, summarize, or evaluate concepts belonging to other criteria. "
+                f"CRITICAL: Illustrative examples (e.g. introduced by 'such as') are NOT mandatory requirements. Do NOT note or mention omissions of any unmentioned examples. "
+                f"CRITICAL: You MUST NOT state, imply, or note that anything was omitted, missing, unmentioned, or needed to receive full marks. "
+                f"CRITICAL: You MUST NOT suggest adding unmentioned examples, optional topics, or expanding further. Confirm that the student fully satisfied the criterion."
+            )
+        elif clean_contradictions:
+            return (
+                f"STATUS: CONTRADICTION DETECTED ({awarded_marks:.2f} / {max_marks:.2f}). "
+                f"Explain the specific factual misconception identified in 'Contradictions detected' for '{criterion_name}' without reciting long lists of examples. "
+                f"Focus EXCLUSIVELY on '{criterion_name}'."
+            )
+        elif is_zero:
+            return (
+                f"STATUS: ZERO MARKS AWARDED (0.00 / {max_marks:.2f}). "
+                f"The submitted answer does not address '{criterion_name}'. "
+                f"State clearly that the response does not address the required topic for '{criterion_name}'. "
+                f"CRITICAL: Focus EXCLUSIVELY on '{criterion_name}'. "
+                f"CRITICAL: You MUST NOT claim the student explained or partially explained any concepts, "
+                f"and you MUST NOT confuse the student's text with the reference evidence."
+            )
+        elif not clean_missing:
+            return (
+                f"STATUS: CONCEPTS VERIFIED ({awarded_marks:.2f} / {max_marks:.2f}). "
+                f"The student accurately addressed the expected concepts for '{criterion_name}'. "
+                f"Acknowledge the student's explanation of '{criterion_name}'. "
+                f"CRITICAL: Focus EXCLUSIVELY on '{criterion_name}'. "
+                f"CRITICAL: There are NO missing concepts. You MUST NOT state or imply that anything was missing, omitted, incomplete, or needed."
+            )
+        else:
+            return (
+                f"STATUS: PARTIAL MARKS AWARDED ({awarded_marks:.2f} / {max_marks:.2f}). "
+                f"State what was accurately addressed for '{criterion_name}' based ONLY on 'Verified concepts present'. "
+                f"Identify the missing concepts listed in 'Missing concepts'. "
+                f"CRITICAL: Focus EXCLUSIVELY on '{criterion_name}'. "
+                f"CRITICAL: Do NOT claim the student described, explained, or mentioned any concept listed in 'Missing concepts' or absent from their text. "
+                f"CRITICAL: Do NOT invent missing requirements not listed under 'Missing concepts'."
+            )
 
     @classmethod
     def generate_criterion_feedback(
@@ -657,48 +714,13 @@ class LLMFeedbackService:
             )
 
         # Score-anchored, criterion-specific directives
-        if is_full:
-            directive = (
-                f"STATUS: FULL MARKS AWARDED ({awarded_marks:.2f} / {max_marks:.2f}). "
-                f"The student's answer completely satisfied the requirements for '{criterion_name}'. "
-                f"Acknowledge specifically how the student addressed '{criterion_name}'. "
-                f"CRITICAL: Focus EXCLUSIVELY on '{criterion_name}'. Do NOT mention, summarize, or evaluate concepts belonging to other criteria. "
-                f"CRITICAL: Illustrative examples (e.g. introduced by 'such as') are NOT mandatory requirements. Do NOT note or mention omissions of any unmentioned examples. "
-                f"CRITICAL: You MUST NOT state, imply, or note that anything was omitted, missing, unmentioned, or needed to receive full marks. "
-                f"CRITICAL: You MUST NOT suggest adding unmentioned examples, optional topics, or expanding further. Confirm that the student fully satisfied the criterion."
-            )
-        elif clean_contradictions:
-            directive = (
-                f"STATUS: CONTRADICTION DETECTED ({awarded_marks:.2f} / {max_marks:.2f}). "
-                f"Explain the specific factual misconception identified in 'Contradictions detected' for '{criterion_name}' without reciting long lists of examples. "
-                f"Focus EXCLUSIVELY on '{criterion_name}'."
-            )
-        elif is_zero:
-            directive = (
-                f"STATUS: ZERO MARKS AWARDED (0.00 / {max_marks:.2f}). "
-                f"The submitted answer does not address '{criterion_name}'. "
-                f"State clearly that the response does not address the required topic for '{criterion_name}'. "
-                f"CRITICAL: Focus EXCLUSIVELY on '{criterion_name}'. "
-                f"CRITICAL: You MUST NOT claim the student explained or partially explained any concepts, "
-                f"and you MUST NOT confuse the student's text with the reference evidence."
-            )
-        elif not clean_missing:
-            directive = (
-                f"STATUS: CONCEPTS VERIFIED ({awarded_marks:.2f} / {max_marks:.2f}). "
-                f"The student accurately addressed the expected concepts for '{criterion_name}'. "
-                f"Acknowledge the student's explanation of '{criterion_name}'. "
-                f"CRITICAL: Focus EXCLUSIVELY on '{criterion_name}'. "
-                f"CRITICAL: There are NO missing concepts. You MUST NOT state or imply that anything was missing, omitted, incomplete, or needed."
-            )
-        else:
-            directive = (
-                f"STATUS: PARTIAL MARKS AWARDED ({awarded_marks:.2f} / {max_marks:.2f}). "
-                f"State what was accurately addressed for '{criterion_name}' based ONLY on 'Verified concepts present'. "
-                f"Identify the missing concepts listed in 'Missing concepts'. "
-                f"CRITICAL: Focus EXCLUSIVELY on '{criterion_name}'. "
-                f"CRITICAL: Do NOT claim the student described, explained, or mentioned any concept listed in 'Missing concepts' or absent from their text. "
-                f"CRITICAL: Do NOT invent missing requirements not listed under 'Missing concepts'."
-            )
+        directive = cls._build_criterion_directive(
+            criterion_name=criterion_name,
+            awarded_marks=awarded_marks,
+            max_marks=max_marks,
+            clean_contradictions=clean_contradictions,
+            clean_missing=clean_missing
+        )
 
         prompt_contra = [
             re.sub(r'(?i)\s*,?\s*(?:such as|for example|e\.g\.).*?([\'"])', r'\1', c)
@@ -848,6 +870,224 @@ Provide 2-3 concise, constructive feedback sentences for the student adhering to
         return f"Feedback is currently unavailable for '{criterion_name}'. Please refer to the assigned score ({awarded_marks:.2f}/{max_marks:.2f}) and rubric requirements."
 
     @classmethod
+    def generate_batch_criteria_feedback(
+        cls,
+        items: List[Dict[str, Any]],
+        feedback_mode: Optional[str] = None
+    ) -> Dict[str, str]:
+        """
+        Consolidates feedback generation for multiple criteria into a single batched Ollama call.
+        Returns a mapping from criterion_id -> feedback string.
+        Falls back cleanly to deterministic feedback per criterion on error, timeout, or inconsistency.
+        """
+        if not items:
+            return {}
+
+        effective_mode = (feedback_mode or settings.FEEDBACK_MODE).lower()
+        if effective_mode not in ("hybrid", "llm", "none"):
+            effective_mode = "hybrid"
+
+        if effective_mode == "none":
+            return {item["criterion_id"]: "" for item in items}
+
+        result_map: Dict[str, str] = {}
+        llm_items: List[Dict[str, Any]] = []
+
+        for item in items:
+            cid = item["criterion_id"]
+            cname = item["criterion_name"]
+            awarded = item.get("awarded_marks", 0.0)
+            max_m = item.get("max_marks", 0.0)
+            clean_c = [c for c in item.get("contradictions", []) if c.strip()]
+            clean_m = [m for m in item.get("missing_concepts", []) if m.strip()]
+            clean_p = [p for p in item.get("present_concepts", []) if p.strip()]
+
+            # 1. Contradictions detected: skip LLM and use deterministic grounded template directly
+            if clean_c:
+                fallback = cls._get_deterministic_fallback(
+                    awarded_marks=awarded,
+                    max_marks=max_m,
+                    clean_contradictions=clean_c,
+                    clean_missing=clean_m,
+                    clean_present=clean_p,
+                    criterion_name=cname,
+                    is_submission_irrelevant=item.get("is_submission_irrelevant", False)
+                )
+                result_map[cid] = fallback
+                result_map[cname] = fallback
+                continue
+
+            # 2. In hybrid mode, full marks or irrelevant submission use deterministic templates
+            if effective_mode == "hybrid":
+                if awarded >= max_m:
+                    fallback = cls._get_deterministic_fallback(
+                        awarded_marks=awarded,
+                        max_marks=max_m,
+                        clean_contradictions=clean_c,
+                        clean_missing=clean_m,
+                        clean_present=clean_p,
+                        criterion_name=cname,
+                        is_submission_irrelevant=False
+                    )
+                    result_map[cid] = fallback
+                    result_map[cname] = fallback
+                    continue
+                if item.get("is_submission_irrelevant", False):
+                    fallback = cls._get_deterministic_fallback(
+                        awarded_marks=awarded,
+                        max_marks=max_m,
+                        clean_contradictions=clean_c,
+                        clean_missing=clean_m,
+                        clean_present=clean_p,
+                        criterion_name=cname,
+                        is_submission_irrelevant=True
+                    )
+                    result_map[cid] = fallback
+                    result_map[cname] = fallback
+                    continue
+
+            llm_items.append(item)
+
+        if not llm_items:
+            return result_map
+
+        crit_blocks = []
+        for item in llm_items:
+            cid = item["criterion_id"]
+            cname = item["criterion_name"]
+            awarded = item.get("awarded_marks", 0.0)
+            max_m = item.get("max_marks", 0.0)
+            clean_m = [m for m in item.get("missing_concepts", []) if m.strip()]
+            clean_p = [p for p in item.get("present_concepts", []) if p.strip()]
+
+            block = (
+                f'[Criterion ID: "{cid}"]\n'
+                f'Criterion Name: {cname}\n'
+                f'Marks: {awarded:.2f} / {max_m:.2f}\n'
+                f'Demonstrated Concepts: {len(clean_p)}\n'
+                f'Missing Concepts: {"; ".join(clean_m[:3]) if clean_m else "None"}'
+            )
+            crit_blocks.append(block)
+
+        criteria_joined = "\n\n".join(crit_blocks)
+
+        prompt = f"""<|begin_of_text|><|start_header_id|>system<|end_header_id|>
+You are an expert academic evaluator. For each criterion, provide 1 direct, constructive sentence of feedback.
+CRITICAL FORMAT REQUIREMENT:
+Respond with ONLY a valid JSON object mapping each criterion ID to its 1-sentence feedback string.
+Example format:
+{{
+  "{llm_items[0]['criterion_id']}": "Feedback for first criterion..."
+}}
+RULES:
+- Do NOT output markdown code fences (do not wrap in ```json).
+- Do NOT output conversational preambles, greetings, or filler.
+- Keep feedback for each criterion strictly focused on that criterion.
+<|eot_id|><|start_header_id|>user<|end_header_id|>
+Criteria to evaluate:
+
+{criteria_joined}
+
+Respond with ONLY the JSON object mapping each criterion ID to its feedback string:
+<|eot_id|><|start_header_id|>assistant<|end_header_id|>
+"""
+
+        parsed_feedback: Dict[str, Any] = {}
+        t0 = time.perf_counter()
+        try:
+            client = cls.get_client()
+            response = client.post(
+                f"{settings.OLLAMA_BASE_URL}/api/generate",
+                json={
+                    "model": settings.OLLAMA_MODEL,
+                    "prompt": prompt,
+                    "format": "json",
+                    "stream": False,
+                    "keep_alive": "10m",
+                    "options": {
+                        "temperature": 0.0,
+                        "num_predict": 160,
+                        "num_ctx": 1024
+                    }
+                },
+                timeout=35.0
+            )
+            duration_ms = (time.perf_counter() - t0) * 1000
+            if response.status_code == 200:
+                resp_data = response.json()
+                raw_text = resp_data.get("response", "").strip()
+                clean_raw = re.sub(r'^```(?:json)?\s*', '', raw_text, flags=re.MULTILINE)
+                clean_raw = re.sub(r'\s*```$', '', clean_raw, flags=re.MULTILINE).strip()
+                data = json.loads(clean_raw)
+                if isinstance(data, dict):
+                    parsed_feedback = data
+                logger.info(f"[Batch LLM Feedback] Generated feedback for {len(llm_items)} criteria in {duration_ms:.1f}ms")
+            else:
+                logger.warning(f"[Batch LLM Feedback] Ollama returned HTTP status {response.status_code}")
+        except Exception as e:
+            duration_ms = (time.perf_counter() - t0) * 1000
+            logger.warning(f"[Batch LLM Feedback] Ollama call failed in {duration_ms:.1f}ms: {e}")
+
+        for item in llm_items:
+            cid = item["criterion_id"]
+            cname = item["criterion_name"]
+            cand_fb = parsed_feedback.get(cid) or parsed_feedback.get(cname) or ""
+            q_tokens = cls._get_criterion_tokens(item.get("question", ""))
+            clean_c = [c for c in item.get("contradictions", []) if c.strip()]
+            clean_m = [m for m in item.get("missing_concepts", []) if m.strip()]
+            clean_p = [p for p in item.get("present_concepts", []) if p.strip()]
+
+            if isinstance(cand_fb, str) and cand_fb.strip():
+                clean_cand = cls._clean_feedback_text(cand_fb)
+                clean_cand = re.sub(r'(?i)^here\s+(?:is|are)\b[^:\n]*:\s*', '', clean_cand).strip()
+                if cls._is_feedback_consistent(
+                    clean_cand,
+                    awarded_marks=item["awarded_marks"],
+                    max_marks=item["max_marks"],
+                    criterion_name=cname,
+                    all_criteria_descriptions=item.get("all_criteria_descriptions"),
+                    clean_missing=clean_m,
+                    clean_present=clean_p,
+                    clean_contradictions=clean_c,
+                    student_text=item.get("student_excerpt"),
+                    context_stopwords=q_tokens
+                ):
+                    result_map[cid] = clean_cand
+                    result_map[cname] = clean_cand
+                    continue
+
+            # Graceful deterministic fallback
+            fallback = cls._get_deterministic_fallback(
+                awarded_marks=item["awarded_marks"],
+                max_marks=item["max_marks"],
+                clean_contradictions=clean_c,
+                clean_missing=clean_m,
+                clean_present=clean_p,
+                criterion_name=cname,
+                is_submission_irrelevant=item.get("is_submission_irrelevant", False)
+            )
+            if cls._is_feedback_consistent(
+                feedback=fallback,
+                awarded_marks=item["awarded_marks"],
+                max_marks=item["max_marks"],
+                criterion_name=cname,
+                all_criteria_descriptions=item.get("all_criteria_descriptions"),
+                clean_missing=clean_m,
+                clean_present=clean_p,
+                clean_contradictions=clean_c,
+                student_text=item.get("student_excerpt"),
+                context_stopwords=q_tokens
+            ):
+                result_map[cid] = fallback
+                result_map[cname] = fallback
+            else:
+                unavailable_msg = f"Feedback is currently unavailable for '{cname}'. Please refer to the assigned score ({item['awarded_marks']:.2f}/{item['max_marks']:.2f}) and rubric requirements."
+                result_map[cid] = unavailable_msg
+                result_map[cname] = unavailable_msg
+
+        return result_map
+
+    @classmethod
     def generate_overall_feedback(
         cls,
         question: str,
@@ -856,7 +1096,8 @@ Provide 2-3 concise, constructive feedback sentences for the student adhering to
         review_reasons: List[str],
         feedback_mode: Optional[str] = None,
         criterion_breakdowns: Optional[List[Any]] = None,
-        student_text: Optional[str] = None
+        student_text: Optional[str] = None,
+        use_llm: bool = True
     ) -> str:
         """
         Generates a concise overall summary of student performance.
@@ -886,6 +1127,9 @@ Provide 2-3 concise, constructive feedback sentences for the student adhering to
 
         if review_reasons:
             summary += f" Note: Teacher review recommended ({'; '.join(review_reasons)})."
+
+        if not use_llm:
+            return summary
 
         effective_mode = (feedback_mode or settings.FEEDBACK_MODE).lower()
         if effective_mode not in ("hybrid", "llm"):

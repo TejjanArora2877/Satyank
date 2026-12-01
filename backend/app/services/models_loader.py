@@ -1,5 +1,7 @@
 import time
 import logging
+import hashlib
+from collections import OrderedDict
 from typing import List, Tuple, Optional, Dict, Any, Union
 import numpy as np
 import torch
@@ -15,12 +17,15 @@ class ModelsLoader:
     _nli_tokenizer: Optional[Any] = None
 
     _embedding_cache: Dict[str, np.ndarray] = {}
+    _rubric_emb_cache: OrderedDict[str, np.ndarray] = OrderedDict()
+    _MAX_RUBRIC_CACHE: int = 256
     _nli_cache: Dict[Tuple[str, str], Dict[str, float]] = {}
 
     @classmethod
     def clear_caches(cls):
-        """Clears in-memory embedding and NLI inference caches."""
+        """Clears in-memory embedding, rubric LRU, and NLI inference caches."""
         cls._embedding_cache.clear()
+        cls._rubric_emb_cache.clear()
         cls._nli_cache.clear()
 
     @classmethod
@@ -61,9 +66,17 @@ class ModelsLoader:
         return cls._nli_tokenizer
 
     @classmethod
-    def encode_texts(cls, texts: List[str], batch_size: int = 128) -> np.ndarray:
+    def encode_texts(cls, texts: List[str], batch_size: int = 64) -> np.ndarray:
         if not texts:
             return np.empty((0, 384), dtype=np.float32)
+
+        # Check in-memory embedding cache and rubric LRU cache (keyed by sha256 hash)
+        for t in texts:
+            if t not in cls._embedding_cache:
+                t_hash = hashlib.sha256(t.encode("utf-8")).hexdigest()
+                if t_hash in cls._rubric_emb_cache:
+                    cls._rubric_emb_cache.move_to_end(t_hash)
+                    cls._embedding_cache[t] = cls._rubric_emb_cache[t_hash]
 
         uncached = [t for t in texts if t not in cls._embedding_cache]
         if uncached:
@@ -77,7 +90,12 @@ class ModelsLoader:
                     normalize_embeddings=True
                 )
             for t, emb in zip(unique_uncached, new_embs):
+                t_hash = hashlib.sha256(t.encode("utf-8")).hexdigest()
                 cls._embedding_cache[t] = emb
+                cls._rubric_emb_cache[t_hash] = emb
+                cls._rubric_emb_cache.move_to_end(t_hash)
+                if len(cls._rubric_emb_cache) > cls._MAX_RUBRIC_CACHE:
+                    cls._rubric_emb_cache.popitem(last=False)
 
         return np.array([cls._embedding_cache[t] for t in texts])
 
@@ -100,7 +118,7 @@ class ModelsLoader:
     def predict_nli_batch(
         cls,
         pairs: List[Tuple[str, str]],
-        batch_size: int = 16
+        batch_size: int = 32
     ) -> List[Dict[str, float]]:
         """
         Vectorized batch evaluation of NLI for (premise, hypothesis) pairs with verified softmax.
