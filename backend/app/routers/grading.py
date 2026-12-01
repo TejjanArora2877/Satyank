@@ -352,6 +352,6 @@ def export_batch_csv(batch_id: str):
         content=csv_content,
         media_type="text/csv",
         headers={
-            "Content-Disposition": f"attachment; filename=batch_{batch_id}_results.csv"
+            "Content-Disposition": f"attachment; filename=satyank_batch_{batch_id}_results.csv"
         }
     )

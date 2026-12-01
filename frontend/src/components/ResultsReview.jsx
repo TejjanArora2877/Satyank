@@ -464,7 +464,7 @@ export default function ResultsReview({ result, onNewEvaluation }) {
               {assessment_title}
             </h2>
             <div style={{ fontSize: '0.825rem', color: 'var(--text-secondary)', marginTop: '0.25rem' }}>
-              Evaluated via EIOS RAG Engine • Submission Type: <strong>{displaySubType}</strong>
+              Evaluated via Satyank RAG Engine • Submission Type: <strong>{displaySubType}</strong>
               {displayFilename ? ` (${displayFilename})` : ''}
               {hasMultipleQuestions && ` • ${question_results.length} Questions`}
               {created_at && ` • Evaluated: ${new Date(created_at).toLocaleString()}`}

@@ -286,6 +286,56 @@ class LLMFeedbackService:
         # If there are fewer than 2 substantive domain tokens overlapping with the assessment
         return len(overlap) < 2
 
+    _LINEARIZED_HEADER_NOUNS = {
+        'type', 'name', 'mode', 'platform', 'method', 'tool', 'system',
+        'format', 'class', 'category', 'level', 'phase', 'stage', 'layer',
+        'protocol', 'artifact', 'technique', 'algorithm', 'metric',
+        'component', 'property', 'attribute', 'item', 'field', 'form',
+        'model', 'parser', 'grammar', 'approach', 'structure'
+    }
+
+    @classmethod
+    def _humanize_concept_text(cls, text: str, strip_examples: bool = True) -> str:
+        """
+        Strips machine-linearization boilerplate ('For <Header> <Entity>, ...') and cleans
+        punctuation artifacts so concept descriptions read naturally in feedback and prompts.
+        """
+        if not text:
+            return ""
+        s = text.strip()
+        if strip_examples:
+            s = re.sub(r'(?i)\s*,?\s*(?:such as|for example|e\.g\.).*', '', s).strip(' ,;-')
+
+        m_for = re.match(r'(?i)^For\s+([^,]{3,55}),\s*(.+)$', s)
+        if m_for:
+            h0_v0 = m_for.group(1).strip()
+            rest = m_for.group(2).strip()
+            words = h0_v0.split()
+            entity = h0_v0
+            for idx in range(min(3, len(words) - 1)):
+                if words[idx].lower() in cls._LINEARIZED_HEADER_NOUNS:
+                    candidate_ent = ' '.join(words[idx + 1:]).strip()
+                    if candidate_ent:
+                        entity = candidate_ent
+                    break
+            s = f"{entity}: {rest}" if entity and rest else (rest or s)
+
+        s = s.rstrip('.')
+        s = re.sub(r'[;,]\s*([;,])', r'\1', s)
+        s = re.sub(r'\.\s*;', ';', s)
+        s = re.sub(r'\.{2,}', '.', s)
+        return re.sub(r'\s+', ' ', s).strip(' ,;-')
+
+    @classmethod
+    def _clean_concept_list(cls, items: Optional[List[str]], strip_examples: bool = True) -> List[str]:
+        """Deduplicates and humanizes a list of concept strings."""
+        cleaned: List[str] = []
+        for item in (items or []):
+            c = cls._humanize_concept_text(item, strip_examples=strip_examples)
+            if c and c not in cleaned:
+                cleaned.append(c)
+        return cleaned
+
     @classmethod
     def _get_deterministic_fallback(
         cls,
@@ -303,8 +353,7 @@ class LLMFeedbackService:
             contra_str = clean_contradictions[0]
             match = re.search(r"contradicts expected concept ['\"](.+?)['\"]", contra_str)
             if match:
-                concept_name = match.group(1).rstrip('.')
-                concept_name = re.sub(r'(?i)\s*,?\s*(?:such as|for example|e\.g\.).*', '', concept_name).strip(' ,;-')
+                concept_name = cls._humanize_concept_text(match.group(1), strip_examples=True)
                 return f"Review recommended: Statement directly contradicts the expected rubric concept '{concept_name}' for {c_label}."
             return f"Review recommended: Statement conflicts with the expected rubric concepts for {c_label}."
         elif awarded_marks >= max_marks:
@@ -312,40 +361,15 @@ class LLMFeedbackService:
         elif is_submission_irrelevant:
             return f"The submitted response does not address the expected concepts for {c_label}."
         elif awarded_marks == 0.0:
-            filtered_missing = []
-            for m in clean_missing:
-                m_clean = re.sub(r'(?i)\b(?:such as|for example|e\.g\.).*', '', m).strip(' ,;-')
-                m_clean = m_clean.rstrip('.')
-                m_clean = re.sub(r'[;,]\s*([;,])', r'\1', m_clean)
-                m_clean = re.sub(r'\.\s*;', ';', m_clean)
-                m_clean = re.sub(r'\.{2,}', '.', m_clean)
-                if m_clean and m_clean not in filtered_missing:
-                    filtered_missing.append(m_clean)
+            filtered_missing = cls._clean_concept_list(clean_missing, strip_examples=True)
             if filtered_missing:
                 return f"The response does not address {c_label}. Expected concepts to address: {'; '.join(filtered_missing[:2])}."
             return f"The response does not address the expected concepts for {c_label}."
         elif not clean_missing:
             return f"All expected concepts for {c_label} were accurately addressed in the student's submission."
         elif clean_missing:
-            filtered_present = []
-            for p in (clean_present or []):
-                p_clean = re.sub(r'(?i)\b(?:such as|for example|e\.g\.).*', '', p).strip(' ,;-')
-                p_clean = p_clean.rstrip('.')
-                p_clean = re.sub(r'[;,]\s*([;,])', r'\1', p_clean)
-                p_clean = re.sub(r'\.\s*;', ';', p_clean)
-                p_clean = re.sub(r'\.{2,}', '.', p_clean)
-                if p_clean and p_clean not in filtered_present:
-                    filtered_present.append(p_clean)
-
-            filtered_missing = []
-            for m in clean_missing:
-                m_clean = re.sub(r'(?i)\b(?:such as|for example|e\.g\.).*', '', m).strip(' ,;-')
-                m_clean = m_clean.rstrip('.')
-                m_clean = re.sub(r'[;,]\s*([;,])', r'\1', m_clean)
-                m_clean = re.sub(r'\.\s*;', ';', m_clean)
-                m_clean = re.sub(r'\.{2,}', '.', m_clean)
-                if m_clean and m_clean not in filtered_missing:
-                    filtered_missing.append(m_clean)
+            filtered_present = cls._clean_concept_list(clean_present, strip_examples=True)
+            filtered_missing = cls._clean_concept_list(clean_missing, strip_examples=True)
 
             addressed_part = ""
             if filtered_present:
@@ -567,26 +591,11 @@ class LLMFeedbackService:
             if sub_irrelevant:
                 zero_fb = f"The submitted response does not address the expected concepts for '{criterion_name}'."
             else:
-                clean_m = []
-                for m in clean_missing:
-                    m_clean = re.sub(r'(?i)\b(?:such as|for example|e\.g\.).*', '', m).strip(' ,;-')
-                    m_clean = m_clean.rstrip('.')
-                    m_clean = re.sub(r'[;,]\s*([;,])', r'\1', m_clean)
-                    m_clean = re.sub(r'\.\s*;', ';', m_clean)
-                    m_clean = re.sub(r'\.{2,}', '.', m_clean)
-                    if m_clean and m_clean not in clean_m:
-                        clean_m.append(m_clean)
+                clean_m = cls._clean_concept_list(clean_missing, strip_examples=True)
                 if not clean_m and target_propositions:
-                    for tp in target_propositions:
-                        tp_clean = re.sub(r'(?i)\b(?:such as|for example|e\.g\.).*', '', tp).strip(' ,;-')
-                        tp_clean = tp_clean.rstrip('.')
-                        tp_clean = re.sub(r'[;,]\s*([;,])', r'\1', tp_clean)
-                        tp_clean = re.sub(r'\.\s*;', ';', tp_clean)
-                        tp_clean = re.sub(r'\.{2,}', '.', tp_clean)
-                        if tp_clean and tp_clean not in clean_m:
-                            clean_m.append(tp_clean)
+                    clean_m = cls._clean_concept_list(target_propositions, strip_examples=True)
                 if not clean_m:
-                    clean_m = [criterion_description.rstrip('.')]
+                    clean_m = [cls._humanize_concept_text(criterion_description, strip_examples=True)]
                 missing_concepts_str = "; ".join(clean_m[:2])
                 zero_fb = f"The response does not address '{criterion_name}'. Expected concepts to address: {missing_concepts_str}."
             if feedback_stats is not None:
@@ -689,22 +698,22 @@ class LLMFeedbackService:
             # (e.g. candidate statements were found for this criterion, or 0.0 < awarded_marks < max_marks)
             # Retain the LLM feedback path below.
 
-        # Format evaluated concepts without leaking unrequired illustrative examples
+        # Format evaluated concepts naturally without leaking unrequired illustrative examples
         if target_propositions:
             clean_props = []
             for p in target_propositions:
                 if is_full or not clean_missing:
-                    p_clean = re.sub(r'(?i)\b(?:such as|for example|e\.g\.).*', '(satisfied by valid examples provided)', p).strip(' ,;-')
+                    p_clean = cls._humanize_concept_text(p, strip_examples=True) + " (satisfied by valid examples provided)" if re.search(r'(?i)\b(?:such as|for example|e\.g\.)', p) else cls._humanize_concept_text(p, strip_examples=False)
                     clean_props.append(p_clean)
                 else:
-                    clean_props.append(p)
+                    clean_props.append(cls._humanize_concept_text(p, strip_examples=False))
             expected_concepts_str = "\n".join([f"- {p}" for p in clean_props])
         else:
             if is_full or not clean_missing:
                 desc_clean = re.sub(r'(?i)\b(?:such as|for example|e\.g\.).*', '(satisfied by valid examples provided)', criterion_description).strip(' ,;-')
-                expected_concepts_str = f"- {desc_clean}"
+                expected_concepts_str = f"- {cls._humanize_concept_text(desc_clean, strip_examples=False)}"
             else:
-                expected_concepts_str = f"- {criterion_description}"
+                expected_concepts_str = f"- {cls._humanize_concept_text(criterion_description, strip_examples=False)}"
 
         # Grounded institutional evidence context (only provide when appropriate for remediation)
         evidence_context = ""
@@ -723,9 +732,15 @@ class LLMFeedbackService:
         )
 
         prompt_contra = [
-            re.sub(r'(?i)\s*,?\s*(?:such as|for example|e\.g\.).*?([\'"])', r'\1', c)
+            re.sub(
+                r"For\s+[^,'\"]{3,55},\s*",
+                lambda m: cls._humanize_concept_text(m.group(0) + "x", strip_examples=False).rsplit("x", 1)[0],
+                re.sub(r'(?i)\s*,?\s*(?:such as|for example|e\.g\.).*?([\'"])', r'\1', c)
+            )
             for c in clean_contradictions
         ]
+        prompt_present = cls._clean_concept_list(clean_present, strip_examples=False)
+        prompt_missing = cls._clean_concept_list(clean_missing, strip_examples=False)
 
         base_prompt = f"""<|begin_of_text|><|start_header_id|>system<|end_header_id|>
 You are an expert academic evaluator. Provide direct, objective, constructive feedback in 2-3 sentences.
@@ -741,7 +756,7 @@ RULES:
 <|eot_id|><|start_header_id|>user<|end_header_id|>
 Question: {question}
 Assessed Criterion: {criterion_name}
-Target Rubric Requirement: {criterion_description}
+Target Rubric Requirement: {cls._humanize_concept_text(criterion_description, strip_examples=False)}
 Marks: {awarded_marks:.2f} / {max_marks:.2f}
 
 DIRECTIVE:
@@ -754,9 +769,9 @@ Student's Submitted Answer Relevant to '{criterion_name}':
 \"\"\"{eval_student_text}\"\"\"
 
 Evaluation Findings for '{criterion_name}':
-- Verified concepts present in student answer: {'; '.join(clean_present) if clean_present else 'None'}
+- Verified concepts present in student answer: {'; '.join(prompt_present) if prompt_present else 'None'}
 - Contradictions detected: {'; '.join(prompt_contra) if prompt_contra else 'None'}
-- Missing concepts: {'; '.join(clean_missing) if clean_missing else 'None'}
+- Missing concepts: {'; '.join(prompt_missing) if prompt_missing else 'None'}
 {evidence_context}
 
 Provide 2-3 concise, constructive feedback sentences for the student adhering to the DIRECTIVE:
@@ -957,8 +972,14 @@ Provide 2-3 concise, constructive feedback sentences for the student adhering to
             cname = item["criterion_name"]
             awarded = item.get("awarded_marks", 0.0)
             max_m = item.get("max_marks", 0.0)
-            clean_m = [m for m in item.get("missing_concepts", []) if m.strip()]
-            clean_p = [p for p in item.get("present_concepts", []) if p.strip()]
+            clean_m = cls._clean_concept_list(
+                [m for m in item.get("missing_concepts", []) if m.strip()],
+                strip_examples=False
+            )
+            clean_p = cls._clean_concept_list(
+                [p for p in item.get("present_concepts", []) if p.strip()],
+                strip_examples=False
+            )
 
             block = (
                 f'[Criterion ID: "{cid}"]\n'

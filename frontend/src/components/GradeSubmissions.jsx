@@ -175,7 +175,7 @@ export default function GradeSubmissions({
       <div className="card">
         <h2 className="card-title">Grade Student Submissions</h2>
         <p className="card-description">
-          Evaluate student answers using the deterministic EIOS RAG pipeline. Select an assessment and choose single-answer or batch ZIP mode.
+          Evaluate student answers using the deterministic Satyank RAG pipeline. Select an assessment and choose single-answer or batch ZIP mode.
         </p>
 
         {error && <div className="alert alert-danger" style={{ marginBottom: '1.25rem' }}>{error}</div>}
@@ -497,7 +497,7 @@ export default function GradeSubmissions({
                   <div style={{ display: 'flex', gap: '0.75rem', flexWrap: 'wrap' }}>
                     <a
                       href={api.getBatchCsvUrl(batchJob.batch_id)}
-                      download={`batch_${batchJob.batch_id}_results.csv`}
+                      download={`satyank_batch_${batchJob.batch_id}_results.csv`}
                       className="btn btn-secondary btn-sm"
                       style={{ textDecoration: 'none' }}
                     >

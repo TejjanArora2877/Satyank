@@ -35,20 +35,22 @@ class GradingEngine:
             return []
         primary_sents = re.split(r'(?:(?<=[.!?])\s+|\n+)', text.strip())
         cleaned: List[str] = []
-        entity_attr_pattern = re.compile(r'^(?:(?:\d+[\.\)]|[-*•])\s*)?[^:;]{2,60}:\s+[^;]+;\s+[^:;]{2,50}:')
         for s in primary_sents:
             s_clean = s.strip()
             if not s_clean:
                 continue
-            if entity_attr_pattern.match(s_clean):
-                if len(s_clean) > 5:
-                    cleaned.append(s_clean)
-            else:
-                parts = re.split(r';\s+', s_clean)
-                for p in parts:
-                    p_clean = p.strip()
-                    if len(p_clean) > 5:
-                        cleaned.append(p_clean)
+            if not re.match(r'(?i)^(?:[\s\W_]*For\s+)', s_clean):
+                entity_cand = re.sub(r'^(?:(?:\d+[\.\)]|[-*•])\s*)+', '', s_clean)
+                m_entity = re.match(r'^([A-Za-z0-9][^:;]{1,70}):\s*([^;]+;.+)$', entity_cand)
+                if m_entity and ':' in m_entity.group(2):
+                    if len(s_clean) > 5:
+                        cleaned.append(s_clean)
+                    continue
+            parts = re.split(r';\s+', s_clean)
+            for p in parts:
+                p_clean = p.strip()
+                if len(p_clean) > 5:
+                    cleaned.append(p_clean)
         return cleaned if cleaned else [text.strip()]
 
     @staticmethod
@@ -142,8 +144,10 @@ class GradingEngine:
         and NLI validation.
         """
         s = text.strip()
-        # Linearized table propositions ("For X Y, Z is W.") are already declarative
-        if re.match(r'(?i)^For\s+[A-Za-z0-9_ -]+,\s+', s):
+        # Linearized table propositions ("For X Y, Z is W.") and colon-semicolon entity rows are already declarative
+        entity_cand = re.sub(r'^(?:(?:\d+[\.\)]|[-*•])\s*)+', '', s)
+        m_entity_clean = re.match(r'^([A-Za-z0-9][^:;]{1,70}):\s*([^;]+;.+)$', entity_cand)
+        if re.match(r'(?i)^For\s+[A-Za-z0-9_ /&()-]+,\s+', s) or (m_entity_clean and ':' in m_entity_clean.group(2)):
             clean_s = s.rstrip(' ;,')
             return clean_s if clean_s.endswith('.') else clean_s + '.'
 
@@ -257,6 +261,46 @@ class GradingEngine:
         )
 
     @classmethod
+    def _split_atomic_prose_sentence(cls, sentence: str) -> List[str]:
+        """
+        Recursively splits long prose sentences (> 90 chars) into atomic clauses on
+        contrastive and conjunctive finite-clause boundaries, keeping entity-bound
+        linearized table propositions intact.
+        """
+        if not sentence or len(sentence) <= 90:
+            return [sentence] if sentence else []
+        if cls._extract_linearized_subject(sentence) is not None:
+            return [sentence]
+
+        finite_verb_pattern = re.compile(
+            r'\b(?:is|are|was|were|has|have|had|do|does|did|can|could|will|would|may|might|must|should|'
+            r'yield|result|require|preserve|allow|cause|operate|use|provide|parse|reduce|characterize|'
+            r'define|generalize|denote|coincide|decide|simplify|overcome|restrict|combine|establish|'
+            r'rely|model|estimate|smooth|predict|store|eliminate|represent|solve|annotate|restore|'
+            r'forbid|impose|[a-z]{3,}(?:ed|es|s))\b',
+            re.IGNORECASE
+        )
+        atomic_split_pattern = re.compile(
+            r',\s+(?:whereas|while|but)\s+|,\s+which\s+|'
+            r',\s+and\s+(?=[A-Za-z0-9\(\)\+\-]+\s+(?:'
+            r'is|are|was|were|has|have|can|could|will|would|do|does|did|'
+            r'yields?|results?|requires?|preserves?|allows?|causes?|operates?|'
+            r'uses?|provides?|parses?|reduces?|characterizes?|defines?|generalizes?|'
+            r'denotes?|coincides?|decides?|simplifies?|overcomes?|restricts?|combines?|'
+            r'establishes?|relies?|models?|estimates?|smooths?|predicts?|stores?|'
+            r'eliminates?|represents?|solves?|annotates?)\b)',
+            re.IGNORECASE
+        )
+
+        for m in atomic_split_pattern.finditer(sentence):
+            c1 = sentence[:m.start()].strip().rstrip('.,;')
+            c2 = sentence[m.end():].strip().rstrip('.,;')
+            if len(c1) >= 25 and len(c2) >= 25:
+                if finite_verb_pattern.search(c1) and finite_verb_pattern.search(c2):
+                    return cls._split_atomic_prose_sentence(c1) + cls._split_atomic_prose_sentence(c2)
+        return [sentence]
+
+    @classmethod
     def _extract_propositions(
         cls,
         criterion_description: str,
@@ -270,25 +314,10 @@ class GradingEngine:
         criterion_description = TableLinearizer.linearize_markdown_tables(criterion_description or "")
         raw_sents = cls._split_sentences(criterion_description)
 
-        # Atomic Contrastive Clause Splitting:
-        # Split long compound contrastive sentences (len > 100) at `,\s+(?:whereas|while|but)\s+`
-        # provided both resulting clauses have >= 25 characters and a finite verb.
-        finite_verb_pattern = re.compile(
-            r'\b(?:is|are|was|were|has|have|had|do|does|did|can|could|will|would|may|might|must|should|[a-z]{3,}(?:ed|es|s))\b',
-            re.IGNORECASE
-        )
+        # Atomic Clause Splitting for long prose sentences (> 90 chars)
         split_contrast_sents = []
         for s in raw_sents:
-            if len(s) > 100:
-                m_contrast = re.search(r',\s+(?:whereas|while|but)\s+', s, re.IGNORECASE)
-                if m_contrast:
-                    c1 = s[:m_contrast.start()].strip().rstrip('.,;')
-                    c2 = s[m_contrast.end():].strip().rstrip('.,;')
-                    if len(c1) >= 25 and len(c2) >= 25:
-                        if finite_verb_pattern.search(c1) and finite_verb_pattern.search(c2):
-                            split_contrast_sents.extend([c1, c2])
-                            continue
-            split_contrast_sents.append(s)
+            split_contrast_sents.extend(cls._split_atomic_prose_sentence(s))
 
         substantive = [s for s in split_contrast_sents if not cls._is_administrative_sentence(s)]
 
@@ -487,10 +516,11 @@ class GradingEngine:
         return False
 
     HEADER_NOUNS = {
-        'type', 'name', 'mode', 'platform', 'method', 'tool', 'system',
-        'format', 'class', 'category', 'level', 'phase', 'stage', 'layer',
-        'protocol', 'artifact', 'technique', 'algorithm', 'metric',
-        'component', 'property', 'attribute', 'item', 'field'
+        'type', 'name', 'mode', 'model', 'platform', 'method', 'tool', 'system',
+        'format', 'formalism', 'framework', 'fragment', 'class', 'category', 'level',
+        'phase', 'stage', 'layer', 'protocol', 'artifact', 'technique', 'algorithm',
+        'metric', 'component', 'property', 'attribute', 'item', 'field', 'strategy',
+        'pattern', 'concept', 'feature', 'element'
     }
 
     @classmethod
@@ -509,19 +539,17 @@ class GradingEngine:
         if not text:
             return None
 
-        # Check entity-scoped colon-semicolon attribute specification:
-        # e.g. "CKY Algorithm: Chomsky Normal Form CFG; Time: O(|G| n^3); Space: O(|G| n^2)."
-        # or "1. CKY Algorithm: Grammar: CNF; Time: O(|G| n^3); Space: O(|G| n^2)."
-        m_entity = re.match(r'^(?:(?:\d+[\.\)]|[-*•])\s*)?([^:;]{2,60}):\s+[^;]+;\s+[^:;]{2,50}:', text.strip())
-        if m_entity:
-            entity_name = m_entity.group(1).strip()
-            entity_name = re.sub(r'^[\s\W_]+', '', entity_name).strip()
-            if entity_name:
-                return ("Entity", entity_name)
-
         clean_text = re.sub(r'^[\s\W_]+', '', text or '').strip()
         m = re.match(r'(?i)^For\s+([^,]+),\s*(.+)$', clean_text)
         if not m:
+            # Check entity-scoped colon-semicolon table row syntax:
+            # e.g. "EntityA: Attr1: Val1; Attr2: Val2" or "1. EntityA: Attr1: Val1; Attr2: Val2"
+            entity_cand = re.sub(r'^(?:(?:\d+[\.\)]|[-*•])\s*)+', '', text.strip())
+            m_entity = re.match(r'^([A-Za-z0-9][^:;]{1,70}):\s*([^;]+;.+)$', entity_cand)
+            if m_entity and ':' in m_entity.group(2):
+                entity_name = m_entity.group(1).strip()
+                if entity_name:
+                    return ("Entity", entity_name)
             return None
 
         h0_v0 = m.group(1).strip()
@@ -541,8 +569,19 @@ class GradingEngine:
         # 2. Check if any word in the first 1-3 words is a known header noun
         for idx in range(min(3, len(words) - 1)):
             if words[idx].lower() in cls.HEADER_NOUNS:
-                header = ' '.join(words[:idx + 1]).lower()
-                entity = ' '.join(words[idx + 1:]).lower()
+                end_idx = idx
+                while end_idx + 1 < len(words) - 1:
+                    nxt = words[end_idx + 1].lower()
+                    if nxt in cls.HEADER_NOUNS:
+                        end_idx += 1
+                    elif nxt in {'or', '/', '&'} and end_idx + 2 < len(words) - 1:
+                        end_idx += 2
+                    elif nxt == 'and' and end_idx + 2 < len(words) - 1 and words[end_idx + 2].lower() in cls.HEADER_NOUNS:
+                        end_idx += 2
+                    else:
+                        break
+                header = ' '.join(words[:end_idx + 1]).lower()
+                entity = ' '.join(words[end_idx + 1:]).lower()
                 if header and entity:
                     return (header, entity)
 
@@ -558,6 +597,400 @@ class GradingEngine:
                 return (h, e)
 
         return None
+
+    NEG_MARKER_PATTERN = re.compile(
+        r'(?i)\b(?:not|never|no|none|neither|nor|cannot|can\'t|won\'t|don\'t|doesn\'t|didn\'t|'
+        r'isn\'t|aren\'t|wasn\'t|weren\'t|without|impossible|false|incorrect|wrong|invalid|'
+        r'undecidable|uncomputable|intractable)\b'
+    )
+
+    POLARITY_INVERSION_PATTERN = re.compile(
+        r'(?i)\b(?:only|never|cannot|can\'t|without|always|exclusively|same\s+key|ignores?|rejects?|pull[\s-]+power|unplug)\b'
+    )
+
+    ANTONYM_PAIR_GROUPS = [
+        ({"one", "single", "unique", "sole", "unary"}, {"multiple", "many", "several", "plural"}),
+        ({"before", "prior", "preceding"}, {"after", "subsequent", "following"}),
+        ({"always", "universal", "universally"}, {"never", "rarely", "seldom"}),
+        ({"deterministic"}, {"nondeterministic", "non-deterministic"}),
+        ({"decidable"}, {"undecidable"}),
+        ({"closed"}, {"unclosed"}),
+        ({"finite"}, {"infinite"}),
+    ]
+
+    _SUPERSCRIPT_TRANS = str.maketrans("⁰¹²³⁴⁵⁶⁷⁸⁹ⁿ⁺⁻", "0123456789n+-")
+
+    @classmethod
+    def _normalize_math_notation(cls, text: str) -> str:
+        """
+        Normalizes Unicode superscripts (e.g. n³ -> n^3, n² -> n^2), simple brace
+        exponents (n^{3} -> n^3), and PDF-rendered vertical cardinality bars around
+        single uppercase variables (e.g. IGI -> |G|, INI -> |N|).
+        """
+        if not text:
+            return ""
+        norm = re.sub(r'\bI([A-Z])I\b', r'|\1|', text)
+        norm = re.sub(
+            r'[⁰¹²³⁴⁵⁶⁷⁸⁹ⁿ⁺⁻]+',
+            lambda m: '^' + m.group(0).translate(cls._SUPERSCRIPT_TRANS),
+            norm
+        )
+        norm = re.sub(r'\^\s*\{([^}]+)\}', r'^\1', norm)
+        return norm
+
+    MATH_EXPR_PATTERN = re.compile(
+        r'(?i)(?:\b(?:O|Omega|Theta|[A-Z]*SPACE|[A-Z]*TIME)\s*\([^)]+\)|'
+        r'\b[a-z0-9]+\s*\^\s*\{?[a-z0-9\(\)\+\-]+\}?|'
+        r'\b\d+\s*[a-z]\s*[\+\-]\s*\d+\b)'
+    )
+
+    @classmethod
+    def _has_conflicting_math_expressions(cls, text1: str, text2: str) -> bool:
+        """
+        Detects conflicting mathematical/asymptotic expressions (e.g., O(n^2) vs O(n^3),
+        SPACE(n) vs SPACE(n^2), 2^n vs n^2, 3n - 1 vs 2n + 1) between two texts.
+        """
+        if not text1 or not text2:
+            return False
+        t1 = cls._normalize_math_notation(text1)
+        t2 = cls._normalize_math_notation(text2)
+        m1 = {re.sub(r'[\s\*·×\{\}]+', '', x.lower()) for x in cls.MATH_EXPR_PATTERN.findall(t1)}
+        m2 = {re.sub(r'[\s\*·×\{\}]+', '', x.lower()) for x in cls.MATH_EXPR_PATTERN.findall(t2)}
+        if m1 and m2 and m1 != m2:
+            return bool(m1 - m2) and bool(m2 - m1)
+        return False
+
+    @classmethod
+    def _has_exclusive_antonym_conflict(cls, text1: str, text2: str) -> bool:
+        """
+        Returns True when text1 and text2 contain mutually exclusive truth-inverting
+        quantifiers, temporal orderings, or technical antonyms (e.g., 'one' vs 'multiple').
+        """
+        w1 = set(re.findall(r'[a-z]+(?:-[a-z]+)*', (text1 or "").lower()))
+        w2 = set(re.findall(r'[a-z]+(?:-[a-z]+)*', (text2 or "").lower()))
+        for grp_a, grp_b in cls.ANTONYM_PAIR_GROUPS:
+            if (grp_a & w1) and (grp_b & w2) and not (grp_a & w2) and not (grp_b & w1):
+                return True
+            if (grp_b & w1) and (grp_a & w2) and not (grp_b & w2) and not (grp_a & w1):
+                return True
+        return False
+
+    @classmethod
+    def _is_same_polarity_paraphrase(
+        cls,
+        c_text: str,
+        prop: str,
+        c_sim: Optional[float],
+        c_tokens: Set[str],
+        prop_tokens: Set[str],
+        distinctive_prop_tokens: Set[str],
+        has_polarity_inversion: bool = False
+    ) -> bool:
+        """
+        Protects affirmative-vs-affirmative prose paraphrases/elaborations when both
+        texts have zero explicit negation markers, share >= 2 distinctive content tokens
+        with cosine similarity >= 0.52, and exhibit no antonym or math/asymptotic conflicts.
+        """
+        if not c_text or not prop:
+            return False
+        if cls.NEG_MARKER_PATTERN.search(c_text) or cls.NEG_MARKER_PATTERN.search(prop):
+            return False
+        if has_polarity_inversion or cls.POLARITY_INVERSION_PATTERN.search(c_text):
+            return False
+        if cls._has_exclusive_antonym_conflict(c_text, prop):
+            return False
+        if cls._has_conflicting_math_expressions(c_text, prop):
+            return False
+        target_toks = distinctive_prop_tokens if distinctive_prop_tokens else prop_tokens
+        overlap_cnt = len(c_tokens & target_toks)
+        has_req_tokens = (overlap_cnt >= 2) or (overlap_cnt >= 1 and len(target_toks) <= 2)
+        return bool(has_req_tokens and c_sim is not None and c_sim >= 0.52)
+
+    @staticmethod
+    def _clean_attr_key(raw_key: str) -> str:
+        """
+        Canonicalizes an extracted table column header by collapsing whitespace,
+        stripping leading coordinating conjunctions ('and ', 'or '), and removing
+        spaces around slashes ('universal / satisfiability' -> 'universal/satisfiability').
+        """
+        k = re.sub(r'\s+', ' ', raw_key.strip().lower())
+        k = re.sub(r'^(?:and|or)\s+', '', k).strip()
+        k = re.sub(r'\s*/\s*', '/', k)
+        return k
+
+    @classmethod
+    def _extract_linearized_attr_values(
+        cls,
+        text: str,
+        known_headers: Optional[Set[str]] = None
+    ) -> Dict[str, str]:
+        """
+        Extracts normalized {attribute_name: value} pairs from linearized table rows
+        ('For <Header> <Entity>, <Attr1> is <Val1>, ..., and <AttrN> is <ValN>.')
+        or colon-semicolon entity entries ('Entity: Attr1: Val1; Attr2: Val2.').
+        """
+        if not text:
+            return {}
+        clean = re.sub(r'^[\s\W_]+', '', text.strip()).rstrip('.').strip()
+        attrs: Dict[str, str] = {}
+
+        # Colon-semicolon entity format: "Entity: Attr1: Val1; Attr2: Val2"
+        if ';' in clean and ':' in clean:
+            segs = [s.strip() for s in clean.split(';') if s.strip()]
+            for idx, seg in enumerate(segs):
+                work = seg
+                if idx == 0:
+                    # Strip leading Entity: prefix if followed by another Attr: Val
+                    m_double = re.match(r'^[^:]{2,70}:\s*([^:]{2,70}:\s*.+)$', work)
+                    if m_double:
+                        work = m_double.group(1).strip()
+                    elif ':' in work and cls._extract_linearized_subject(clean, known_headers) is not None:
+                        continue
+                work = re.sub(r'^(?:and|or)\s+', '', work.strip(), flags=re.IGNORECASE).strip()
+                m_kv = re.match(r'^([A-Za-z0-9/\(\)\-\'& ]{2,60}?)\s*(?::|\b(?:is|are)\b)\s*(.+)$', work, re.IGNORECASE)
+                if m_kv:
+                    k = cls._clean_attr_key(m_kv.group(1))
+                    v = m_kv.group(2).strip()
+                    if k and v:
+                        attrs[k] = v
+            if attrs:
+                return attrs
+
+        # Linearized table format: "For <Header> <Entity>, Attr1 is Val1, ..., and AttrN is ValN"
+        m_for = re.match(r'(?i)^For\s+[^,]+,\s*(.+)$', clean)
+        if m_for:
+            body = m_for.group(1).strip()
+        else:
+            # Handle entity prefix with colon/comma if any
+            subj = cls._extract_linearized_subject(text, known_headers)
+            if subj is None:
+                return {}
+            ent_escaped = re.escape(subj[1])
+            body = re.sub(rf'(?i)^.*?{ent_escaped}\s*[:,]\s*', '', clean, count=1).strip()
+
+        parts = re.split(
+            r'(?:,\s+(?:and|or)\s+|,\s+|;\s+)(?=[A-Za-z0-9/\(\)\-\'& ]{2,55}?(?::\s*|\s+(?:is|are)\s+))',
+            body
+        )
+        for part in parts:
+            p_clean = re.sub(r'^(?:and|or)\s+', '', part.strip(), flags=re.IGNORECASE).strip()
+            m_av = re.match(r'^([A-Za-z0-9/\(\)\-\'& ]{2,60}?)(?::\s*|\s+(?:is|are)\s+)(.+)$', p_clean, re.IGNORECASE)
+            if m_av:
+                k = cls._clean_attr_key(m_av.group(1))
+                v = m_av.group(2).strip().rstrip('.,;')
+                if k and v:
+                    attrs[k] = v
+        return attrs
+
+    @classmethod
+    def _attribute_values_conflict(cls, prop_val: str, cand_val: str) -> bool:
+        """
+        Compares two normalized attribute values for a shared table column/attribute.
+        Returns True if they exhibit polarity/antonym inversion, conflicting math/Big-O bounds,
+        or < 0.35 lexical token similarity (without acronym/subset equivalence).
+        """
+        v1 = re.sub(r'\s+', ' ', cls._normalize_math_notation(prop_val or "").strip().lower()).rstrip('.;,')
+        v2 = re.sub(r'\s+', ' ', cls._normalize_math_notation(cand_val or "").strip().lower()).rstrip('.;,')
+        if not v1 or not v2 or v1 == v2:
+            return False
+        compact_prop = re.sub(r'[\s\*·×\{\}]+', '', v1)
+        compact_cand = re.sub(r'[\s\*·×\{\}]+', '', v2)
+        if compact_prop == compact_cand:
+            return False
+
+        # 1. Explicit boolean / negation polarity mismatch (e.g. "closed" vs "not closed", "yes" vs "no")
+        neg1 = bool(cls.NEG_MARKER_PATTERN.search(v1))
+        neg2 = bool(cls.NEG_MARKER_PATTERN.search(v2))
+        if neg1 != neg2:
+            return True
+        if ({v1, v2} == {"yes", "no"}) or ({v1, v2} == {"true", "false"}):
+            return True
+
+        # 2. Mutually exclusive technical antonyms (e.g., "decidable" vs "undecidable")
+        if cls._has_exclusive_antonym_conflict(v1, v2):
+            return True
+
+        # 3. Conflicting math / Big-O / complexity expressions (e.g., O(n) vs O(n^3))
+        if cls._has_conflicting_math_expressions(v1, v2):
+            return True
+
+        # 4. Acronym / subset equivalence exclusion (e.g. "CNF" vs "Chomsky Normal Form", "O(n)" vs "Linear Time O(n)")
+        words1 = [w for w in re.findall(r'[a-z0-9]+', v1) if w not in {"the", "a", "an", "of", "for", "and", "or"}]
+        words2 = [w for w in re.findall(r'[a-z0-9]+', v2) if w not in {"the", "a", "an", "of", "for", "and", "or"}]
+        if words1 and words2:
+            short_w, long_w = (words1, words2) if len(words1) <= len(words2) else (words2, words1)
+            if len(short_w) == 1 and len(long_w) >= 2:
+                initials = "".join(w[0] for w in long_w)
+                if short_w[0] == initials:
+                    return False
+            set1, set2 = set(words1), set(words2)
+            # Only treat subset as equivalent if neither side has a negated/non- prefix mismatch
+            non_neg_mismatch = (bool(re.search(r'(?i)\bnon-', v1)) == bool(re.search(r'(?i)\bnon-', v2)))
+            if non_neg_mismatch and (set1 <= set2 or set2 <= set1):
+                return False
+
+        # 5. Token/character similarity check (< 0.35 -> conflict)
+        t1 = set(re.findall(r'[a-z0-9\^\+\-\(\)]+', v1))
+        t2 = set(re.findall(r'[a-z0-9\^\+\-\(\)]+', v2))
+        if t1 and t2:
+            tok_jaccard = len(t1 & t2) / len(t1 | t2)
+            if tok_jaccard >= 0.35:
+                return False
+            # Also check stem-split tokens on hyphenated words for longer descriptive cells
+            sub1 = {re.sub(r'(?:ing|ed|es|s)$', '', w) for w in words1 if len(w) >= 2}
+            sub2 = {re.sub(r'(?:ing|ed|es|s)$', '', w) for w in words2 if len(w) >= 2}
+            if sub1 and sub2:
+                sub_jaccard = len(sub1 & sub2) / len(sub1 | sub2)
+                if sub_jaccard >= 0.35:
+                    return False
+                # If both values are long descriptive phrases (>= 4 words), guard against NLI paraphrase
+                if len(words1) >= 4 and len(words2) >= 4:
+                    nli_val = cls._predict_nli_batch([(prop_val, cand_val)])[0]
+                    if nli_val["entailment"] >= 0.45 and nli_val["contradiction"] < 0.35:
+                        return False
+            return True
+
+        return False
+
+    @classmethod
+    def _pair_table_attrs(
+        cls,
+        prop: str,
+        cand_text: str,
+        known_headers: Optional[Set[str]] = None
+    ) -> Tuple[int, List[Tuple[str, str, str]]]:
+        """
+        Aligns normalized attribute-value pairs between a linearized rubric row and a
+        matching-entity student row, returning (matched_key_count, [(attr, prop_val, cand_val)]).
+        """
+        prop_subj = cls._extract_linearized_subject(prop, known_headers)
+        c_subj = cls._extract_linearized_subject(cand_text, known_headers)
+        if prop_subj is None or c_subj is None:
+            return 0, []
+        if c_subj[1].strip().lower() != prop_subj[1].strip().lower():
+            return 0, []
+
+        prop_attrs = cls._extract_linearized_attr_values(prop, known_headers)
+        cand_attrs = cls._extract_linearized_attr_values(cand_text, known_headers)
+        if not prop_attrs or not cand_attrs:
+            return 0, []
+
+        def _norm_attr_key(k: str) -> str:
+            base = cls._clean_attr_key(k)
+            norm = re.sub(
+                r'(?:\s+(?:complexity|requirements?|constraints?|models?|formalisms?))+$',
+                '',
+                base
+            ).strip()
+            return norm or base
+
+        cand_norm_map: Dict[str, str] = {}
+        for k2 in cand_attrs:
+            cand_norm_map.setdefault(_norm_attr_key(k2), k2)
+
+        attr_stop = {"under", "of", "the", "for", "and", "in", "on", "to"}
+        matched_count = 0
+        conflicts: List[Tuple[str, str, str]] = []
+        for k1, v1 in prop_attrs.items():
+            k1_norm = _norm_attr_key(k1)
+            matched_k2 = None
+            if k1 in cand_attrs:
+                matched_k2 = k1
+            elif k1_norm in cand_norm_map:
+                matched_k2 = cand_norm_map[k1_norm]
+            else:
+                t1 = set(re.findall(r'[a-z0-9]+', k1_norm)) - attr_stop
+                if not t1:
+                    t1 = set(re.findall(r'[a-z0-9]+', cls._clean_attr_key(k1))) - attr_stop
+                best_j = 0.0
+                for k2 in cand_attrs:
+                    k2_norm = _norm_attr_key(k2)
+                    t2 = set(re.findall(r'[a-z0-9]+', k2_norm)) - attr_stop
+                    if not t2:
+                        t2 = set(re.findall(r'[a-z0-9]+', cls._clean_attr_key(k2))) - attr_stop
+                    if t1 and t2 and (t1 <= t2 or t2 <= t1):
+                        j = len(t1 & t2) / len(t1 | t2)
+                        if j >= 0.50 and j > best_j:
+                            best_j = j
+                            matched_k2 = k2
+            if matched_k2 is not None:
+                matched_count += 1
+                v2 = cand_attrs[matched_k2]
+                if cls._attribute_values_conflict(v1, v2):
+                    conflicts.append((k1, v1, v2))
+        return matched_count, conflicts
+
+    @classmethod
+    def _find_table_attr_conflicts(
+        cls,
+        prop: str,
+        cand_text: str,
+        known_headers: Optional[Set[str]] = None
+    ) -> List[Tuple[str, str, str]]:
+        """
+        Parses Attribute-Value pairs from both a linearized rubric proposition and a
+        matching-entity single student row, returning [(attr, prop_val, cand_val)] for conflicts.
+        Requires both prop and cand_text to have a linearized subject with exact entity equality.
+        """
+        return cls._pair_table_attrs(prop, cand_text, known_headers)[1]
+
+    @classmethod
+    def _same_entity_table_attrs_consistent(
+        cls,
+        prop: str,
+        prop_subj: Optional[Tuple[str, str]],
+        cand_text: str,
+        known_headers: Optional[Set[str]] = None
+    ) -> bool:
+        """
+        Returns True when prop and cand_text share the same normalized entity, align on at least
+        one normalized attribute key, and have zero attribute-value conflicts. Used to skip
+        DeBERTa Reverse NLI formatting-noise contradictions on valid matching table rows.
+        """
+        if prop_subj is None or not cand_text:
+            return False
+        prop_attrs = cls._extract_linearized_attr_values(prop, known_headers)
+        if not prop_attrs:
+            return False
+        p_ent_norm = prop_subj[1].strip().lower()
+        segments = cls._split_sentences(cand_text) or [cand_text]
+        matched_any = False
+        for seg in segments:
+            seg_subj = cls._extract_linearized_subject(seg, known_headers)
+            if seg_subj is not None and seg_subj[1].strip().lower() == p_ent_norm:
+                matched_count, conflicts = cls._pair_table_attrs(prop, seg, known_headers)
+                if matched_count < 1 or conflicts:
+                    return False
+                matched_any = True
+        return matched_any
+
+    @classmethod
+    def _is_scope_boundary_or_motivational(cls, text: str) -> bool:
+        """
+        Identifies explanatory scope-boundary ('Beyond ...', 'Unlike ...', 'In contrast to ...'
+        with an affirmative main clause before relative clauses) and motivational purpose clauses
+        ('To prevent/avoid/overcome/...', with no direct negation), which should not trigger contradictions.
+        """
+        if not text:
+            return False
+        is_boundary = bool(re.search(
+            r'(?i)^\s*(?:beyond\s+|unlike\s+|in\s+contrast\s+to\s+)',
+            text
+        ))
+        if is_boundary:
+            main_clause = re.split(r'(?i),?\s*\b(?:which|that|whose|where)\b', text, maxsplit=1)[0]
+            if not re.search(r'(?i)\b(?:is\s+not|are\s+not|never)\b', main_clause):
+                return True
+        is_motivational = bool(re.search(
+            r'(?i)^\s*(?:to\s+(?:prevent|avoid|overcome|address|handle|resolve|ensure|solve)\b)',
+            text
+        ))
+        if is_motivational and not re.search(
+            r'(?i)\b(?:is\s+not|are\s+not|cannot|can\'t|never)\b',
+            text
+        ):
+            return True
+        return False
 
     @classmethod
     def _is_sibling_table_entity_candidate(
@@ -895,7 +1328,7 @@ class GradingEngine:
             distinctive_overlap = augmented_distinctive_tokens & student_tokens
             distinctive_ratio = len(distinctive_overlap) / len(augmented_distinctive_tokens) if augmented_distinctive_tokens else 1.0
 
-            # Candidate indices for prop
+            # Candidate indices for prop: include top matching windows plus adjacent 2-sentence sliding windows
             candidate_indices = []
             for i, cand_w in enumerate(candidate_windows):
                 if i == best_idx or sims[i] >= 0.25 or cls._is_conceptually_related(cand_w, prop, float(sims[i]), augmented_distinctive_tokens, prop_tokens):
@@ -904,8 +1337,41 @@ class GradingEngine:
             if best_idx not in candidate_indices and best_idx < len(candidate_windows):
                 candidate_indices.insert(0, best_idx)
 
+            # Ensure adjacent 2-sentence sliding windows (sent[i] + sent[i+1]) always run during forward entailment
+            adj_start = num_sentences
+            adj_end = min(len(candidate_windows), num_sentences + max(0, num_sentences - 1))
+            adj_indices = sorted(range(adj_start, adj_end), key=lambda idx: sims[idx], reverse=True)[:5]
+            for adj_i in adj_indices:
+                if adj_i not in candidate_indices:
+                    candidate_indices.append(adj_i)
+
             for i in candidate_indices:
                 fwd_pairs_to_batch.append((candidate_windows[i], prop))
+
+            # Non-adjacent Top-2 Sentence Synthesis for multi-paragraph prose/entity coverage
+            synth_cand: Optional[str] = None
+            synth_sim: float = 0.0
+            if num_sentences >= 3:
+                eligible_s_indices = []
+                for s_i in range(num_sentences):
+                    s_sim_val = float(sims[s_i])
+                    if s_sim_val < 0.30:
+                        continue
+                    if prop_subj is not None:
+                        s_subj_i = cls._extract_linearized_subject(student_sentences[s_i], known_table_headers)
+                        if s_subj_i is not None and s_subj_i[1].strip().lower() != prop_subj[1].strip().lower():
+                            continue
+                    eligible_s_indices.append((s_i, s_sim_val))
+                eligible_s_indices.sort(key=lambda x: x[1], reverse=True)
+                if len(eligible_s_indices) >= 2:
+                    idx1 = eligible_s_indices[0][0]
+                    idx2 = next((idx for idx, _ in eligible_s_indices[1:] if abs(idx - idx1) > 1), None)
+                    if idx2 is not None:
+                        lo, hi = min(idx1, idx2), max(idx1, idx2)
+                        synth_cand = f"{student_sentences[lo]} {student_sentences[hi]}"
+                        synth_emb = ModelsLoader.encode_texts([synth_cand])[0]
+                        synth_sim = float(cosine_similarity([prop_emb], [synth_emb])[0][0])
+                        fwd_pairs_to_batch.append((synth_cand, prop))
 
             # Model props candidate indices
             mp_indices_dict = {}
@@ -925,6 +1391,8 @@ class GradingEngine:
                     for i in mp_indices:
                         fwd_pairs_to_batch.append((candidate_windows[i], mp))
                         fwd_pairs_to_batch.append((candidate_windows[i], prop))
+                    if synth_cand is not None:
+                        fwd_pairs_to_batch.append((synth_cand, mp))
 
             neg_regex = r'(?i)\b(never|not|no|neither|nor|cannot|can\'t|won\'t|doesn\'t|don\'t|discards?|avoids?|rejects?|fails?|false|incorrect|incompatible|inefficient|unnecessary|unneeded|pointless|interchangeable|same\s+thing)\b'
             # Contradiction candidates (evaluated only on atomic individual sentences)
@@ -1029,6 +1497,8 @@ class GradingEngine:
                 "best_idx": best_idx,
                 "best_sim": best_sim,
                 "best_cand": best_cand,
+                "synth_cand": synth_cand,
+                "synth_sim": synth_sim,
                 "prop_tokens": prop_tokens,
                 "distinctive_prop_tokens": distinctive_prop_tokens,
                 "aligned_model_props": aligned_model_props,
@@ -1052,11 +1522,15 @@ class GradingEngine:
         rev_pairs_to_batch: List[Tuple[str, str]] = []
         for meta in prop_precomputed:
             prop = meta["prop"]
+            prop_subj = meta.get("prop_subj")
             candidate_indices = meta["candidate_indices"]
             sims = meta["sims"]
             best_cand = meta["best_cand"]
             best_sim = meta["best_sim"]
+            synth_cand = meta.get("synth_cand")
+            synth_sim = meta.get("synth_sim", 0.0)
             augmented_distinctive_tokens = meta["augmented_distinctive_tokens"]
+            distinctive_prop_tokens = meta["distinctive_prop_tokens"]
             prop_tokens = meta["prop_tokens"]
             aligned_model_props = meta["aligned_model_props"]
             mp_indices_dict = meta["mp_indices_dict"]
@@ -1083,30 +1557,73 @@ class GradingEngine:
                             best_ent_cand = candidate_windows[cand_i]
                             best_ent_sim = float(sims[cand_i])
 
-            if aligned_model_props:
-                has_prop_contra = False
-                for cand_i in candidate_indices:
-                    cand_subj = cls._extract_linearized_subject(candidate_windows[cand_i], known_table_headers)
-                    is_match = False
-                    if prop_subj is not None:
-                        if (cand_subj is not None and cand_subj[1].lower() == prop_subj[1].lower()) or (prop_subj[1].lower() in candidate_windows[cand_i].lower()):
-                            is_match = True
-                    else:
-                        cand_tokens = cls._extract_content_tokens(candidate_windows[cand_i])
-                        if len(cand_tokens & (prop_tokens - q_tokens)) >= 2:
-                            is_match = True
-                    if is_match:
-                        r = cand_prop_nli.get(cand_i) or ModelsLoader._nli_cache.get((candidate_windows[cand_i], prop))
-                        if r and r["contradiction"] >= 0.45:
-                            has_prop_contra = True
+            if synth_cand is not None:
+                r_synth = ModelsLoader._nli_cache.get((synth_cand, prop))
+                if r_synth:
+                    sc_contra = r_synth["contradiction"]
+                    sc_ent = r_synth["entailment"]
+                    sc_invalid = (sc_ent < 0.40) and ((sc_contra >= 0.70 and sc_contra > sc_ent) or (sc_contra >= 0.60 and sc_contra > sc_ent and sc_ent < 0.30))
+                    if not sc_invalid and sc_ent > best_fwd_ent:
+                        best_fwd_ent = sc_ent
+                        best_ent_cand = synth_cand
+                        best_ent_sim = synth_sim
+
+            # Precompute structured table attribute conflict flag for aligned_model_props gating
+            # Evaluated strictly on single atomic sentences with exact entity equality
+            has_table_attr_conflict = False
+            if prop_subj is not None:
+                entity_lower = prop_subj[1].strip().lower()
+                for s_text in student_sentences:
+                    s_subj_chk = cls._extract_linearized_subject(s_text, known_table_headers)
+                    if s_subj_chk is not None and s_subj_chk[1].strip().lower() == entity_lower:
+                        if cls._find_table_attr_conflicts(prop, s_text, known_table_headers):
+                            has_table_attr_conflict = True
                             break
+            meta["has_table_attr_conflict"] = has_table_attr_conflict
+
+            if aligned_model_props:
+                has_prop_contra = has_table_attr_conflict
                 if not has_prop_contra:
-                    for _, c_text in meta["unique_contra_candidates"]:
+                    for cand_i in candidate_indices:
+                        cand_subj = cls._extract_linearized_subject(candidate_windows[cand_i], known_table_headers)
+                        is_match = False
+                        if prop_subj is not None:
+                            p_ent_norm = prop_subj[1].strip().lower()
+                            if cand_i < num_sentences:
+                                is_match = (cand_subj is not None and cand_subj[1].strip().lower() == p_ent_norm)
+                            else:
+                                is_match = any(
+                                    (seg_s is not None and seg_s[1].strip().lower() == p_ent_norm)
+                                    for seg_s in (
+                                        cls._extract_linearized_subject(seg, known_table_headers)
+                                        for seg in cls._split_sentences(candidate_windows[cand_i])
+                                    )
+                                )
+                        else:
+                            cand_tokens = cls._extract_content_tokens(candidate_windows[cand_i])
+                            if len(cand_tokens & (prop_tokens - q_tokens)) >= 2:
+                                is_match = True
+                        if is_match:
+                            r = cand_prop_nli.get(cand_i) or ModelsLoader._nli_cache.get((candidate_windows[cand_i], prop))
+                            if r and r["contradiction"] >= 0.45:
+                                is_paraphrase_ok = (
+                                    prop_subj is None
+                                    and cand_subj is None
+                                    and cls._is_same_polarity_paraphrase(
+                                        candidate_windows[cand_i], prop, float(sims[cand_i]),
+                                        cls._extract_content_tokens(candidate_windows[cand_i]),
+                                        prop_tokens, distinctive_prop_tokens
+                                    )
+                                )
+                                if not is_paraphrase_ok:
+                                    has_prop_contra = True
+                                    break
+                if not has_prop_contra:
+                    for c_idx_u, c_text in meta["unique_contra_candidates"]:
                         c_subj = cls._extract_linearized_subject(c_text, known_table_headers)
                         is_match = False
                         if prop_subj is not None:
-                            if (c_subj is not None and c_subj[1].lower() == prop_subj[1].lower()) or (prop_subj[1].lower() in c_text.lower()):
-                                is_match = True
+                            is_match = (c_subj is not None and c_subj[1].strip().lower() == prop_subj[1].strip().lower())
                         else:
                             c_tokens = cls._extract_content_tokens(c_text)
                             if len(c_tokens & (prop_tokens - q_tokens)) >= 2:
@@ -1114,8 +1631,19 @@ class GradingEngine:
                         if is_match:
                             r = ModelsLoader._nli_cache.get((c_text, prop))
                             if r and r["contradiction"] >= 0.45:
-                                has_prop_contra = True
-                                break
+                                c_sim_u = float(sims[c_idx_u]) if c_idx_u < len(sims) else None
+                                is_paraphrase_ok = (
+                                    prop_subj is None
+                                    and c_subj is None
+                                    and cls._is_same_polarity_paraphrase(
+                                        c_text, prop, c_sim_u,
+                                        cls._extract_content_tokens(c_text),
+                                        prop_tokens, distinctive_prop_tokens
+                                    )
+                                )
+                                if not is_paraphrase_ok:
+                                    has_prop_contra = True
+                                    break
 
                 if not has_prop_contra:
                     for mp, _, _ in aligned_model_props:
@@ -1144,6 +1672,25 @@ class GradingEngine:
                                             best_fwd_ent = c_ent
                                             best_ent_cand = candidate_windows[cand_i]
                                             best_ent_sim = cand_to_prop_sim
+                        if synth_cand is not None:
+                            r_sm = ModelsLoader._nli_cache.get((synth_cand, mp))
+                            if r_sm:
+                                sc_contra = r_sm["contradiction"]
+                                sc_ent = r_sm["entailment"]
+                                is_invalid_ent = (sc_ent < 0.40) and ((sc_contra >= 0.70 and sc_contra > sc_ent) or (sc_contra >= 0.60 and sc_contra > sc_ent and sc_ent < 0.30))
+                                direct_sr = ModelsLoader._nli_cache.get((synth_cand, prop))
+                                is_direct_prop_contra = bool(
+                                    direct_sr and (
+                                        (direct_sr["contradiction"] >= 0.35 and direct_sr["contradiction"] > direct_sr["entailment"])
+                                        or (direct_sr["contradiction"] > direct_sr["entailment"] and direct_sr["entailment"] < 0.20)
+                                    )
+                                )
+                                if not is_invalid_ent and not is_direct_prop_contra:
+                                    if synth_sim >= 0.35 or cls._is_conceptually_related(synth_cand, prop, synth_sim, augmented_distinctive_tokens, prop_tokens):
+                                        if sc_ent > best_fwd_ent:
+                                            best_fwd_ent = sc_ent
+                                            best_ent_cand = synth_cand
+                                            best_ent_sim = synth_sim
 
             ent_score = best_fwd_ent
 
@@ -1152,6 +1699,8 @@ class GradingEngine:
                 rev_indices = sorted(rev_indices, key=lambda idx: sims[idx], reverse=True)[:5]
                 for i in rev_indices:
                     rev_pairs_to_batch.append((prop, candidate_windows[i]))
+                if synth_cand is not None and synth_sim >= 0.50:
+                    rev_pairs_to_batch.append((prop, synth_cand))
 
             is_concept_grounded = bool(
                 (best_ent_cand and cls._is_conceptually_related(best_ent_cand, prop, best_ent_sim, augmented_distinctive_tokens, prop_tokens))
@@ -1188,6 +1737,9 @@ class GradingEngine:
             best_idx = meta["best_idx"]
             best_sim = meta["best_sim"]
             best_cand = meta["best_cand"]
+            synth_cand = meta.get("synth_cand")
+            synth_sim = meta.get("synth_sim", 0.0)
+            has_table_attr_conflict = meta.get("has_table_attr_conflict", False)
             prop_other_embs = meta["prop_other_embs"]
             sibling_prop_embs = meta.get("sibling_prop_embs")
             sibling_props = meta.get("sibling_props", [])
@@ -1226,34 +1778,71 @@ class GradingEngine:
                         best_ent_sim = float(sims[cand_i])
                         best_ent_cand_idx = cand_i
 
+            if synth_cand is not None:
+                r_synth = ModelsLoader._nli_cache.get((synth_cand, prop))
+                if r_synth is None:
+                    r_synth = cls._predict_nli_batch([(synth_cand, prop)], known_table_headers)[0]
+                sc_contra = r_synth["contradiction"]
+                sc_ent = r_synth["entailment"]
+                sc_invalid = (sc_ent < 0.40) and ((sc_contra >= 0.70 and sc_contra > sc_ent) or (sc_contra >= 0.60 and sc_contra > sc_ent and sc_ent < 0.30))
+                if not sc_invalid:
+                    valid_fwd_ents.append(sc_ent)
+                    if sc_ent > best_fwd_ent:
+                        best_fwd_ent = sc_ent
+                        best_ent_cand = synth_cand
+                        best_ent_sim = synth_sim
+                        best_ent_cand_idx = None
+
             best_direct_fwd_ent = best_fwd_ent
 
             # Auxiliary model answer proposition entailment check:
             # Rewards student answers using teacher's model-answer specific explanations
             if aligned_model_props:
-                has_prop_contra = False
-                for cand_i in candidate_indices:
-                    cand_subj = cls._extract_linearized_subject(candidate_windows[cand_i], known_table_headers)
-                    is_match = False
-                    if prop_subj is not None:
-                        if (cand_subj is not None and cand_subj[1].lower() == prop_subj[1].lower()) or (prop_subj[1].lower() in candidate_windows[cand_i].lower()):
-                            is_match = True
-                    else:
-                        cand_tokens = cls._extract_content_tokens(candidate_windows[cand_i])
-                        if len(cand_tokens & (prop_tokens - q_tokens)) >= 2:
-                            is_match = True
-                    if is_match:
-                        r = cand_prop_nli.get(cand_i) or ModelsLoader._nli_cache.get((candidate_windows[cand_i], prop))
-                        if r and r["contradiction"] >= 0.45:
-                            has_prop_contra = True
-                            break
+                has_prop_contra = has_table_attr_conflict
                 if not has_prop_contra:
-                    for _, c_text in unique_contra_candidates:
+                    for cand_i in candidate_indices:
+                        cand_subj = cls._extract_linearized_subject(candidate_windows[cand_i], known_table_headers)
+                        is_match = False
+                        if prop_subj is not None:
+                            p_ent_norm = prop_subj[1].strip().lower()
+                            if cand_i < num_sentences:
+                                is_match = (cand_subj is not None and cand_subj[1].strip().lower() == p_ent_norm)
+                            else:
+                                is_match = any(
+                                    (seg_s is not None and seg_s[1].strip().lower() == p_ent_norm)
+                                    for seg_s in (
+                                        cls._extract_linearized_subject(seg, known_table_headers)
+                                        for seg in cls._split_sentences(candidate_windows[cand_i])
+                                    )
+                                )
+                        else:
+                            cand_tokens = cls._extract_content_tokens(candidate_windows[cand_i])
+                            if len(cand_tokens & (prop_tokens - q_tokens)) >= 2:
+                                is_match = True
+                        if is_match:
+                            r = cand_prop_nli.get(cand_i) or ModelsLoader._nli_cache.get((candidate_windows[cand_i], prop))
+                            if r and r["contradiction"] >= 0.45:
+                                is_paraphrase_ok = (
+                                    prop_subj is None
+                                    and cand_subj is None
+                                    and cls._is_same_polarity_paraphrase(
+                                        candidate_windows[cand_i], prop, float(sims[cand_i]),
+                                        cls._extract_content_tokens(candidate_windows[cand_i]),
+                                        prop_tokens, distinctive_prop_tokens
+                                    )
+                                )
+                                is_table_ok = cls._same_entity_table_attrs_consistent(
+                                    prop, prop_subj, candidate_windows[cand_i], known_table_headers
+                                )
+                                if not is_paraphrase_ok and not is_table_ok:
+                                    has_prop_contra = True
+                                    break
+                if not has_prop_contra:
+                    for c_idx_u, c_text in unique_contra_candidates:
                         c_subj = cls._extract_linearized_subject(c_text, known_table_headers)
                         is_match = False
                         if prop_subj is not None:
-                            if (c_subj is not None and c_subj[1].lower() == prop_subj[1].lower()) or (prop_subj[1].lower() in c_text.lower()):
-                                is_match = True
+                            is_match = (c_subj is not None and c_subj[1].strip().lower() == prop_subj[1].strip().lower())
                         else:
                             c_tokens = cls._extract_content_tokens(c_text)
                             if len(c_tokens & (prop_tokens - q_tokens)) >= 2:
@@ -1261,8 +1850,22 @@ class GradingEngine:
                         if is_match:
                             r = ModelsLoader._nli_cache.get((c_text, prop))
                             if r and r["contradiction"] >= 0.45:
-                                has_prop_contra = True
-                                break
+                                c_sim_u = float(sims[c_idx_u]) if c_idx_u < len(sims) else None
+                                is_paraphrase_ok = (
+                                    prop_subj is None
+                                    and c_subj is None
+                                    and cls._is_same_polarity_paraphrase(
+                                        c_text, prop, c_sim_u,
+                                        cls._extract_content_tokens(c_text),
+                                        prop_tokens, distinctive_prop_tokens
+                                    )
+                                )
+                                is_table_ok = cls._same_entity_table_attrs_consistent(
+                                    prop, prop_subj, c_text, known_table_headers
+                                )
+                                if not is_paraphrase_ok and not is_table_ok:
+                                    has_prop_contra = True
+                                    break
 
                 if not has_prop_contra and not any(prop in msg for msg in contradictions_found):
                     for mp, _, _ in aligned_model_props:
@@ -1288,6 +1891,8 @@ class GradingEngine:
                                     (direct_r["contradiction"] >= 0.35 and direct_r["contradiction"] > direct_r["entailment"])
                                     or (direct_r["contradiction"] > direct_r["entailment"] and direct_r["entailment"] < 0.20)
                                 )
+                            ) and not cls._same_entity_table_attrs_consistent(
+                                prop, prop_subj, candidate_windows[cand_i], known_table_headers
                             )
 
                             if not is_invalid_ent and not is_direct_prop_contra:
@@ -1298,6 +1903,30 @@ class GradingEngine:
                                         best_ent_cand = candidate_windows[cand_i]
                                         best_ent_sim = cand_to_prop_sim
                                         best_ent_cand_idx = cand_i
+
+                        if synth_cand is not None:
+                            r_sm = ModelsLoader._nli_cache.get((synth_cand, mp))
+                            if r_sm is None:
+                                r_sm = cls._predict_nli_batch([(synth_cand, mp)], known_table_headers)[0]
+                            sc_contra = r_sm["contradiction"]
+                            sc_ent = r_sm["entailment"]
+                            is_invalid_ent = (sc_ent < 0.40) and ((sc_contra >= 0.70 and sc_contra > sc_ent) or (sc_contra >= 0.60 and sc_contra > sc_ent and sc_ent < 0.30))
+                            direct_sr = ModelsLoader._nli_cache.get((synth_cand, prop))
+                            if direct_sr is None:
+                                direct_sr = cls._predict_nli_batch([(synth_cand, prop)], known_table_headers)[0]
+                            is_direct_prop_contra = bool(
+                                direct_sr and (
+                                    (direct_sr["contradiction"] >= 0.35 and direct_sr["contradiction"] > direct_sr["entailment"])
+                                    or (direct_sr["contradiction"] > direct_sr["entailment"] and direct_sr["entailment"] < 0.20)
+                                )
+                            )
+                            if not is_invalid_ent and not is_direct_prop_contra:
+                                if synth_sim >= 0.35 or cls._is_conceptually_related(synth_cand, prop, synth_sim, augmented_distinctive_tokens, prop_tokens):
+                                    if sc_ent > best_fwd_ent:
+                                        best_fwd_ent = sc_ent
+                                        best_ent_cand = synth_cand
+                                        best_ent_sim = synth_sim
+                                        best_ent_cand_idx = None
 
             if best_fwd_ent > best_direct_fwd_ent and best_fwd_ent >= 0.55 and best_direct_fwd_ent < 0.55:
                 model_aligned_only_props.add(prop)
@@ -1321,6 +1950,18 @@ class GradingEngine:
                                 ent_score = rev_ent
                                 best_ent_cand = candidate_windows[r_idx]
                                 best_ent_sim = float(sims[r_idx])
+                if synth_cand is not None and synth_sim >= 0.50:
+                    r_sr = ModelsLoader._nli_cache.get((prop, synth_cand))
+                    if r_sr is None:
+                        r_sr = cls._predict_nli_batch([(prop, synth_cand)], known_table_headers)[0]
+                    if r_sr["entailment"] >= 0.70 and r_sr["contradiction"] < 0.30:
+                        cand_fwd = ModelsLoader._nli_cache.get((synth_cand, prop))
+                        if not (cand_fwd and cand_fwd["contradiction"] >= 0.15 and cand_fwd["contradiction"] > cand_fwd["entailment"]):
+                            rev_ent = r_sr["entailment"] * 0.90
+                            if rev_ent > ent_score:
+                                ent_score = rev_ent
+                                best_ent_cand = synth_cand
+                                best_ent_sim = synth_sim
 
             # 3. Deterministic proposition scoring: concepts require genuine semantic entailment
             # High-entailment credit is ONLY awarded if conceptually grounded
@@ -1336,8 +1977,47 @@ class GradingEngine:
             is_prop_demonstrated = False
             cand = ""
 
+            # Structured Attribute-Value Verification & Conflict Check for Linearized Table Rows
+            # Evaluated strictly on single atomic sentences with exact entity equality
+            if prop_subj is not None:
+                entity_lower = prop_subj[1].strip().lower()
+                prop_attrs_for_ent = cls._extract_linearized_attr_values(prop, known_table_headers)
+                m_unlabeled_seg0 = re.match(r'^(?:(?:\d+[\.\)]|[-*•])\s*)*[^:;]+:\s*([^:;]+);', prop.strip())
+                unlabeled_seg0_val = m_unlabeled_seg0.group(1).strip() if m_unlabeled_seg0 else ""
+                struct_full_cand: Optional[str] = None
+                for s_text in student_sentences:
+                    s_subj_chk = cls._extract_linearized_subject(s_text, known_table_headers)
+                    if s_subj_chk is not None and s_subj_chk[1].strip().lower() == entity_lower:
+                        matched_cnt, attr_conflicts = cls._pair_table_attrs(prop, s_text, known_table_headers)
+                        if attr_conflicts:
+                            is_contradiction = True
+                            cand = s_text
+                            contra_msg = f"Student stated '{cand[:80]}...' which contradicts expected concept '{prop}'"
+                            if contra_msg not in contradictions_found:
+                                contradictions_found.append(contra_msg)
+                            model_aligned_only_props.discard(prop)
+                            break
+                        if prop_attrs_for_ent and matched_cnt >= len(prop_attrs_for_ent) and struct_full_cand is None:
+                            u0_ok = True
+                            if unlabeled_seg0_val:
+                                u0_toks = cls._extract_content_tokens(unlabeled_seg0_val)
+                                s_toks = cls._extract_content_tokens(s_text)
+                                cand_vals = list(cls._extract_linearized_attr_values(s_text, known_table_headers).values())
+                                u0_ok = (
+                                    not u0_toks
+                                    or bool(u0_toks & s_toks)
+                                    or any(not cls._attribute_values_conflict(unlabeled_seg0_val, cv) for cv in cand_vals)
+                                )
+                            if u0_ok:
+                                struct_full_cand = s_text
+                if not is_contradiction and struct_full_cand is not None:
+                    ent_score = max(ent_score, 1.0)
+                    best_ent_cand = struct_full_cand
+                    is_concept_grounded = True
+                    is_prop_demonstrated = True
+
             # Verify if apparent high forward entailment is an affirmative misconception / inversion
-            if is_concept_grounded and (ent_score >= 0.55 or best_fwd_ent >= 0.65):
+            if not is_contradiction and is_concept_grounded and (ent_score >= 0.55 or best_fwd_ent >= 0.65):
                 verify_cand = best_ent_cand or best_cand
                 if verify_cand:
                     # Symmetric Table-vs-Prose Contradiction Isolation Guard
@@ -1353,8 +2033,14 @@ class GradingEngine:
                         if v_subj is not None and v_subj[1].lower() not in prop.lower():
                             is_sibling_table_cand = True
 
-                    if is_sibling_table_cand:
+                    if is_sibling_table_cand or cls._same_entity_table_attrs_consistent(prop, prop_subj, verify_cand, known_table_headers):
                         is_prop_demonstrated = (best_fwd_ent >= 0.50 or ent_score >= 0.50)
+                    elif prop_subj is None and v_subj is None and (
+                        cls._is_scope_boundary_or_motivational(verify_cand)
+                        or (best_ent_cand_idx is not None and best_ent_cand_idx >= num_sentences)
+                        or len(cls._split_sentences(verify_cand)) > 1
+                    ):
+                        is_prop_demonstrated = True
                     else:
                         v_tokens = cls._extract_content_tokens(verify_cand)
                         sib_tokens = set().union(*(cls._extract_content_tokens(sib) for sib in sibling_props)) if sibling_props else set()
@@ -1403,52 +2089,34 @@ class GradingEngine:
                                 has_polarity_inversion = False
 
                             # Same-Polarity Paraphrase Guard in verify_cand:
-                            # If candidate and proposition have identical negation polarity and high alignment
-                            # (fwd_ent >= 0.55 or cosine_sim >= 0.70) without polarity inversion,
-                            # do not allow Reverse NLI over-prediction to override forward entailment.
-                            neg_marker_pattern = re.compile(
-                                r'(?i)\b(?:not|never|no|none|neither|nor|cannot|can\'t|won\'t|don\'t|doesn\'t|didn\'t|isn\'t|aren\'t|wasn\'t|weren\'t|without|impossible|false|incorrect|wrong|invalid|undecidable|uncomputable|intractable)\b'
-                            )
-                            v_neg_count = len(neg_marker_pattern.findall(verify_cand))
-                            prop_neg_count = len(neg_marker_pattern.findall(prop))
+                            # Uses unified _is_same_polarity_paraphrase check (>= 0.52 cosine_sim + >= 2 distinctive tokens,
+                            # zero explicit negation markers, no polarity/antonym/math conflicts) or legacy >= 0.70 alignment.
+                            v_neg_count = len(cls.NEG_MARKER_PATTERN.findall(verify_cand))
+                            prop_neg_count = len(cls.NEG_MARKER_PATTERN.findall(prop))
                             v_same_polarity = (v_neg_count == prop_neg_count)
                             v_high_alignment = (best_fwd_ent >= 0.55 or cand_fwd_ent >= 0.55 or ent_score >= 0.55 or (best_ent_sim is not None and best_ent_sim >= 0.70))
                             is_same_polarity_paraphrase = (
-                                v_same_polarity
-                                and v_high_alignment
-                                and not has_polarity_inversion
-                                and cand_fwd_contra < 0.35
+                                (
+                                    prop_subj is None
+                                    and v_subj is None
+                                    and cls._is_same_polarity_paraphrase(
+                                        verify_cand, prop, best_ent_sim, v_tokens, prop_tokens,
+                                        distinctive_prop_tokens, has_polarity_inversion=has_polarity_inversion
+                                    )
+                                )
+                                or (
+                                    v_same_polarity
+                                    and v_high_alignment
+                                    and not has_polarity_inversion
+                                    and cand_fwd_contra < 0.35
+                                )
                             )
 
                             # Guard D: Motivational / Scope-Boundary Clause Guard in verify_cand
-                            is_v_boundary = bool(re.search(
-                                r'(?i)^\s*(?:beyond\s+|unlike\s+|in\s+contrast\s+to\s+)',
-                                verify_cand
-                            ))
-                            is_v_motivational = is_v_boundary or bool(re.search(
-                                r'(?i)^\s*(?:to\s+(?:prevent|avoid|overcome|address|handle|resolve|ensure|solve)\b)',
-                                verify_cand
-                            ))
-                            if is_v_boundary:
-                                v_subord_parts = re.split(r'(?i),?\s*\b(?:which|that)\b', verify_cand, maxsplit=1)
-                                if len(v_subord_parts) > 1 and len(v_subord_parts[0].strip()) > 10:
-                                    v_main_clause = v_subord_parts[0]
-                                    has_v_direct_neg = bool(re.search(r'(?i)\b(?:is\s+not|are\s+not|never)\b', v_main_clause))
-                                else:
-                                    has_v_direct_neg = bool(re.search(
-                                        r'(?i)\b(?:is\s+not|are\s+not|cannot|can\'t|never)\b',
-                                        verify_cand
-                                    ))
-                            else:
-                                has_v_direct_neg = bool(re.search(
-                                    r'(?i)\b(?:is\s+not|are\s+not|cannot|can\'t|never)\b',
-                                    verify_cand
-                                ))
                             is_v_motivational_guard = (
                                 prop_subj is None
                                 and v_subj is None
-                                and is_v_motivational
-                                and not has_v_direct_neg
+                                and cls._is_scope_boundary_or_motivational(verify_cand)
                             )
 
                             if is_contrapositive or is_contrast_subclause_entailed or is_same_polarity_paraphrase or is_v_motivational_guard or ((best_fwd_ent >= 0.62 or cand_fwd_ent >= 0.62 or ent_score >= 0.62) and cand_fwd_contra < 0.25 and not has_polarity_inversion):
@@ -1477,12 +2145,17 @@ class GradingEngine:
                     if not cls._is_conceptually_related(c_text, prop, c_sim, distinctive_prop_tokens, prop_tokens):
                         continue
 
-                    # Symmetric Table-vs-Prose Contradiction Isolation Guard
+                    # Symmetric Table-vs-Prose & Authoritative Same-Entity Isolation Guard
                     c_subj = cls._extract_linearized_subject(c_text, known_table_headers)
                     if prop_subj is not None:
                         # Case B: Rubric proposition is a linearized table row or entity specification
                         if c_subj is not None:
-                            if c_subj[1].lower() != prop_subj[1].lower():
+                            if c_subj[1].strip().lower() != prop_subj[1].strip().lower():
+                                continue
+                            # Authoritative table attribute-value verification: when matching-entity
+                            # rows share parseable attributes and exhibit zero value conflicts,
+                            # skip DeBERTa forward/Reverse NLI contradiction checks on formatting diffs.
+                            if cls._same_entity_table_attrs_consistent(prop, prop_subj, c_text, known_table_headers):
                                 continue
                         else:
                             if prop_subj[1].lower() not in c_text.lower():
@@ -1494,31 +2167,37 @@ class GradingEngine:
                             # Skip contradiction unless prop explicitly mentions the table row's subject entity
                             if c_subj[1].lower() not in prop.lower():
                                 continue
+                        else:
+                            # Single-Sentence Evaluation for Prose-vs-Prose Reverse NLI:
+                            # Skip 2-sentence composite windows / multi-sentence candidates so negated
+                            # clauses in one sentence cannot borrow content tokens from an adjacent sentence.
+                            if c_idx >= num_sentences or len(cls._split_sentences(c_text)) > 1:
+                                continue
 
                     # Intra-Criterion Cross-Proposition Affinity Guard (Rule 2B)
                     c_tokens = cls._extract_content_tokens(c_text)
                     c_has_overlap = bool(c_tokens & (prop_tokens | distinctive_prop_tokens))
 
-                    # Lexical Grounding Guard on Prose Propositions for Unaddressed Topics:
-                    # When both prop and candidate are prose (prop_subj is None and c_subj is None)
-                    # and the proposition has low entailment (best_entailment < 0.35, indicating the topic
-                    # is unaddressed or omitted by the student), require at least 1 shared non-stopword
-                    # content token between c_text and prop_text (excluding question tokens) before
-                    # evaluating or flagging a contradiction. Furthermore, when neither sentence contains
-                    # an explicit negation cue, require >= 2 shared content tokens (or high forward
-                    # contradiction >= 0.90) to prevent single-acronym false contradictions.
+                    # Lexical Grounding Guard on Prose Propositions:
+                    # When both prop and candidate are prose (prop_subj is None and c_subj is None),
+                    # require at least 1 shared non-question content token between c_text and prop
+                    # even when c_text contains explicit negation cues (prevents unrelated negative
+                    # claims from contradicting atomic rubric clauses sharing 0 content tokens).
+                    # Additionally, when best_entailment < 0.35 and neither sentence has an explicit
+                    # negation cue, require >= 2 shared content tokens (unless c_contra >= 0.90).
                     best_entailment = max(best_fwd_ent, ent_score)
-                    if prop_subj is None and c_subj is None and best_entailment < 0.35:
+                    if prop_subj is None and c_subj is None:
                         target_prop_toks = (distinctive_prop_tokens if distinctive_prop_tokens else prop_tokens) - q_tokens
                         if not target_prop_toks:
                             target_prop_toks = prop_tokens - q_tokens
                         shared_tokens = c_tokens & target_prop_toks
-                        if not shared_tokens:
+                        if target_prop_toks and not shared_tokens:
                             continue
-                        neg_cue_pattern = r'(?i)\b(?:not|never|no|none|neither|nor|cannot|can\'t|won\'t|don\'t|doesn\'t|didn\'t|isn\'t|aren\'t|wasn\'t|weren\'t|without|impossible|false|incorrect|wrong|invalid|undecidable|uncomputable|intractable)\b'
-                        has_neg_cue = bool(re.search(neg_cue_pattern, c_text) or re.search(neg_cue_pattern, prop))
-                        if not has_neg_cue and len(target_prop_toks) >= 2 and len(shared_tokens) < 2 and c_contra < 0.90:
-                            continue
+                        if best_entailment < 0.35:
+                            neg_cue_pattern = r'(?i)\b(?:not|never|no|none|neither|nor|cannot|can\'t|won\'t|don\'t|doesn\'t|didn\'t|isn\'t|aren\'t|wasn\'t|weren\'t|without|impossible|false|incorrect|wrong|invalid|undecidable|uncomputable|intractable)\b'
+                            has_neg_cue = bool(re.search(neg_cue_pattern, c_text) or re.search(neg_cue_pattern, prop))
+                            if not has_neg_cue and len(target_prop_toks) >= 2 and len(shared_tokens) < 2 and c_contra < 0.90:
+                                continue
                     if sibling_prop_embs is not None and len(sibling_prop_embs) > 0:
                         c_emb = cand_embs[c_idx] if c_idx < len(cand_embs) else ModelsLoader.encode_texts([c_text])[0]
                         if c_sim is None:
@@ -1593,22 +2272,28 @@ class GradingEngine:
                     if (is_proportional or bool(enum_items)) and not is_explicit_neg:
                         continue
 
-                    # Same-Polarity Paraphrase Guard:
-                    # If c_text and prop have the exact same negation polarity (both have 0 explicit negation
-                    # markers, or both have the same negation count) AND high semantic/lexical alignment
-                    # (cosine_sim >= 0.70 or fwd_ent >= 0.55), treat c_text as supporting/paraphrasing prop
-                    # and do not flag c_text as a contradiction.
-                    neg_marker_pattern = re.compile(
-                        r'(?i)\b(?:not|never|no|none|neither|nor|cannot|can\'t|won\'t|don\'t|doesn\'t|didn\'t|isn\'t|aren\'t|wasn\'t|weren\'t|without|impossible|false|incorrect|wrong|invalid|undecidable|uncomputable|intractable)\b'
-                    )
-                    c_neg_count = len(neg_marker_pattern.findall(c_text))
-                    prop_neg_count = len(neg_marker_pattern.findall(prop))
+                    # Bidirectional Scope-Boundary & Motivational Clause Protection:
+                    # Explanatory sentences starting with 'beyond ', 'unlike ', 'in contrast to '
+                    # (affirmative main clause before relative clauses) or motivational purpose clauses
+                    # ('to prevent/avoid/...') never trigger forward or Reverse NLI contradictions.
+                    if prop_subj is None and c_subj is None and cls._is_scope_boundary_or_motivational(c_text):
+                        continue
+
+                    # Same-Polarity Paraphrase Protection:
+                    # When prop_subj is None and c_subj is None, if both c_text and prop have zero explicit
+                    # negation markers, share >= 2 distinctive tokens with cosine_sim >= 0.52, and exhibit
+                    # no antonym/polarity or conflicting mathematical/asymptotic expressions, treat as paraphrase.
+                    if prop_subj is None and c_subj is None and cls._is_same_polarity_paraphrase(
+                        c_text, prop, c_sim, c_tokens, prop_tokens, distinctive_prop_tokens
+                    ):
+                        continue
+
+                    # Legacy Same-Polarity Guard (handles shared explicit negations with high alignment)
+                    c_neg_count = len(cls.NEG_MARKER_PATTERN.findall(c_text))
+                    prop_neg_count = len(cls.NEG_MARKER_PATTERN.findall(prop))
                     same_negation_polarity = (c_neg_count == prop_neg_count)
                     has_high_alignment = (c_sim is not None and c_sim >= 0.70) or (c_ent >= 0.55)
-                    has_c_polarity_inversion = bool(re.search(
-                        r'(?i)\b(only|never|cannot|can\'t|without|always|exclusively|same\s+key|ignore|reject|pull[\s-]+power|unplug)\b',
-                        c_text
-                    ))
+                    has_c_polarity_inversion = bool(cls.POLARITY_INVERSION_PATTERN.search(c_text))
                     if same_negation_polarity and has_high_alignment and not has_c_polarity_inversion and c_contra < 0.35:
                         continue
 
@@ -1618,7 +2303,7 @@ class GradingEngine:
                     # Lower preemption threshold from 0.68 to 0.56 when entailing sentence has
                     # same negation polarity as prop.
                     best_entailment = max(best_fwd_ent, ent_score)
-                    ent_neg_count = len(neg_marker_pattern.findall(best_ent_cand)) if best_ent_cand else -1
+                    ent_neg_count = len(cls.NEG_MARKER_PATTERN.findall(best_ent_cand)) if best_ent_cand else -1
                     ent_same_polarity = (ent_neg_count == prop_neg_count)
                     preemption_thresh = 0.56 if ent_same_polarity else 0.68
 
@@ -1645,11 +2330,6 @@ class GradingEngine:
                         continue
 
                     # Strengthen Affirmative-vs-Affirmative Contradiction Guard on Prose Propositions:
-                    # When prop_subj is None (prose proposition) and c_subj is None (prose candidate):
-                    # Check whether c_text or prop contains an explicit negation or incompatibility cue.
-                    # If neither contains any cue (both are purely affirmative statements), require a very
-                    # strict NLI threshold (c_contra >= 0.88 and c_ent < 0.08) AND significant subject-noun
-                    # overlap before flagging a contradiction.
                     incompat_cue_pattern = r'(?i)\b(?:not|never|no|none|neither|nor|cannot|can\'t|won\'t|don\'t|doesn\'t|didn\'t|isn\'t|aren\'t|wasn\'t|weren\'t|without|impossible|false|incorrect|wrong|invalid|undecidable|uncomputable|intractable|non-regular|non-context-free)\b'
                     has_incompat_cue = bool(re.search(incompat_cue_pattern, c_text) or re.search(incompat_cue_pattern, prop))
                     if prop_subj is None and c_subj is None and not has_incompat_cue:
@@ -1657,44 +2337,6 @@ class GradingEngine:
                         has_sig_overlap = len(base_overlap) >= 2 or (len(base_overlap) >= 1 and len(target_prop_toks) <= 2)
                         if not (c_contra >= 0.88 and c_ent < 0.08 and has_sig_overlap):
                             continue
-
-                    # Guard D: Motivational / Scope-Boundary Clause Guard:
-                    # Explanatory sentences starting with purpose or boundary prepositions
-                    # (e.g. "To prevent zero probabilities...", "Beyond regular languages lies...")
-                    # do not contradict general base definitions unless they directly negate the core predicate
-                    # with "is not", "are not", "cannot", "never" and exhibit extreme Reverse NLI contradiction
-                    # (rev_contra >= 0.85 and c_ent < 0.08).
-                    is_c_boundary = bool(re.search(
-                        r'(?i)^\s*(?:beyond\s+|unlike\s+|in\s+contrast\s+to\s+)',
-                        c_text
-                    ))
-                    is_c_motivational = is_c_boundary or bool(re.search(
-                        r'(?i)^\s*(?:to\s+(?:prevent|avoid|overcome|address|handle|resolve|ensure|solve)\b)',
-                        c_text
-                    ))
-                    if is_c_boundary:
-                        # Allow subordinate which/that clauses to contain "cannot" as long as the main clause
-                        # before ", which" / ", that" does not contain "is not" / "are not" / "never"
-                        subord_parts = re.split(r'(?i),?\s*\b(?:which|that)\b', c_text, maxsplit=1)
-                        if len(subord_parts) > 1 and len(subord_parts[0].strip()) > 10:
-                            main_clause = subord_parts[0]
-                            has_c_direct_neg = bool(re.search(r'(?i)\b(?:is\s+not|are\s+not|never)\b', main_clause))
-                        else:
-                            has_c_direct_neg = bool(re.search(
-                                r'(?i)\b(?:is\s+not|are\s+not|cannot|can\'t|never)\b',
-                                c_text
-                            ))
-                    else:
-                        has_c_direct_neg = bool(re.search(
-                            r'(?i)\b(?:is\s+not|are\s+not|cannot|can\'t|never)\b',
-                            c_text
-                        ))
-                    is_motivational_boundary_cand = (
-                        prop_subj is None
-                        and c_subj is None
-                        and is_c_motivational
-                        and not has_c_direct_neg
-                    )
 
                     rev_nli = ModelsLoader._nli_cache.get((prop, c_text))
                     if rev_nli is None:
@@ -1720,8 +2362,6 @@ class GradingEngine:
                     # essay must NEVER wipe out a demonstrated concept! Only an explicit negation
                     # with high contradiction can flag a demonstrated concept.
                     if is_prop_demonstrated:
-                        if is_motivational_boundary_cand:
-                            continue
                         if is_explicit_neg and c_contra >= 0.75 and c_contra > c_ent and c_ent < 0.15:
                             rev_nli = cls._predict_nli_batch([(prop, c_text)], known_table_headers)[0]
                             if rev_nli["contradiction"] >= 0.35:
@@ -1756,9 +2396,6 @@ class GradingEngine:
                                         break
 
                             if is_contrapositive or is_contrast_subclause_entailed:
-                                continue
-
-                            if is_motivational_boundary_cand:
                                 continue
 
                             has_polarity_inversion = bool(re.search(
@@ -1796,8 +2433,6 @@ class GradingEngine:
                     if is_contrapositive or is_contrast_subclause_entailed:
                         continue
                     if is_explicit_neg:
-                        if is_motivational_boundary_cand:
-                            continue
                         rev_nli = cls._predict_nli_batch([(prop, c_text)], known_table_headers)[0]
                         if (c_contra >= 0.48 and c_contra > c_ent and rev_nli["contradiction"] >= 0.35) or (
                             c_contra >= 0.03
@@ -1816,8 +2451,6 @@ class GradingEngine:
                         # Affirmative misconception:
                         # Verified by Reverse NLI so partial elaborations (e.g. Student A on MBL with rev_nli < 0.30)
                         # are not falsely penalized as contradictions
-                        if is_motivational_boundary_cand:
-                            continue
                         rev_nli = cls._predict_nli_batch([(prop, c_text)], known_table_headers)[0]
                         has_polarity_inversion = bool(re.search(
                             r'(?i)\b(only|never|cannot|can\'t|without|always|exclusively|ignore|reject|pull[\s-]+power|unplug)\b',
@@ -1888,7 +2521,22 @@ class GradingEngine:
                 else:
                     p_mult = 0.0
             else:
-                if is_concept_grounded and best_sim >= 0.85 and distinctive_ratio >= 0.75:
+                best_cand_subj = cls._extract_linearized_subject(best_cand, known_table_headers) if best_cand else None
+                if (
+                    is_concept_grounded
+                    and prop_subj is None
+                    and best_cand_subj is None
+                    and best_sim >= 0.70
+                    and distinctive_ratio >= 0.55
+                    and best_cand
+                    and cls._is_same_polarity_paraphrase(
+                        best_cand, prop, best_sim,
+                        cls._extract_content_tokens(best_cand),
+                        prop_tokens, distinctive_prop_tokens
+                    )
+                ):
+                    p_mult = max(0.65, cls._fuzzy_similarity_multiplier(best_sim, 0.45, 0.80))
+                elif is_concept_grounded and best_sim >= 0.85 and distinctive_ratio >= 0.75:
                     p_mult = 0.50 if has_citation_verification else 0.25
                 else:
                     p_mult = 0.0
@@ -2068,26 +2716,11 @@ class GradingEngine:
             if is_sub_irrelevant:
                 feedback = f"The submitted response does not address the expected concepts for '{criterion_name}'."
             else:
-                clean_m = []
-                for m in missing_concepts:
-                    m_clean = re.sub(r'(?i)\b(?:such as|for example|e\.g\.).*', '', m).strip(' ,;-')
-                    m_clean = m_clean.rstrip('.')
-                    m_clean = re.sub(r'[;,]\s*([;,])', r'\1', m_clean)
-                    m_clean = re.sub(r'\.\s*;', ';', m_clean)
-                    m_clean = re.sub(r'\.{2,}', '.', m_clean)
-                    if m_clean and m_clean not in clean_m:
-                        clean_m.append(m_clean)
+                clean_m = LLMFeedbackService._clean_concept_list(missing_concepts, strip_examples=True)
                 if not clean_m and target_propositions:
-                    for tp in target_propositions:
-                        tp_clean = re.sub(r'(?i)\b(?:such as|for example|e\.g\.).*', '', tp).strip(' ,;-')
-                        tp_clean = tp_clean.rstrip('.')
-                        tp_clean = re.sub(r'[;,]\s*([;,])', r'\1', tp_clean)
-                        tp_clean = re.sub(r'\.\s*;', ';', tp_clean)
-                        tp_clean = re.sub(r'\.{2,}', '.', tp_clean)
-                        if tp_clean and tp_clean not in clean_m:
-                            clean_m.append(tp_clean)
+                    clean_m = LLMFeedbackService._clean_concept_list(target_propositions, strip_examples=True)
                 if not clean_m:
-                    clean_m = [criterion_description.rstrip('.')]
+                    clean_m = [LLMFeedbackService._humanize_concept_text(criterion_description, strip_examples=True)]
                 missing_concepts_str = "; ".join(clean_m[:2])
                 feedback = f"The response does not address '{criterion_name}'. Expected concepts to address: {missing_concepts_str}."
             crit_fb_stats = {
@@ -2329,7 +2962,7 @@ class GradingEngine:
         except Exception:
             has_kb_docs = False
 
-        if has_kb_docs and not unique_citations and len(student_text.strip()) > 20 and total_score > 0.0:
+        if has_kb_docs and doc_scope is not None and not unique_citations and len(student_text.strip()) > 20 and total_score > 0.0:
             requires_teacher_review = True
             review_reasons.append("No supporting institutional evidence was retrieved from the knowledge base.")
         if has_contra:

@@ -1359,3 +1359,436 @@ def test_markdown_table_with_math_cardinality_pipes():
     assert table_block["rows"][0] == ["CFG", "O(|G| n^3)"]
     assert table_block["rows"][1] == ["LR(k)", "O(|V_D| + |w|)"]
 
+
+def test_table_attribute_value_swapped_complexity_flagged_zero():
+    """
+    Verifies that swapped complexity/attribute values in linearized table rows
+    (e.g., EXPSPACE-Complete instead of PTIME-Complete on a matching entity)
+    are explicitly caught by structured attribute-value conflict checking,
+    revoking partial credit (0.00) and flagging requires_teacher_review=True.
+    """
+    from backend.app.services.models_loader import ModelsLoader
+    ModelsLoader.clear_caches()
+
+    assessment_payload = {
+        "title": "Formal Complexity Table Evaluation",
+        "question": "Compare satisfiability complexity and closure properties across formalisms.",
+        "model_answer": (
+            "| Formalism | Grammar Form | Universal / Satisfiability Complexity |\n"
+            "| --- | --- | --- |\n"
+            "| Regular Languages | Right-Linear | PTIME-Complete |\n\n"
+            "Regular languages are decidable and finite state emptiness takes polynomial time."
+        ),
+        "total_marks": 7.0,
+        "doc_scope": "ALL",
+        "criteria": [
+            {
+                "name": "Formalism Complexity Table",
+                "description": (
+                    "| Formalism | Grammar Form | Universal / Satisfiability Complexity |\n"
+                    "| --- | --- | --- |\n"
+                    "| Regular Languages | Right-Linear | PTIME-Complete |"
+                ),
+                "max_marks": 7.0
+            }
+        ]
+    }
+    create_res = client.post("/assessments/", json=assessment_payload)
+    assert create_res.status_code in (200, 201)
+    assessment = create_res.json()
+
+    # Student keeps entity and Grammar Form right, but swaps complexity acronym to EXPSPACE-Complete
+    student_swapped = (
+        "| Formalism | Grammar Form | Universal / Satisfiability Complexity |\n"
+        "| --- | --- | --- |\n"
+        "| Regular Languages | Right-Linear | EXPSPACE-Complete |"
+    )
+
+    grade_res = client.post("/grading/grade-text", json={
+        "assessment_id": assessment["id"],
+        "student_text": student_swapped,
+        "feedback_mode": "hybrid"
+    })
+    assert grade_res.status_code == 200
+    data = grade_res.json()
+    cb = data["criterion_breakdown"][0]
+    assert cb["awarded_marks"] == 0.0, f"Expected 0.00 for swapped complexity acronym, got {cb['awarded_marks']}"
+    assert len(cb["contradictions_detected"]) >= 1
+    assert data["requires_teacher_review"] is True
+    assert "For Formalism Regular Languages" not in cb["feedback"]
+
+
+def test_exact_single_row_entity_matching_prevents_cross_row_attribute_conflicts():
+    """
+    Verifies that:
+    1. Prefix-overlapping entity names ('Context-Sensitive Languages' vs 'Mildly Context-Sensitive Languages')
+       and adjacent table rows ('CKY Algorithm' followed by 'Earley Algorithm') do NOT trigger
+       false attribute conflicts when evaluated in multi-row tables.
+    2. Direct _find_table_attr_conflicts calls reject mismatched entities and composite multi-row text,
+       while catching swapped attributes on the exact same entity (0.00 marks + requires_teacher_review=True).
+    """
+    from backend.app.services.grading_engine import GradingEngine
+    from backend.app.services.models_loader import ModelsLoader
+    ModelsLoader.clear_caches()
+
+    # 1. Direct guard assertions on _find_table_attr_conflicts
+    known_headers = {"language class", "algorithm"}
+    prop_cs = "For Language Class Context-Sensitive Languages, Automaton Model is Linear Bounded Automata, and Time Complexity is PSPACE-Complete."
+    cand_mcs = "For Language Class Mildly Context-Sensitive Languages, Automaton Model is Embedded Pushdown Automata, and Time Complexity is Polynomial Time."
+    assert GradingEngine._find_table_attr_conflicts(prop_cs, cand_mcs, known_headers) == []
+
+    prop_cky = "For Algorithm CKY Algorithm, Grammar Form is Chomsky Normal Form, and Time Complexity is O(|G| n^3)."
+    cand_earley = "For Algorithm Earley Algorithm, Grammar Form is Arbitrary Context-Free Grammar, and Time Complexity is O(n^3)."
+    assert GradingEngine._find_table_attr_conflicts(prop_cky, cand_earley, known_headers) == []
+
+    # Composite window starting with Earley row + trailing CKY row must also not cross-compare
+    assert GradingEngine._find_table_attr_conflicts(prop_cky, f"{cand_earley} {prop_cky}", known_headers) == []
+
+    # Exact same entity with swapped complexity MUST be caught
+    cand_cs_wrong = "For Language Class Context-Sensitive Languages, Automaton Model is Linear Bounded Automata, and Time Complexity is PTIME-Complete."
+    conflicts = GradingEngine._find_table_attr_conflicts(prop_cs, cand_cs_wrong, known_headers)
+    assert len(conflicts) == 1
+
+    # 2. End-to-end grading of multi-row tables with adjacent + prefix-overlapping entities
+    assessment_payload = {
+        "title": "Parsing & Language Hierarchy Multi-Row Table",
+        "question": "Compare language classes and parsing algorithms.",
+        "model_answer": (
+            "| Language Class | Automaton Model | Recognition Complexity |\n"
+            "| --- | --- | --- |\n"
+            "| Context-Sensitive Languages | Linear Bounded Automata | PSPACE-Complete |\n"
+            "| Mildly Context-Sensitive Languages | Embedded Pushdown Automata | Polynomial Time |\n\n"
+            "| Algorithm | Grammar Form | Time Complexity |\n"
+            "| --- | --- | --- |\n"
+            "| CKY Algorithm | Chomsky Normal Form | O(n^3) |\n"
+            "| Earley Algorithm | Arbitrary CFG | O(n^3) |"
+        ),
+        "total_marks": 10.0,
+        "doc_scope": "ALL",
+        "criteria": [
+            {
+                "name": "Language Classes Table",
+                "description": (
+                    "| Language Class | Automaton Model | Recognition Complexity |\n"
+                    "| --- | --- | --- |\n"
+                    "| Context-Sensitive Languages | Linear Bounded Automata | PSPACE-Complete |\n"
+                    "| Mildly Context-Sensitive Languages | Embedded Pushdown Automata | Polynomial Time |"
+                ),
+                "max_marks": 5.0
+            },
+            {
+                "name": "Parsing Algorithms Table",
+                "description": (
+                    "| Algorithm | Grammar Form | Time Complexity |\n"
+                    "| --- | --- | --- |\n"
+                    "| CKY Algorithm | Chomsky Normal Form | O(n^3) |\n"
+                    "| Earley Algorithm | Arbitrary CFG | O(n^3) |"
+                ),
+                "max_marks": 5.0
+            }
+        ]
+    }
+    create_res = client.post("/assessments/", json=assessment_payload)
+    assert create_res.status_code in (200, 201)
+    assessment = create_res.json()
+
+    # Valid multi-row submission must score full/near-full marks with zero false contradictions
+    student_valid = assessment_payload["model_answer"]
+    res_valid = client.post("/grading/grade-text", json={
+        "assessment_id": assessment["id"],
+        "student_text": student_valid,
+        "feedback_mode": "none"
+    })
+    assert res_valid.status_code == 200
+    valid_data = res_valid.json()
+    assert valid_data["total_score"] >= 9.0, f"Expected high score on valid multi-row tables, got {valid_data['total_score']}"
+    assert valid_data["requires_teacher_review"] is False
+    for cb in valid_data["criterion_breakdown"]:
+        assert len(cb["contradictions_detected"]) == 0, f"False contradiction in {cb['criterion_name']}: {cb['contradictions_detected']}"
+
+    # Swapped attribute on the SAME entity ('Context-Sensitive Languages' -> 'EXPSPACE-Complete')
+    student_swapped = (
+        "| Language Class | Automaton Model | Recognition Complexity |\n"
+        "| --- | --- | --- |\n"
+        "| Context-Sensitive Languages | Finite Automata | EXPSPACE-Complete |"
+    )
+    res_bad = client.post("/grading/grade-text", json={
+        "assessment_id": assessment["id"],
+        "student_text": student_swapped,
+        "feedback_mode": "none"
+    })
+    assert res_bad.status_code == 200
+    bad_data = res_bad.json()
+    lang_crit = [c for c in bad_data["criterion_breakdown"] if c["criterion_name"] == "Language Classes Table"][0]
+    assert lang_crit["awarded_marks"] == 0.0
+    assert len(lang_crit["contradictions_detected"]) >= 1
+    assert bad_data["requires_teacher_review"] is True
+
+
+def test_abbreviated_headers_and_superscript_math_authoritative_table_comparison():
+    """
+    Verifies that abbreviated rubric column headers (Time, Space, Universal / Satisfiability)
+    and Unicode superscripts (O(|G|n³)) match full student table headers (Time Complexity,
+    Space Complexity, Universal / Satisfiability Complexity) with spaced caret notation (O(|G| n^3))
+    without false DeBERTa contradictions, while swapped '/' attributes are caught deterministically.
+    """
+    rubric_row = (
+        "CKY Algorithm: Grammar: Chomsky Normal Form; "
+        "Time: O(|G|n³); Space: O(|G|n²); Universal / Satisfiability: Decidable."
+    )
+    student_row_valid = (
+        "For Parsing Algorithm CKY Algorithm, Grammar Requirement is Chomsky Normal Form, "
+        "Time Complexity is O(|G| n^3), Space Complexity is O(|G| n^2), "
+        "and Universal / Satisfiability Complexity is Decidable."
+    )
+    student_row_swapped = (
+        "For Parsing Algorithm CKY Algorithm, Grammar Requirement is Chomsky Normal Form, "
+        "Time Complexity is O(|G| n^3), Space Complexity is O(|G| n^2), "
+        "and Universal / Satisfiability Complexity is Undecidable."
+    )
+
+    from backend.app.services.grading_engine import GradingEngine
+
+    attrs_rubric = GradingEngine._extract_linearized_attr_values(rubric_row)
+    assert "universal/satisfiability" in attrs_rubric
+    assert GradingEngine._find_table_attr_conflicts(rubric_row, student_row_valid) == []
+    assert GradingEngine._same_entity_table_attrs_consistent(
+        rubric_row, GradingEngine._extract_linearized_subject(rubric_row), student_row_valid
+    ) is True
+
+    swapped_conflicts = GradingEngine._find_table_attr_conflicts(rubric_row, student_row_swapped)
+    assert len(swapped_conflicts) == 1
+    assert "universal" in swapped_conflicts[0][0]
+
+    assessment_payload = {
+        "title": "Abbreviated Headers & Superscript Math Table Grading",
+        "question": "Summarize CKY algorithm properties.",
+        "model_answer": rubric_row,
+        "total_marks": 5.0,
+        "doc_scope": "ALL",
+        "criteria": [
+            {
+                "name": "CKY Table Comparison",
+                "description": rubric_row,
+                "max_marks": 5.0
+            }
+        ]
+    }
+    create_res = client.post("/assessments/", json=assessment_payload)
+    assert create_res.status_code in (200, 201)
+    assessment = create_res.json()
+
+    valid_table = (
+        "| Parsing Algorithm | Grammar Requirement | Time Complexity | Space Complexity | Universal / Satisfiability Complexity |\n"
+        "| --- | --- | --- | --- | --- |\n"
+        "| CKY Algorithm | Chomsky Normal Form | O(|G| n^3) | O(|G| n^2) | Decidable |"
+    )
+    res_valid = client.post("/grading/grade-text", json={
+        "assessment_id": assessment["id"],
+        "student_text": valid_table,
+        "feedback_mode": "none"
+    })
+    assert res_valid.status_code == 200
+    valid_data = res_valid.json()
+    assert valid_data["requires_teacher_review"] is False
+    assert valid_data["criterion_breakdown"][0]["contradictions_detected"] == []
+    assert valid_data["total_score"] >= 4.0
+
+    bad_table = (
+        "| Parsing Algorithm | Grammar Requirement | Time Complexity | Space Complexity | Universal / Satisfiability Complexity |\n"
+        "| --- | --- | --- | --- | --- |\n"
+        "| CKY Algorithm | Chomsky Normal Form | O(|G| n^3) | O(|G| n^2) | Undecidable |"
+    )
+    res_bad = client.post("/grading/grade-text", json={
+        "assessment_id": assessment["id"],
+        "student_text": bad_table,
+        "feedback_mode": "none"
+    })
+    assert res_bad.status_code == 200
+    bad_data = res_bad.json()
+    assert bad_data["criterion_breakdown"][0]["awarded_marks"] == 0.0
+    assert len(bad_data["criterion_breakdown"][0]["contradictions_detected"]) >= 1
+    assert bad_data["requires_teacher_review"] is True
+
+
+def test_canonical_math_whitespace_and_leading_conjunction_key_parsing():
+    """
+    Verifies that canonical space-stripped math comparison accepts equivalent Big-O expressions
+    with differing spacing/superscripts, and that _extract_linearized_attr_values strips
+    leading 'and '/'or ' conjunctions and normalizes slash spacing so swapped final columns collide.
+    """
+    from backend.app.services.grading_engine import GradingEngine
+
+    assert GradingEngine._attribute_values_conflict("O(|G|+|N|log|N|)", "O(|G| + |N| log |N|)") is False
+    assert GradingEngine._attribute_values_conflict("O(|V_D|³n⁴)", "O(|V_D|^3 n^4)") is False
+
+    rubric_row = (
+        "Finite State Automata: Universal / Satisfiability Complexity: Undecidable; "
+        "Fixed-Grammar Complexity: SPACE((log n)^2)."
+    )
+    student_row_valid = (
+        "For Language Model Finite State Automata, "
+        "Universal / Satisfiability Complexity is Undecidable, "
+        "and Fixed-Grammar Complexity is SPACE((log n)^2)."
+    )
+    student_row_swapped = (
+        "For Language Model Finite State Automata, "
+        "Universal / Satisfiability Complexity is SPACE((log n)^2), "
+        "and Fixed-Grammar Complexity is Undecidable."
+    )
+
+    parsed_valid = GradingEngine._extract_linearized_attr_values(student_row_valid)
+    assert "universal/satisfiability complexity" in parsed_valid
+    assert "fixed-grammar complexity" in parsed_valid
+    assert "and fixed-grammar complexity" not in parsed_valid
+
+    assert GradingEngine._find_table_attr_conflicts(rubric_row, student_row_valid) == []
+    conflicts = GradingEngine._find_table_attr_conflicts(rubric_row, student_row_swapped)
+    assert len(conflicts) == 2
+
+
+def test_colon_semicolon_entity_subject_and_cardinality_bar_normalization():
+    """
+    Verifies that colon-semicolon rubric rows extract ('Entity', entity_name) via
+    _extract_linearized_subject and match student 'For <Header> <Entity>, ...' rows,
+    while PDF-extracted cardinality bars (O(IGI + INI log INI)) normalize to O(|G| + |N| log |N|)
+    without false conflicts, and swapped attribute values score 0.0 + NEEDS REVIEW.
+    """
+    from backend.app.services.grading_engine import GradingEngine
+
+    rubric_row = "EntityA: Attr1: Deterministic; Time: O(|G|+|N|log|N|)."
+    stud_valid = "For Algorithm EntityA, Attr1 is Deterministic, and Time Complexity is O(IGI + INI log INI)."
+    stud_swapped = "For Algorithm EntityA, Attr1 is Nondeterministic, and Time Complexity is O(n^3)."
+
+    r_subj = GradingEngine._extract_linearized_subject(rubric_row)
+    assert r_subj == ("Entity", "EntityA")
+    assert GradingEngine._extract_linearized_subject(stud_valid) == ("algorithm", "entitya")
+    assert GradingEngine._normalize_math_notation("O(IGI + INI log INI)") == "O(|G| + |N| log |N|)"
+    assert GradingEngine._find_table_attr_conflicts(rubric_row, stud_valid) == []
+    assert GradingEngine._same_entity_table_attrs_consistent(rubric_row, r_subj, stud_valid) is True
+    assert len(GradingEngine._find_table_attr_conflicts(rubric_row, stud_swapped)) >= 1
+
+    payload = {
+        "title": "Colon-Semicolon Entity & Cardinality Bar Table Grading",
+        "question": "Compare algorithm complexities.",
+        "model_answer": rubric_row,
+        "total_marks": 5.0,
+        "doc_scope": "ALL",
+        "criteria": [
+            {
+                "name": "Entity Comparison Table",
+                "description": rubric_row,
+                "max_marks": 5.0
+            }
+        ]
+    }
+    create_res = client.post("/assessments/", json=payload)
+    assert create_res.status_code in (200, 201)
+    assessment = create_res.json()
+
+    valid_table = (
+        "| Algorithm | Attr1 | Time Complexity |\n"
+        "| --- | --- | --- |\n"
+        "| EntityA | Deterministic | O(IGI + INI log INI) |"
+    )
+    res_valid = client.post("/grading/grade-text", json={
+        "assessment_id": assessment["id"],
+        "student_text": valid_table,
+        "feedback_mode": "none"
+    })
+    assert res_valid.status_code == 200
+    valid_data = res_valid.json()
+    assert valid_data["requires_teacher_review"] is False
+    assert valid_data["criterion_breakdown"][0]["contradictions_detected"] == []
+    assert valid_data["total_score"] >= 3.5
+
+    bad_table = (
+        "| Algorithm | Attr1 | Time Complexity |\n"
+        "| --- | --- | --- |\n"
+        "| EntityA | Nondeterministic | O(n^3) |"
+    )
+    res_bad = client.post("/grading/grade-text", json={
+        "assessment_id": assessment["id"],
+        "student_text": bad_table,
+        "feedback_mode": "none"
+    })
+    assert res_bad.status_code == 200
+    bad_data = res_bad.json()
+    assert bad_data["criterion_breakdown"][0]["awarded_marks"] == 0.0
+    assert len(bad_data["criterion_breakdown"][0]["contradictions_detected"]) >= 1
+    assert bad_data["requires_teacher_review"] is True
+
+
+def test_colon_semicolon_unlabeled_first_col_and_compound_header_pairing():
+    """
+    Verifies attribute pairing between colon-semicolon rubric rows (including unlabeled
+    first segment and abbreviated headers) and comma-linearized student rows (including
+    compound 'Formalism or Fragment' headers and O(IGI + INI log INI) bars).
+    """
+    from backend.app.services.grading_engine import GradingEngine
+
+    row_a_rubric = "Earley Parser: Arbitrary CFG; Time: O(|G|+|N|log|N|); Space: O(|G|)."
+    row_a_student = "For Parsing Algorithm Earley Parser, Grammar Form is Arbitrary CFG, Time Complexity is O(IGI + INI log INI), and Space Complexity is O(IGI)."
+
+    row_b_rubric = "Basic Grammar Fragment: Universal / Satisfiability Complexity: PTIME-Complete; Fixed-Grammar Complexity: SPACE((log n)²)."
+    row_b_student_valid = "For Formalism or Fragment Basic Grammar Fragment, Universal / Satisfiability Complexity is PTIME-Complete, and Fixed-Grammar Complexity is SPACE((log n)^2)."
+    row_b_student_bad = "For Formalism or Fragment Basic Grammar Fragment, Universal / Satisfiability Complexity is EXPSPACE-Complete, and Fixed-Grammar Complexity is Undecidable."
+    row_disjoint_attr = "For Parsing Algorithm Earley Parser, Inventor is Jay Earley."
+
+    assert GradingEngine._extract_linearized_subject(row_b_student_valid) == ("formalism or fragment", "basic grammar fragment")
+    matched_a, conflicts_a = GradingEngine._pair_table_attrs(row_a_rubric, row_a_student)
+    assert matched_a == 2
+    assert conflicts_a == []
+    assert GradingEngine._same_entity_table_attrs_consistent(
+        row_a_rubric, GradingEngine._extract_linearized_subject(row_a_rubric), row_a_student
+    ) is True
+    assert GradingEngine._same_entity_table_attrs_consistent(
+        row_a_rubric, GradingEngine._extract_linearized_subject(row_a_rubric), row_disjoint_attr
+    ) is False
+
+    matched_b_bad, conflicts_b_bad = GradingEngine._pair_table_attrs(row_b_rubric, row_b_student_bad)
+    assert matched_b_bad == 2
+    assert len(conflicts_b_bad) == 2
+
+    # End-to-end grading for both (a) valid math/bar row and (b) swapped EXPSPACE/Undecidable row
+    rubric_desc = f"{row_a_rubric} {row_b_rubric}"
+    create_res = client.post("/assessments/", json={
+        "title": "Colon-Semicolon Pairing E2E",
+        "question": "Compare parser and formalism complexities.",
+        "model_answer": rubric_desc,
+        "total_marks": 7.0,
+        "doc_scope": "ALL",
+        "criteria": [
+            {
+                "name": "Complexity Matrix",
+                "description": rubric_desc,
+                "max_marks": 7.0
+            }
+        ]
+    })
+    assert create_res.status_code in (200, 201)
+    assessment = create_res.json()
+
+    valid_submission = f"{row_a_student}\n{row_b_student_valid}"
+    res_valid = client.post("/grading/grade-text", json={
+        "assessment_id": assessment["id"],
+        "student_text": valid_submission,
+        "feedback_mode": "none"
+    })
+    assert res_valid.status_code == 200
+    valid_data = res_valid.json()
+    assert valid_data["requires_teacher_review"] is False
+    assert valid_data["criterion_breakdown"][0]["contradictions_detected"] == []
+    assert valid_data["total_score"] >= 6.0
+
+    bad_submission = f"{row_a_student}\n{row_b_student_bad}"
+    res_bad = client.post("/grading/grade-text", json={
+        "assessment_id": assessment["id"],
+        "student_text": bad_submission,
+        "feedback_mode": "none"
+    })
+    assert res_bad.status_code == 200
+    bad_data = res_bad.json()
+    assert bad_data["criterion_breakdown"][0]["awarded_marks"] == 0.0
+    assert len(bad_data["criterion_breakdown"][0]["contradictions_detected"]) >= 1
+    assert bad_data["requires_teacher_review"] is True

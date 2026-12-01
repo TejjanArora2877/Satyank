@@ -16,8 +16,8 @@ export default function Navbar({ activeSection, onSelectSection, healthStatus })
         <div className="brand">
           <span className="brand-icon">🎓</span>
           <div>
-            <h1 className="brand-title">EIOS Grading System</h1>
-            <p className="brand-subtitle">Explainable RAG Assessment & Grading</p>
+            <h1 className="brand-title">Satyank</h1>
+            <p className="brand-subtitle">An Explainable RAG-based Grading System</p>
           </div>
         </div>
 

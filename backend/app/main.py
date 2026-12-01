@@ -15,8 +15,8 @@ async def lifespan(app: FastAPI):
     yield
 
 app = FastAPI(
-    title="EIOS RAG Grading MVP",
-    description="Local, single-user educational grading system following the EIOS RAG Architecture",
+    title="Satyank: An Explainable RAG-based Grading System",
+    description="Local, single-user educational grading system following the Satyank Explainable RAG Architecture",
     version="1.0.0",
     lifespan=lifespan
 )
@@ -46,7 +46,7 @@ app.include_router(grading.router, prefix="/api")
 @app.get("/")
 def root():
     return {
-        "name": "EIOS RAG Grading System API",
+        "name": "Satyank: An Explainable RAG-based Grading System API",
         "status": "online",
         "docs_url": "/docs",
         "health_url": "/health"

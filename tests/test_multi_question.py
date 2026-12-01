@@ -1672,3 +1672,246 @@ def test_post_reverse_nli_revocation_of_model_aligned_only_props():
     assert data["requires_teacher_review"] is True
 
 
+def test_atomic_clause_splitting_and_nonadjacent_synthesis():
+    """
+    Verifies that:
+    1. Multi-clause rubric sentences (> 90 chars) split into atomic sub-propositions on ', whereas ',
+       ', which ', and ', and <finite-verb>'.
+    2. Answering one clause accurately awards proportional partial credit without triggering NEEDS REVIEW.
+    3. Explaining separate clauses across non-adjacent paragraphs synthesizes full credit (100%).
+    """
+    ModelsLoader.clear_caches()
+    client = TestClient(app)
+
+    payload = {
+        "title": "Grammar Constraints and Decidability",
+        "question": "Explain DCG recognition decidability and Earley parsing.",
+        "model_answer": (
+            "General DCGs have an undecidable universal recognition problem due to arbitrary Prolog predicates, "
+            "whereas imposing consuming production constraints restores decidability. "
+            "Constraint checking guarantees termination, and bounded grammars execute in finite time."
+        ),
+        "total_marks": 10.0,
+        "doc_scope": "ALL",
+        "criteria": [
+            {
+                "name": "DCG Decidability",
+                "description": (
+                    "General DCGs have an undecidable universal recognition problem due to arbitrary predicates, "
+                    "whereas imposing consuming production constraints restores decidability."
+                ),
+                "max_marks": 10.0
+            }
+        ]
+    }
+    create_res = client.post("/assessments/", json=payload)
+    assert create_res.status_code in (200, 201)
+    assessment = create_res.json()
+
+    # 1. Partial coverage (1 of 2 atomic clauses): ~50% credit, zero contradictions, no teacher review
+    student_partial = "General DCGs have an undecidable universal recognition problem due to arbitrary predicates."
+    res_partial = client.post("/grading/grade-text", json={
+        "assessment_id": assessment["id"],
+        "student_text": student_partial,
+        "feedback_mode": "hybrid"
+    })
+    assert res_partial.status_code == 200
+    part_data = res_partial.json()
+    assert 4.0 <= part_data["total_score"] <= 6.5, f"Expected proportional ~50% credit, got {part_data['total_score']}"
+    assert len(part_data["criterion_breakdown"][0]["contradictions_detected"]) == 0
+    assert part_data["requires_teacher_review"] is False
+
+    # 2. Non-adjacent paragraphs separated by an unrelated sentence: 100% credit via synthesis
+    student_nonadjacent = (
+        "General DCGs have an undecidable universal recognition problem due to arbitrary predicates.\n\n"
+        "Deterministic finite automata are commonly used for lexical token scanning in compiler front-ends.\n\n"
+        "However, imposing consuming production constraints restores decidability for definite clause grammars."
+    )
+    res_full = client.post("/grading/grade-text", json={
+        "assessment_id": assessment["id"],
+        "student_text": student_nonadjacent,
+        "feedback_mode": "none"
+    })
+    assert res_full.status_code == 200
+    full_data = res_full.json()
+    assert full_data["total_score"] == 10.0, f"Expected full 10.0 credit across non-adjacent synthesis, got {full_data['total_score']}"
+    assert len(full_data["criterion_breakdown"][0]["contradictions_detected"]) == 0
+    assert full_data["requires_teacher_review"] is False
+
+
+def test_scope_boundary_and_avoid_paraphrase_no_false_contradiction():
+    """
+    Verifies that:
+    1. Unconditional scope-boundary statements ('Beyond ... lies ..., which cannot ...') never trigger contradictions.
+    2. Affirmative paraphrases using positive verbs like 'avoid' ('avoid exponential re-computation') against
+       'pack exponentially many derivations' earn credit without triggering Reverse NLI contradictions.
+    """
+    ModelsLoader.clear_caches()
+    client = TestClient(app)
+
+    payload = {
+        "title": "Parsing Efficiency and Formal Boundaries",
+        "question": "Explain Earley parsing efficiency and regular language limits.",
+        "model_answer": (
+            "Earley parsers pack exponentially many derivations into a polynomial dynamic programming chart. "
+            "Deterministic finite automata recognize regular languages in linear time."
+        ),
+        "total_marks": 10.0,
+        "doc_scope": "ALL",
+        "criteria": [
+            {
+                "name": "Earley Efficiency",
+                "description": "Earley parsers pack exponentially many derivations into a polynomial chart.",
+                "max_marks": 5.0
+            },
+            {
+                "name": "Regular Recognition",
+                "description": "Deterministic finite automata recognize regular languages in linear time.",
+                "max_marks": 5.0
+            }
+        ]
+    }
+    create_res = client.post("/assessments/", json=payload)
+    assert create_res.status_code in (200, 201)
+    assessment = create_res.json()
+
+    student_text = (
+        "Earley parsers avoid exponential re-computation by storing shared derivations in a dynamic programming chart. "
+        "Deterministic finite automata recognize regular languages in linear time. "
+        "Beyond the expressive reach of regular languages lies context-free grammars, which cannot be recognized by finite automata."
+    )
+    grade_res = client.post("/grading/grade-text", json={
+        "assessment_id": assessment["id"],
+        "student_text": student_text,
+        "feedback_mode": "none"
+    })
+    assert grade_res.status_code == 200
+    data = grade_res.json()
+    for cb in data["criterion_breakdown"]:
+        assert len(cb["contradictions_detected"]) == 0, f"False contradiction in {cb['criterion_name']}: {cb['contradictions_detected']}"
+    assert data["requires_teacher_review"] is False
+    assert data["total_score"] >= 8.0
+
+
+def test_humanize_concept_text_and_natural_feedback():
+    """
+    Verifies that LLMFeedbackService._humanize_concept_text removes machine-linearized
+    'For <Header> <Entity>, ...' prefixes so fallback feedback reads naturally.
+    """
+    humanized = LLMFeedbackService._humanize_concept_text(
+        "For Language Class Regular Languages, Grammar Formalism is Right-Linear Grammars, and Closure Under Intersection is Closed."
+    )
+    assert humanized == "Regular Languages: Grammar Formalism is Right-Linear Grammars, and Closure Under Intersection is Closed"
+    assert not humanized.startswith("For ")
+
+    fb = LLMFeedbackService._get_deterministic_fallback(
+        awarded_marks=3.5,
+        max_marks=7.0,
+        clean_contradictions=[],
+        clean_missing=["For Language Class Context-Free Grammars, Closure Under Intersection is Not Closed."],
+        clean_present=["For Language Class Regular Languages, Grammar Formalism is Right-Linear Grammars."],
+        criterion_name="Language Properties"
+    )
+    assert "For Language Class" not in fb
+    assert "Regular Languages: Grammar Formalism is Right-Linear Grammars" in fb
+    assert "Context-Free Grammars: Closure Under Intersection is Not Closed" in fb
+
+
+def test_bidirectional_scope_boundary_and_zero_overlap_negative_prose_guard():
+    """
+    Verifies that explanatory scope-boundary statements ('Beyond ...') bypass both forward
+    and Reverse NLI contradiction checks, and that negative prose clauses sharing 0 content
+    tokens with an atomic proposition cannot trigger false contradictions even when another
+    sentence partially entails that proposition.
+    """
+    assert GradingEngine._is_scope_boundary_or_motivational(
+        "Beyond regular languages lies a richer hierarchy, which finite automata cannot recognize."
+    ) is True
+    assert GradingEngine._is_scope_boundary_or_motivational(
+        "Beyond regular languages is not recognized in finite memory."
+    ) is False
+
+    client = TestClient(app)
+    payload = {
+        "title": "Decidability Constraints and Closure Boundaries",
+        "question": "Explain how decidability is restored and outline language closure limits.",
+        "model_answer": "Imposing consuming production constraints restores decidability.",
+        "total_marks": 5.0,
+        "doc_scope": "ALL",
+        "criteria": [
+            {
+                "name": "Decidability Restoration",
+                "description": "Imposing consuming production constraints restores decidability.",
+                "max_marks": 5.0
+            }
+        ]
+    }
+    create_res = client.post("/assessments/", json=payload)
+    assert create_res.status_code in (200, 201)
+    assessment = create_res.json()
+
+    student_text = (
+        "Beyond regular languages lies context-free parsing, which finite automata cannot recognize. "
+        "Context-free languages are not closed under intersection or complement. "
+        "Imposing consuming production constraints restores decidability."
+    )
+    grade_res = client.post("/grading/grade-text", json={
+        "assessment_id": assessment["id"],
+        "student_text": student_text,
+        "feedback_mode": "none"
+    })
+    assert grade_res.status_code == 200
+    data = grade_res.json()
+    assert data["requires_teacher_review"] is False
+    assert data["criterion_breakdown"][0]["contradictions_detected"] == []
+    assert data["total_score"] >= 4.5
+
+
+def test_single_sentence_prose_reverse_nli_and_adjacent_forward_windows():
+    """
+    Verifies that prose-vs-prose Reverse NLI evaluates single atomic sentences rather than
+    2-sentence composite windows (so a negated sentence on one subtopic cannot borrow tokens
+    from an adjacent sentence), while adjacent 2-sentence forward windows combine split facts.
+    """
+    client = TestClient(app)
+    payload = {
+        "title": "Determinization and Closure Properties",
+        "question": "Explain finite state automaton determinization and transduction closure.",
+        "model_answer": (
+            "Finite state automata can be determinized (Theorem 2) for linear-time O(n) recognition."
+        ),
+        "total_marks": 5.0,
+        "doc_scope": "ALL",
+        "criteria": [
+            {
+                "name": "Determinization & Recognition",
+                "description": (
+                    "Finite state automata are foundational transducers, and "
+                    "can be determinized (Theorem 2) for linear-time O(n) recognition."
+                ),
+                "max_marks": 5.0
+            }
+        ]
+    }
+    create_res = client.post("/assessments/", json=payload)
+    assert create_res.status_code in (200, 201)
+    assessment = create_res.json()
+
+    # Adjacent sentences together supply determinization + linear-time recognition,
+    # immediately followed by a negated sentence about regular relations (FSTs).
+    student_text = (
+        "Regular expressions compile into nondeterministic finite state automata. "
+        "Every nondeterministic finite state automaton can be determinized via Theorem 2 to achieve linear-time O(n) recognition. "
+        "Although regular relations computed by finite-state transducers are critically not closed under intersection or complement."
+    )
+    grade_res = client.post("/grading/grade-text", json={
+        "assessment_id": assessment["id"],
+        "student_text": student_text,
+        "feedback_mode": "none"
+    })
+    assert grade_res.status_code == 200
+    data = grade_res.json()
+    assert data["requires_teacher_review"] is False
+    assert data["criterion_breakdown"][0]["contradictions_detected"] == []
+    assert data["total_score"] >= 4.0
+
