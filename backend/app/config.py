@@ -28,6 +28,9 @@ class Settings(BaseSettings):
     NLI_CACHE_SIZE: int = 50000
     RETRIEVAL_CACHE_SIZE: int = 1024
 
+    # Worker processes for extracting long PDFs (0 = automatic: CPU count - 1, at most 8; 1 = no parallelism)
+    PDF_EXTRACTION_WORKERS: int = 0
+
     # Ollama Settings
     OLLAMA_BASE_URL: str = "http://127.0.0.1:11434"
     OLLAMA_MODEL: str = "llama3.2:latest"

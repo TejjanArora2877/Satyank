@@ -1,7 +1,11 @@
 import io
 import os
 import re
+import time
+import pickle
 import logging
+from concurrent.futures import ProcessPoolExecutor
+from concurrent.futures.process import BrokenProcessPool
 from typing import List, Dict, Any, Optional, Tuple
 
 logger = logging.getLogger(__name__)
@@ -589,84 +593,7 @@ class TableLinearizer:
             blocks: List[Dict[str, Any]] = []
             if HAS_PDFPLUMBER:
                 try:
-                    with pdfplumber.open(io.BytesIO(file_bytes)) as pdf:
-                        for page_idx, page in enumerate(pdf.pages):
-                            try:
-                                try:
-                                    settings_tables = page.find_tables(table_settings=cls.PDF_TABLE_SETTINGS)
-                                except Exception:
-                                    settings_tables = []
-                                try:
-                                    default_tables = page.find_tables()
-                                except Exception:
-                                    default_tables = []
-
-                                if len(settings_tables) >= len(default_tables) and len(settings_tables) > 0:
-                                    tables = settings_tables
-                                    active_settings = cls.PDF_TABLE_SETTINGS
-                                else:
-                                    tables = default_tables
-                                    active_settings = None
-
-                                if not tables:
-                                    page_text = page.extract_text() or ""
-                                    page_text = cls.normalize_pdf_text(page_text)
-                                    if page_text.strip():
-                                        blocks.extend([{**b, "page": page_idx + 1} for b in cls._parse_text_blocks(page_text.strip())])
-                                    continue
-
-                                sorted_tables = sorted(tables, key=lambda t: t.bbox[1])
-                                last_bottom = 0.0
-
-                                for t in sorted_tables:
-                                    t_top, t_bottom = t.bbox[1], t.bbox[3]
-                                    if t_top > last_bottom:
-                                        try:
-                                            crop = page.crop((0, last_bottom, page.width, t_top))
-                                            txt = crop.extract_text() or ""
-                                            txt = cls.normalize_pdf_text(txt)
-                                            if txt.strip():
-                                                blocks.extend([{**b, "page": page_idx + 1} for b in cls._parse_text_blocks(txt.strip())])
-                                        except Exception:
-                                            pass
-
-                                    t_data = None
-                                    if active_settings:
-                                        try:
-                                            t_data = t.extract(table_settings=active_settings)
-                                        except Exception:
-                                            t_data = None
-                                    if not t_data:
-                                        t_data = t.extract()
-
-                                    if t_data and len(t_data) >= 1:
-                                        headers = [cls.clean_cell_text(c) for c in t_data[0]]
-                                        data_rows = [
-                                            [cls.clean_cell_text(c) for c in row]
-                                            for row in t_data[1:]
-                                        ]
-                                        data_rows = cls._merge_wrapped_rows(headers, data_rows)
-                                        blocks.append({
-                                            "type": "table",
-                                            "headers": headers,
-                                            "rows": data_rows,
-                                            "page": page_idx + 1
-                                        })
-                                    last_bottom = max(last_bottom, t_bottom)
-
-                                if last_bottom < page.height:
-                                    try:
-                                        crop = page.crop((0, last_bottom, page.width, page.height))
-                                        txt = crop.extract_text() or ""
-                                        txt = cls.normalize_pdf_text(txt)
-                                        if txt.strip():
-                                            blocks.extend([{**b, "page": page_idx + 1} for b in cls._parse_text_blocks(txt.strip())])
-                                    except Exception:
-                                        pass
-                            finally:
-                                # Release the page's parsed layout; otherwise memory grows with page count
-                                page.close()
-                    return cls._stitch_continuation_tables(blocks)
+                    return cls._stitch_continuation_tables(cls._extract_pdf_blocks_pdfplumber(file_bytes))
                 except Exception as e:
                     logger.warning(f"[TableLinearizer] pdfplumber block extraction failed, falling back to PyMuPDF: {e}")
 
@@ -684,6 +611,103 @@ class TableLinearizer:
         else:
             raw_text = file_bytes.decode("utf-8", errors="replace")
             return cls._stitch_continuation_tables(cls._parse_text_blocks(raw_text))
+
+    # PDFs with at least this many pages are split across worker processes. Table
+    # detection (pdfplumber find_tables) is pure Python and CPU-bound, and each page is
+    # processed independently by the same code, so the result is identical to a sequential run.
+    PARALLEL_MIN_PAGES = 40
+
+    @classmethod
+    def _extract_pdf_blocks_pdfplumber(cls, file_bytes: bytes) -> List[Dict[str, Any]]:
+        """Ordered text/table blocks for every page of a PDF, using worker processes for long documents."""
+        with pdfplumber.open(io.BytesIO(file_bytes)) as pdf:
+            n_pages = len(pdf.pages)
+
+        workers = _pdf_worker_count()
+        if n_pages >= cls.PARALLEL_MIN_PAGES and workers > 1:
+            try:
+                return _extract_pdf_pages_parallel(file_bytes, n_pages, workers)
+            except (BrokenProcessPool, OSError, pickle.PicklingError) as e:
+                # Infrastructure problem (not a PDF problem): retry in this process
+                logger.warning(f"[TableLinearizer] Parallel PDF extraction unavailable ({e}); extracting sequentially.")
+        return _extract_pdf_page_range(file_bytes, 0, n_pages)
+
+    @classmethod
+    def _extract_pdf_page_blocks(cls, page, page_idx: int) -> List[Dict[str, Any]]:
+        """Ordered text and table blocks for one pdfplumber page (tables found with two line-detection settings)."""
+        blocks: List[Dict[str, Any]] = []
+        try:
+            settings_tables = page.find_tables(table_settings=cls.PDF_TABLE_SETTINGS)
+        except Exception:
+            settings_tables = []
+        try:
+            default_tables = page.find_tables()
+        except Exception:
+            default_tables = []
+
+        if len(settings_tables) >= len(default_tables) and len(settings_tables) > 0:
+            tables = settings_tables
+            active_settings = cls.PDF_TABLE_SETTINGS
+        else:
+            tables = default_tables
+            active_settings = None
+
+        if not tables:
+            page_text = page.extract_text() or ""
+            page_text = cls.normalize_pdf_text(page_text)
+            if page_text.strip():
+                blocks.extend([{**b, "page": page_idx + 1} for b in cls._parse_text_blocks(page_text.strip())])
+            return blocks
+
+        sorted_tables = sorted(tables, key=lambda t: t.bbox[1])
+        last_bottom = 0.0
+
+        for t in sorted_tables:
+            t_top, t_bottom = t.bbox[1], t.bbox[3]
+            if t_top > last_bottom:
+                try:
+                    crop = page.crop((0, last_bottom, page.width, t_top))
+                    txt = crop.extract_text() or ""
+                    txt = cls.normalize_pdf_text(txt)
+                    if txt.strip():
+                        blocks.extend([{**b, "page": page_idx + 1} for b in cls._parse_text_blocks(txt.strip())])
+                except Exception:
+                    pass
+
+            t_data = None
+            if active_settings:
+                try:
+                    t_data = t.extract(table_settings=active_settings)
+                except Exception:
+                    t_data = None
+            if not t_data:
+                t_data = t.extract()
+
+            if t_data and len(t_data) >= 1:
+                headers = [cls.clean_cell_text(c) for c in t_data[0]]
+                data_rows = [
+                    [cls.clean_cell_text(c) for c in row]
+                    for row in t_data[1:]
+                ]
+                data_rows = cls._merge_wrapped_rows(headers, data_rows)
+                blocks.append({
+                    "type": "table",
+                    "headers": headers,
+                    "rows": data_rows,
+                    "page": page_idx + 1
+                })
+            last_bottom = max(last_bottom, t_bottom)
+
+        if last_bottom < page.height:
+            try:
+                crop = page.crop((0, last_bottom, page.width, page.height))
+                txt = crop.extract_text() or ""
+                txt = cls.normalize_pdf_text(txt)
+                if txt.strip():
+                    blocks.extend([{**b, "page": page_idx + 1} for b in cls._parse_text_blocks(txt.strip())])
+            except Exception:
+                pass
+        return blocks
 
     @classmethod
     def extract_from_file(
@@ -748,3 +772,43 @@ class TableLinearizer:
             }
         else:
             raise ValueError(f"Unsupported file format: '{ext}'. Only PDF, DOCX, TXT, and MD are supported.")
+
+
+def _pdf_worker_count() -> int:
+    """Worker processes for PDF extraction: PDF_EXTRACTION_WORKERS, or (CPUs - 1) capped at 8 when 0."""
+    from backend.app.config import settings  # imported lazily: worker processes never need it
+    configured = int(getattr(settings, "PDF_EXTRACTION_WORKERS", 0) or 0)
+    if configured > 0:
+        return configured
+    return max(1, min(8, (os.cpu_count() or 2) - 1))
+
+
+def _extract_pdf_page_range(file_bytes: bytes, start: int, end: int) -> List[Dict[str, Any]]:
+    """Extracts blocks for pages [start, end). Top-level so worker processes can run it."""
+    blocks: List[Dict[str, Any]] = []
+    with pdfplumber.open(io.BytesIO(file_bytes)) as pdf:
+        for page_idx in range(start, end):
+            page = pdf.pages[page_idx]
+            try:
+                blocks.extend(TableLinearizer._extract_pdf_page_blocks(page, page_idx))
+            finally:
+                # Release the page's parsed layout; otherwise memory grows with page count
+                page.close()
+    return blocks
+
+
+def _extract_pdf_pages_parallel(file_bytes: bytes, n_pages: int, workers: int) -> List[Dict[str, Any]]:
+    # Several small ranges per worker balance pages of uneven cost (e.g. table-heavy chapters)
+    batch = max(5, -(-n_pages // (workers * 4)))
+    ranges = [(s, min(s + batch, n_pages)) for s in range(0, n_pages, batch)]
+    t0 = time.perf_counter()
+    with ProcessPoolExecutor(max_workers=min(workers, len(ranges))) as pool:
+        futures = [pool.submit(_extract_pdf_page_range, file_bytes, s, e) for s, e in ranges]
+        blocks: List[Dict[str, Any]] = []
+        for f in futures:  # in page order
+            blocks.extend(f.result())
+    logger.info(
+        f"[TableLinearizer] Extracted {n_pages} PDF pages with {min(workers, len(ranges))} worker processes "
+        f"in {time.perf_counter() - t0:.1f}s"
+    )
+    return blocks
