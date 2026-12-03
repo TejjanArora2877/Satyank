@@ -49,3 +49,5 @@ reference_legacy/
 *.key
 *.cert
 *.crt
+
+Documents/
