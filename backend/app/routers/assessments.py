@@ -1,6 +1,7 @@
 import os
 import uuid
 import logging
+from collections import defaultdict
 from datetime import datetime, timezone
 from typing import List
 from fastapi import APIRouter, HTTPException, UploadFile, File, status
@@ -20,6 +21,67 @@ logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/assessments", tags=["Assessments & Rubrics"])
 
+def _build_assessment(a_row, c_rows, q_rows) -> AssessmentResponse:
+    """Builds an AssessmentResponse from an assessment row and its (ordered) criteria and question rows."""
+    assessment_id = a_row["id"]
+    criteria = [
+        RubricCriterionResponse(
+            id=c["id"],
+            order_index=c["order_index"],
+            name=c["name"],
+            description=c["description"],
+            max_marks=float(c["max_marks"]),
+            question_id=c["question_id"] if "question_id" in c.keys() else None
+        )
+        for c in c_rows
+    ]
+
+    questions: List[AssessmentQuestionResponse] = []
+    if q_rows:
+        for qr in q_rows:
+            q_id = qr["id"]
+            q_criteria = [c for c in criteria if c.question_id == q_id]
+            questions.append(
+                AssessmentQuestionResponse(
+                    id=q_id,
+                    assessment_id=assessment_id,
+                    question_order=qr["question_order"],
+                    question_text=qr["question_text"],
+                    model_answer=qr["model_answer"],
+                    max_marks=float(qr["max_marks"]),
+                    criteria=q_criteria
+                )
+            )
+    else:
+        questions = [
+            AssessmentQuestionResponse(
+                id=str(uuid.uuid4()),
+                assessment_id=assessment_id,
+                question_order=1,
+                question_text=a_row["question"],
+                model_answer=a_row["model_answer"],
+                max_marks=float(a_row["total_marks"]),
+                criteria=criteria
+            )
+        ]
+
+    primary_question = questions[0].question_text if questions else a_row["question"]
+    primary_model_answer = (questions[0].model_answer or "") if questions else a_row["model_answer"]
+
+    return AssessmentResponse(
+        id=a_row["id"],
+        title=a_row["title"],
+        question=primary_question,
+        model_answer=primary_model_answer,
+        total_marks=float(a_row["total_marks"]),
+        doc_scope=a_row["doc_scope"],
+        criteria=criteria,
+        questions=questions,
+        created_at=a_row["created_at"],
+        updated_at=a_row["updated_at"]
+    )
+
+
 def _fetch_assessment_by_id(assessment_id: str) -> AssessmentResponse:
     with get_db() as conn:
         cursor = conn.cursor()
@@ -33,67 +95,12 @@ def _fetch_assessment_by_id(assessment_id: str) -> AssessmentResponse:
             (assessment_id,)
         )
         c_rows = cursor.fetchall()
-        criteria = [
-            RubricCriterionResponse(
-                id=c["id"],
-                order_index=c["order_index"],
-                name=c["name"],
-                description=c["description"],
-                max_marks=float(c["max_marks"]),
-                question_id=c["question_id"] if "question_id" in c.keys() else None
-            )
-            for c in c_rows
-        ]
-
         cursor.execute(
             "SELECT * FROM assessment_questions WHERE assessment_id = ? ORDER BY question_order ASC",
             (assessment_id,)
         )
         q_rows = cursor.fetchall()
-        questions: List[AssessmentQuestionResponse] = []
-        if q_rows:
-            for qr in q_rows:
-                q_id = qr["id"]
-                q_criteria = [c for c in criteria if c.question_id == q_id]
-                questions.append(
-                    AssessmentQuestionResponse(
-                        id=q_id,
-                        assessment_id=assessment_id,
-                        question_order=qr["question_order"],
-                        question_text=qr["question_text"],
-                        model_answer=qr["model_answer"],
-                        max_marks=float(qr["max_marks"]),
-                        criteria=q_criteria
-                    )
-                )
-        else:
-            questions = [
-                AssessmentQuestionResponse(
-                    id=str(uuid.uuid4()),
-                    assessment_id=assessment_id,
-                    question_order=1,
-                    question_text=a_row["question"],
-                    model_answer=a_row["model_answer"],
-                    max_marks=float(a_row["total_marks"]),
-                    criteria=criteria
-                )
-            ]
-
-        primary_question = questions[0].question_text if questions else a_row["question"]
-        primary_model_answer = (questions[0].model_answer or "") if questions else a_row["model_answer"]
-
-        return AssessmentResponse(
-            id=a_row["id"],
-            title=a_row["title"],
-            question=primary_question,
-            model_answer=primary_model_answer,
-            total_marks=float(a_row["total_marks"]),
-            doc_scope=a_row["doc_scope"],
-            criteria=criteria,
-            questions=questions,
-            created_at=a_row["created_at"],
-            updated_at=a_row["updated_at"]
-        )
+    return _build_assessment(a_row, c_rows, q_rows)
 
 @router.post("", response_model=AssessmentResponse, status_code=status.HTTP_201_CREATED)
 def create_assessment(data: AssessmentCreate):
@@ -244,12 +251,27 @@ def create_assessment(data: AssessmentCreate):
 
 @router.get("", response_model=AssessmentListResponse)
 def list_assessments():
+    # Three queries in total, instead of three per assessment
     with get_db() as conn:
         cursor = conn.cursor()
-        cursor.execute("SELECT id FROM assessments ORDER BY created_at DESC")
-        ids = [row["id"] for row in cursor.fetchall()]
+        cursor.execute("SELECT * FROM assessments ORDER BY created_at DESC")
+        a_rows = cursor.fetchall()
+        cursor.execute("SELECT * FROM rubric_criteria ORDER BY assessment_id, order_index ASC")
+        c_rows = cursor.fetchall()
+        cursor.execute("SELECT * FROM assessment_questions ORDER BY assessment_id, question_order ASC")
+        q_rows = cursor.fetchall()
 
-    assessments = [_fetch_assessment_by_id(aid) for aid in ids]
+    crits_by_assessment = defaultdict(list)
+    for c in c_rows:
+        crits_by_assessment[c["assessment_id"]].append(c)
+    questions_by_assessment = defaultdict(list)
+    for q in q_rows:
+        questions_by_assessment[q["assessment_id"]].append(q)
+
+    assessments = [
+        _build_assessment(a, crits_by_assessment[a["id"]], questions_by_assessment[a["id"]])
+        for a in a_rows
+    ]
     return AssessmentListResponse(assessments=assessments, total=len(assessments))
 
 @router.get("/{assessment_id}", response_model=AssessmentResponse)
@@ -427,14 +449,15 @@ def delete_assessment(assessment_id: str):
         if not row:
             raise HTTPException(status_code=404, detail="Assessment not found.")
 
-        # Deletes assessment and cascades to rubric_criteria
+        # Cascades to rubric_criteria and assessment_questions; grading_records are kept
+        # (their assessment_id becomes NULL and they keep the stored assessment_title)
         cursor.execute("DELETE FROM assessments WHERE id = ?", (assessment_id,))
 
     return {"status": "success", "message": f"Assessment '{row['title']}' deleted successfully."}
 
 
 @router.post("/parse-document", status_code=status.HTTP_200_OK)
-async def parse_assessment_document(file: UploadFile = File(...)):
+def parse_assessment_document(file: UploadFile = File(...)):
     """
     Parses an uploaded question paper or rubric document (.pdf, .docx, .txt, .md),
     linearizing tables and extracting assessment title, questions, model answers,
@@ -451,7 +474,7 @@ async def parse_assessment_document(file: UploadFile = File(...)):
         )
 
     try:
-        file_bytes = await file.read()
+        file_bytes = file.file.read()
         parsed_data = AssessmentDocumentParser.parse_document(file.filename, file_bytes)
         return parsed_data
     except Exception as e:

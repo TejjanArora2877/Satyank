@@ -61,8 +61,9 @@ Satyank/
 │   │       ├── grading_engine.py    # Deterministic scoring, NLI & UCE evaluation
 │   │       ├── llm_feedback.py      # Local Ollama feedback & consistency guard
 │   │       ├── batch_manager.py     # Asynchronous ZIP batch worker & CSV exporter
-│   │       ├── storage_reconciler.py# Startup SQLite / ChromaDB / BM25 synchronizer
-│   │       └── profile_pipeline.py  # Standalone stage-latency profiling utility
+│   │       ├── storage_reconciler.py# Startup repair of ChromaDB / BM25 against SQLite (source of truth)
+│   │       ├── grading_records.py   # Persistence of graded submissions (audit history)
+│   │       └── lru_cache.py         # Bounded LRU cache used for embedding / NLI / retrieval caches
 │   └── data/                        # Local persistent storage (SQLite, Chroma, BM25, uploads)
 ├── frontend/
 │   ├── src/
@@ -81,6 +82,8 @@ Satyank/
 │   └── vite.config.js
 ├── docs/
 │   └── Satyank_Architecture.png     # End-to-end system architecture diagram
+├── scripts/
+│   └── profile_pipeline.py          # Stage-latency profiling (python -m scripts.profile_pipeline)
 ├── tests/                           # Pytest unit, integration, security & parity suites
 ├── .env.example                     # Environment configuration template
 ├── pytest.ini                       # Pytest configuration

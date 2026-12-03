@@ -1,6 +1,7 @@
 import os
 import json
 import re
+import threading
 from typing import List, Dict, Any, Optional
 from rank_bm25 import BM25Okapi
 from backend.app.config import settings
@@ -9,6 +10,9 @@ class BM25Service:
     _index: Optional[BM25Okapi] = None
     _corpus_records: List[Dict[str, Any]] = []  # [{id, document_id, document_title, page_number, chunk_index, text, tokens}]
     _initialized = False
+    # Guards _index/_corpus_records: they are replaced together, and a search running in
+    # another thread must never pair the old index with the new record list.
+    _lock = threading.RLock()
 
     @classmethod
     def _get_corpus_path(cls) -> str:
@@ -29,12 +33,13 @@ class BM25Service:
     @classmethod
     def reset(cls):
         """Resets in-memory state (used for clean test isolation)."""
-        cls._index = None
-        cls._corpus_records = []
-        cls._initialized = False
+        with cls._lock:
+            cls._index = None
+            cls._corpus_records = []
+            cls._initialized = False
 
     @classmethod
-    def rebuild_from_db(cls):
+    def _rebuild_from_db_unlocked(cls):
         """
         Reconstructs the BM25 index and corpus file directly from persisted
         SQLite document chunks without re-running embedding or re-extracting PDFs.
@@ -48,6 +53,7 @@ class BM25Service:
                            c.page_number, c.chunk_index, c.text
                     FROM document_chunks c
                     JOIN documents d ON c.document_id = d.id
+                    WHERE d.status = 'ready'
                     ORDER BY c.document_id, c.chunk_index
                 """)
                 rows = cursor.fetchall()
@@ -77,7 +83,7 @@ class BM25Service:
         cls._initialized = True
 
     @classmethod
-    def _initialize_if_needed(cls):
+    def _initialize_if_needed_unlocked(cls):
         if cls._initialized:
             return
         corpus_path = cls._get_corpus_path()
@@ -100,12 +106,15 @@ class BM25Service:
 
     @classmethod
     def _save_to_disk(cls):
+        # Write to a temp file and swap it in, so a crash mid-write never leaves a truncated corpus
         corpus_path = cls._get_corpus_path()
-        with open(corpus_path, "w", encoding="utf-8") as f:
+        tmp_path = corpus_path + ".tmp"
+        with open(tmp_path, "w", encoding="utf-8") as f:
             json.dump(cls._corpus_records, f, ensure_ascii=False)
+        os.replace(tmp_path, corpus_path)
 
     @classmethod
-    def add_document(
+    def _add_document_unlocked(
         cls,
         document_id: str,
         document_title: str,
@@ -136,7 +145,7 @@ class BM25Service:
         cls._save_to_disk()
 
     @classmethod
-    def search(
+    def _search_unlocked(
         cls,
         query: str,
         top_k: int = 15,
@@ -176,7 +185,7 @@ class BM25Service:
         return scored_records[:top_k]
 
     @classmethod
-    def delete_document(cls, document_id: str):
+    def _delete_document_unlocked(cls, document_id: str):
         cls._initialize_if_needed()
         cls._corpus_records = [r for r in cls._corpus_records if r["document_id"] != document_id]
         if cls._corpus_records:
@@ -185,3 +194,39 @@ class BM25Service:
         else:
             cls._index = None
         cls._save_to_disk()
+
+    # Thread-safe public entry points
+    @classmethod
+    def rebuild_from_db(cls):
+        """
+        Reconstructs the BM25 index and corpus file directly from persisted SQLite chunks
+        of fully indexed ('ready') documents, without re-running embedding or extraction.
+        """
+        with cls._lock:
+            cls._rebuild_from_db_unlocked()
+
+    @classmethod
+    def _initialize_if_needed(cls):
+        with cls._lock:
+            cls._initialize_if_needed_unlocked()
+
+    @classmethod
+    def add_document(cls, document_id: str, document_title: str, chunks: List[Dict[str, Any]]):
+        with cls._lock:
+            cls._add_document_unlocked(document_id, document_title, chunks)
+
+    @classmethod
+    def search(cls, query: str, top_k: int = 15, doc_scope: Optional[List[str]] = None) -> List[Dict[str, Any]]:
+        with cls._lock:
+            return cls._search_unlocked(query, top_k=top_k, doc_scope=doc_scope)
+
+    @classmethod
+    def delete_document(cls, document_id: str):
+        with cls._lock:
+            cls._delete_document_unlocked(document_id)
+
+    @classmethod
+    def get_document_ids(cls) -> set:
+        with cls._lock:
+            cls._initialize_if_needed_unlocked()
+            return {r["document_id"] for r in cls._corpus_records}

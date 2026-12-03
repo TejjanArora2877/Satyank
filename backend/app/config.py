@@ -9,6 +9,7 @@ class Settings(BaseSettings):
     HOST: str = "127.0.0.1"
     PORT: int = 8000
     DEBUG: bool = False
+    LOG_LEVEL: str = "INFO"
 
     # Storage paths
     DATA_DIR: Path = BASE_DIR / "backend" / "data"
@@ -21,6 +22,11 @@ class Settings(BaseSettings):
     EMBEDDING_MODEL_NAME: str = "all-MiniLM-L6-v2"
     RERANKER_MODEL_NAME: str = "cross-encoder/ms-marco-MiniLM-L-6-v2"
     NLI_MODEL_NAME: str = "cross-encoder/nli-deberta-v3-small"
+
+    # In-memory cache bounds (entries) for long-running servers
+    EMBEDDING_CACHE_SIZE: int = 20000
+    NLI_CACHE_SIZE: int = 50000
+    RETRIEVAL_CACHE_SIZE: int = 1024
 
     # Ollama Settings
     OLLAMA_BASE_URL: str = "http://127.0.0.1:11434"

@@ -592,76 +592,80 @@ class TableLinearizer:
                     with pdfplumber.open(io.BytesIO(file_bytes)) as pdf:
                         for page_idx, page in enumerate(pdf.pages):
                             try:
-                                settings_tables = page.find_tables(table_settings=cls.PDF_TABLE_SETTINGS)
-                            except Exception:
-                                settings_tables = []
-                            try:
-                                default_tables = page.find_tables()
-                            except Exception:
-                                default_tables = []
+                                try:
+                                    settings_tables = page.find_tables(table_settings=cls.PDF_TABLE_SETTINGS)
+                                except Exception:
+                                    settings_tables = []
+                                try:
+                                    default_tables = page.find_tables()
+                                except Exception:
+                                    default_tables = []
 
-                            if len(settings_tables) >= len(default_tables) and len(settings_tables) > 0:
-                                tables = settings_tables
-                                active_settings = cls.PDF_TABLE_SETTINGS
-                            else:
-                                tables = default_tables
-                                active_settings = None
+                                if len(settings_tables) >= len(default_tables) and len(settings_tables) > 0:
+                                    tables = settings_tables
+                                    active_settings = cls.PDF_TABLE_SETTINGS
+                                else:
+                                    tables = default_tables
+                                    active_settings = None
 
-                            if not tables:
-                                page_text = page.extract_text() or ""
-                                page_text = cls.normalize_pdf_text(page_text)
-                                if page_text.strip():
-                                    blocks.extend([{**b, "page": page_idx + 1} for b in cls._parse_text_blocks(page_text.strip())])
-                                continue
+                                if not tables:
+                                    page_text = page.extract_text() or ""
+                                    page_text = cls.normalize_pdf_text(page_text)
+                                    if page_text.strip():
+                                        blocks.extend([{**b, "page": page_idx + 1} for b in cls._parse_text_blocks(page_text.strip())])
+                                    continue
 
-                            sorted_tables = sorted(tables, key=lambda t: t.bbox[1])
-                            last_bottom = 0.0
+                                sorted_tables = sorted(tables, key=lambda t: t.bbox[1])
+                                last_bottom = 0.0
 
-                            for t in sorted_tables:
-                                t_top, t_bottom = t.bbox[1], t.bbox[3]
-                                if t_top > last_bottom:
+                                for t in sorted_tables:
+                                    t_top, t_bottom = t.bbox[1], t.bbox[3]
+                                    if t_top > last_bottom:
+                                        try:
+                                            crop = page.crop((0, last_bottom, page.width, t_top))
+                                            txt = crop.extract_text() or ""
+                                            txt = cls.normalize_pdf_text(txt)
+                                            if txt.strip():
+                                                blocks.extend([{**b, "page": page_idx + 1} for b in cls._parse_text_blocks(txt.strip())])
+                                        except Exception:
+                                            pass
+
+                                    t_data = None
+                                    if active_settings:
+                                        try:
+                                            t_data = t.extract(table_settings=active_settings)
+                                        except Exception:
+                                            t_data = None
+                                    if not t_data:
+                                        t_data = t.extract()
+
+                                    if t_data and len(t_data) >= 1:
+                                        headers = [cls.clean_cell_text(c) for c in t_data[0]]
+                                        data_rows = [
+                                            [cls.clean_cell_text(c) for c in row]
+                                            for row in t_data[1:]
+                                        ]
+                                        data_rows = cls._merge_wrapped_rows(headers, data_rows)
+                                        blocks.append({
+                                            "type": "table",
+                                            "headers": headers,
+                                            "rows": data_rows,
+                                            "page": page_idx + 1
+                                        })
+                                    last_bottom = max(last_bottom, t_bottom)
+
+                                if last_bottom < page.height:
                                     try:
-                                        crop = page.crop((0, last_bottom, page.width, t_top))
+                                        crop = page.crop((0, last_bottom, page.width, page.height))
                                         txt = crop.extract_text() or ""
                                         txt = cls.normalize_pdf_text(txt)
                                         if txt.strip():
                                             blocks.extend([{**b, "page": page_idx + 1} for b in cls._parse_text_blocks(txt.strip())])
                                     except Exception:
                                         pass
-
-                                t_data = None
-                                if active_settings:
-                                    try:
-                                        t_data = t.extract(table_settings=active_settings)
-                                    except Exception:
-                                        t_data = None
-                                if not t_data:
-                                    t_data = t.extract()
-
-                                if t_data and len(t_data) >= 1:
-                                    headers = [cls.clean_cell_text(c) for c in t_data[0]]
-                                    data_rows = [
-                                        [cls.clean_cell_text(c) for c in row]
-                                        for row in t_data[1:]
-                                    ]
-                                    data_rows = cls._merge_wrapped_rows(headers, data_rows)
-                                    blocks.append({
-                                        "type": "table",
-                                        "headers": headers,
-                                        "rows": data_rows,
-                                        "page": page_idx + 1
-                                    })
-                                last_bottom = max(last_bottom, t_bottom)
-
-                            if last_bottom < page.height:
-                                try:
-                                    crop = page.crop((0, last_bottom, page.width, page.height))
-                                    txt = crop.extract_text() or ""
-                                    txt = cls.normalize_pdf_text(txt)
-                                    if txt.strip():
-                                        blocks.extend([{**b, "page": page_idx + 1} for b in cls._parse_text_blocks(txt.strip())])
-                                except Exception:
-                                    pass
+                            finally:
+                                # Release the page's parsed layout; otherwise memory grows with page count
+                                page.close()
                     return cls._stitch_continuation_tables(blocks)
                 except Exception as e:
                     logger.warning(f"[TableLinearizer] pdfplumber block extraction failed, falling back to PyMuPDF: {e}")

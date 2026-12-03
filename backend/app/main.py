@@ -1,3 +1,4 @@
+import logging
 from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
@@ -5,6 +6,13 @@ from backend.app.config import settings
 from backend.app.database import init_db
 from backend.app.services.storage_reconciler import StorageReconciler
 from backend.app.routers import health
+
+# Without this the root logger stays at WARNING and every logger.info
+# (indexing, retrieval, grading and persistence timings) is dropped.
+logging.basicConfig(
+    level=getattr(logging, settings.LOG_LEVEL.upper(), logging.INFO),
+    format="%(asctime)s %(levelname)s [%(name)s] %(message)s",
+)
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):

@@ -20,6 +20,7 @@ from backend.app.models import (
 )
 from backend.app.services.text_extractor import TextExtractor
 from backend.app.services.grading_engine import GradingEngine
+from backend.app.services.grading_records import save_grading_record
 
 logger = logging.getLogger(__name__)
 
@@ -27,51 +28,6 @@ logger = logging.getLogger(__name__)
 MAX_ZIP_FILES = 50
 MAX_UNCOMPRESSED_BYTES = 50 * 1024 * 1024  # 50 MB
 ALLOWED_EXTENSIONS = {".pdf", ".docx", ".txt"}
-
-
-def _save_grading_record(res: GradingResponse, student_text: str, sub_type: str, sub_filename: Optional[str] = None):
-    """Persists an individual graded submission to the database for auditing and history."""
-    import json
-    now_iso = datetime.now(timezone.utc).isoformat()
-    record_id = res.id or str(uuid.uuid4())
-    res.id = record_id
-    res.created_at = now_iso
-    res.submission_type = sub_type
-    res.submission_filename = sub_filename
-    res.student_text = student_text
-    t0 = time.perf_counter()
-    try:
-        with get_db() as conn:
-            conn.execute("""
-                INSERT INTO grading_records (
-                    id, assessment_id, submission_type, submission_filename,
-                    student_text, total_score, max_score, percentage,
-                    requires_teacher_review, review_reasons,
-                    criterion_results, evidence_citations, provenance,
-                    question_results, overall_feedback, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """, (
-                record_id,
-                res.assessment_id,
-                sub_type,
-                sub_filename,
-                student_text,
-                res.total_score,
-                res.max_score,
-                res.percentage,
-                1 if res.requires_teacher_review else 0,
-                json.dumps(res.review_reasons),
-                json.dumps([c.model_dump() for c in res.criterion_breakdown]),
-                json.dumps([cit.model_dump() for cit in res.citations]),
-                json.dumps(res.provenance),
-                json.dumps([q.model_dump() for q in res.question_results]) if res.question_results else None,
-                res.overall_feedback or "",
-                now_iso
-            ))
-        save_ms = (time.perf_counter() - t0) * 1000
-        logger.info(f"[Persistence] Recorded batch submission '{sub_filename}' to DB in {save_ms:.2f}ms")
-    except Exception as e:
-        logger.warning(f"Failed to record batch item to grading_records: {e}")
 
 
 class BatchManager:
@@ -261,7 +217,8 @@ class BatchManager:
 
                     # Persist record for auditability
                     t_persist0 = time.perf_counter()
-                    _save_grading_record(grading_response, student_text, sub_type="file", sub_filename=filename)
+                    # Raises GradingRecordSaveError, which marks this file as failed below
+                    save_grading_record(grading_response, student_text, sub_type="file", sub_filename=filename)
                     persist_ms = (time.perf_counter() - t_persist0) * 1000
 
                     file_dur = round(time.perf_counter() - t_file_start, 3)

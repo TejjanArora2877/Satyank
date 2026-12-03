@@ -24,50 +24,20 @@ from backend.app.routers.assessments import _fetch_assessment_by_id
 from backend.app.services.text_extractor import TextExtractor
 from backend.app.services.grading_engine import GradingEngine
 from backend.app.services.batch_manager import BatchManager
+from backend.app.services.grading_records import GradingRecordSaveError
+from backend.app.services.grading_records import save_grading_record as _save_grading_record  # re-exported for tests
 
 router = APIRouter(prefix="/grading", tags=["Grading Engine"])
 
-def _save_grading_record(res: GradingResponse, student_text: str, sub_type: str, sub_filename: Optional[str] = None):
-    now_iso = datetime.now(timezone.utc).isoformat()
-    record_id = res.id or str(uuid.uuid4())
-    res.id = record_id
-    res.created_at = now_iso
-    res.submission_type = sub_type
-    res.submission_filename = sub_filename
-    res.student_text = student_text
-    t0 = time.perf_counter()
+def _save_or_raise(res: GradingResponse, student_text: str, sub_type: str, sub_filename: Optional[str] = None):
+    """Saves the record; a grade that cannot be saved is reported as an error instead of being returned unsaved."""
     try:
-        with get_db() as conn:
-            conn.execute("""
-                INSERT INTO grading_records (
-                    id, assessment_id, submission_type, submission_filename,
-                    student_text, total_score, max_score, percentage,
-                    requires_teacher_review, review_reasons,
-                    criterion_results, evidence_citations, provenance,
-                    question_results, overall_feedback, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """, (
-                record_id,
-                res.assessment_id,
-                sub_type,
-                sub_filename,
-                student_text,
-                res.total_score,
-                res.max_score,
-                res.percentage,
-                1 if res.requires_teacher_review else 0,
-                json.dumps(res.review_reasons),
-                json.dumps([c.model_dump() for c in res.criterion_breakdown]),
-                json.dumps([cit.model_dump() for cit in res.citations]),
-                json.dumps(res.provenance),
-                json.dumps([q.model_dump() for q in res.question_results]) if res.question_results else None,
-                res.overall_feedback or "",
-                now_iso
-            ))
-        save_ms = (time.perf_counter() - t0) * 1000
-        logger.info(f"[Persistence] Recorded submission '{sub_filename or sub_type}' to DB in {save_ms:.2f}ms")
-    except Exception as e:
-        logger.warning(f"Grading record logging failed for '{sub_filename or sub_type}': {e}")
+        _save_grading_record(res, student_text, sub_type, sub_filename)
+    except GradingRecordSaveError:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Grading finished but the result could not be saved. Please try again."
+        )
 
 @router.get("/records", response_model=List[GradingResponse])
 def get_grading_records(assessment_id: Optional[str] = None):
@@ -83,7 +53,7 @@ def get_grading_records(assessment_id: Optional[str] = None):
             g.requires_teacher_review, g.review_reasons,
             g.criterion_results, g.evidence_citations, g.provenance,
             g.question_results, g.overall_feedback, g.created_at,
-            a.title as assessment_title
+            COALESCE(a.title, g.assessment_title) as assessment_title
         FROM grading_records g
         LEFT JOIN assessments a ON g.assessment_id = a.id
     """
@@ -135,7 +105,7 @@ def get_grading_records(assessment_id: Optional[str] = None):
 
             records.append(GradingResponse(
                 id=row["id"],
-                assessment_id=row["assessment_id"],
+                assessment_id=row["assessment_id"] or "",
                 assessment_title=row["assessment_title"] or "Assessment",
                 submission_type=row["submission_type"],
                 submission_filename=row["submission_filename"],
@@ -227,11 +197,11 @@ def grade_text(payload: GradeTextRequest):
         feedback_mode=payload.feedback_mode
     )
 
-    _save_grading_record(grading_response, student_text, sub_type="text")
+    _save_or_raise(grading_response, student_text, sub_type="text")
     return grading_response
 
 @router.post("/grade-file", response_model=GradingResponse)
-async def grade_file(
+def grade_file(
     assessment_id: str = Form(...),
     file: UploadFile = File(...),
     feedback_mode: Optional[str] = Form(None)
@@ -277,11 +247,11 @@ async def grade_file(
         feedback_mode=feedback_mode
     )
 
-    _save_grading_record(grading_response, student_text, sub_type="file", sub_filename=filename)
+    _save_or_raise(grading_response, student_text, sub_type="file", sub_filename=filename)
     return grading_response
 
 @router.post("/batch-zip", response_model=BatchJobResponse, status_code=status.HTTP_202_ACCEPTED)
-async def grade_batch_zip(
+def grade_batch_zip(
     assessment_id: str = Form(...),
     file: UploadFile = File(...),
     feedback_mode: Optional[str] = Form(None)

@@ -1085,8 +1085,14 @@ class GradingEngine:
         if not pairs:
             return []
 
+        # Collected locally so a bounded-cache eviction can never drop a result mid-call
+        results: Dict[Tuple[str, str], Dict[str, float]] = {}
         for p, h in pairs:
-            if (p, h) in ModelsLoader._nli_cache:
+            if (p, h) in results:
+                continue
+            cached = ModelsLoader._nli_cache.get((p, h))
+            if cached is not None:
+                results[(p, h)] = cached
                 continue
 
             # Zero content-token overlap + cosine similarity < 0.12 guard
@@ -1097,18 +1103,21 @@ class GradingEngine:
                 h_emb = ModelsLoader.encode_texts([h])[0]
                 sim = float(cosine_similarity([p_emb], [h_emb])[0][0])
                 if sim < 0.12:
-                    ModelsLoader._nli_cache[(p, h)] = {
+                    neutral = {
                         "contradiction": 0.0,
                         "entailment": 0.0,
                         "neutral": 1.0
                     }
+                    ModelsLoader._nli_cache[(p, h)] = neutral
+                    results[(p, h)] = neutral
                     continue
 
-        uncached = [p for p in pairs if p not in ModelsLoader._nli_cache]
+        uncached = [p for p in dict.fromkeys(pairs) if p not in results]
         if uncached:
-            ModelsLoader.predict_nli_batch(uncached, batch_size=batch_size)
+            for pair, res in zip(uncached, ModelsLoader.predict_nli_batch(uncached, batch_size=batch_size)):
+                results[pair] = res
 
-        return [ModelsLoader._nli_cache[p] for p in pairs]
+        return [results[p] for p in pairs]
 
     @classmethod
     def evaluate_criterion(

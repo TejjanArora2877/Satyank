@@ -1,3 +1,8 @@
+"""
+Profiles cold-start model loading and each grading stage against the first assessment in the database.
+Run from the repository root:  python -m scripts.profile_pipeline
+(Kept outside backend/app because it queries the database when imported.)
+"""
 import time
 import json
 import sqlite3

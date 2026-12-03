@@ -5,12 +5,14 @@ from backend.app.services.models_loader import ModelsLoader
 from backend.app.services.vector_store import VectorStore
 from backend.app.services.bm25_index import BM25Service
 from backend.app.models import EvidenceCitation
+from backend.app.config import settings
+from backend.app.services.lru_cache import LRUCache
 
 logger = logging.getLogger(__name__)
 
 class HybridRetriever:
     RRF_K = 60  # Standard RRF constant
-    _cache: Dict[Any, List[EvidenceCitation]] = {}
+    _cache: Dict[Any, List[EvidenceCitation]] = LRUCache(settings.RETRIEVAL_CACHE_SIZE)
 
     @classmethod
     def clear_cache(cls):
@@ -43,10 +45,11 @@ class HybridRetriever:
             tuple(sorted(doc_scope)) if doc_scope else None,
             candidate_pool_size
         )
-        if cache_key in cls._cache:
+        cached = cls._cache.get(cache_key)
+        if cached is not None:
             hit_ms = (time.perf_counter() - t0) * 1000
             logger.info(f"[Retrieval] CACHE_HIT duration_ms={hit_ms:.2f} top_k={top_k} query='{query[:40]}...'")
-            return cls._cache[cache_key]
+            return cached
 
         # 1. Dense Semantic Retrieval
         query_embedding = ModelsLoader.encode_texts([query])[0].tolist()
