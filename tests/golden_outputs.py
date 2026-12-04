@@ -10,7 +10,8 @@ It wraps GradingEngine.evaluate_criterion and records, for every call made by ev
 test (including expected failures), the inputs and the complete result: marks,
 reasons, feedback, concept lists, citations and the feedback statistics the call
 updates. In verify mode a test whose calls differ in any way errors at teardown and
-names the first difference. Floats are compared exactly.
+names the first difference. Floats are compared exactly. Test files added after the
+recording are not compared; re-record to include them.
 
 The outputs depend on the machine (GPU or CPU arithmetic), so the file is local:
 record and verify on the same machine. EIOS_GOLDEN_FILE sets its path
@@ -31,6 +32,7 @@ GOLDEN_FILE = Path(os.getenv("EIOS_GOLDEN_FILE", Path(__file__).parent / ".golde
 
 _recorded = {}   # nodeid -> list of calls (record mode)
 _expected = {}   # nodeid -> list of calls (verify mode)
+_recorded_files = set()  # test files with at least one recorded call (verify mode)
 
 
 def _plain(value):
@@ -84,6 +86,7 @@ def pytest_configure(config):
         if not GOLDEN_FILE.exists():
             raise pytest.UsageError(f"No golden outputs at {GOLDEN_FILE}: run once with EIOS_GOLDEN=record")
         _expected.update(json.loads(GOLDEN_FILE.read_text(encoding="utf-8")))
+        _recorded_files.update(nodeid.split("::")[0] for nodeid in _expected)
 
 
 def pytest_sessionfinish(session, exitstatus):
@@ -134,6 +137,8 @@ def golden_evaluate_criterion(request):
         if calls:
             _recorded[nodeid] = calls
         return
+    if nodeid not in _expected and nodeid.split("::")[0] not in _recorded_files:
+        return  # a test file added after the recording: nothing to compare against
     expected = _expected.get(nodeid, [])
     # Round-trip through JSON so both sides have the same types (tuples -> lists, ...)
     actual = json.loads(json.dumps(calls, sort_keys=True))

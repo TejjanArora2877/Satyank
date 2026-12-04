@@ -7,14 +7,35 @@ class Preprocessor:
     PHONE_PATTERN = re.compile(r'\b(?:\+?\d{1,3}[-.\s]?)?\(?\d{3}\)?[-.\s]?\d{3}[-.\s]?\d{4}\b')
     SSN_PATTERN = re.compile(r'\b\d{3}-\d{2}-\d{4}\b')
     STUDENT_ID_PATTERN = re.compile(r'\b(?:ID|Roll\s*(?:No|Number)|Student\s*ID)[:\s]+[A-Za-z0-9_-]{5,15}\b', re.IGNORECASE)
+    # For student answers the ID itself must contain a digit, so subject prose such as
+    # "the id uniquely identifies a row" is not taken for a student ID
+    ANSWER_STUDENT_ID_PATTERN = re.compile(
+        r'\b(?:ID|Roll\s*(?:No|Number)|Student\s*ID)[:\s]+(?=[A-Za-z_-]{0,14}\d)[A-Za-z0-9_-]{5,15}\b',
+        re.IGNORECASE,
+    )
 
     @classmethod
     def redact_pii(cls, text: str) -> str:
-        """Removes or pseudonymizes sensitive personal information."""
+        """Removes or pseudonymizes sensitive personal information (reference documents)."""
         text = cls.EMAIL_PATTERN.sub("[REDACTED_EMAIL]", text)
         text = cls.PHONE_PATTERN.sub("[REDACTED_PHONE]", text)
         text = cls.SSN_PATTERN.sub("[REDACTED_SSN]", text)
         text = cls.STUDENT_ID_PATTERN.sub("[REDACTED_STUDENT_ID]", text)
+        return text
+
+    @classmethod
+    def redact_student_pii(cls, text: str) -> str:
+        """
+        Redacts emails, phone numbers, SSNs and student IDs / roll numbers in student-written
+        text before it is stored or sent to the LLM. Grading itself reads the original text.
+        Applying it twice gives the same result.
+        """
+        if not text:
+            return text
+        text = cls.EMAIL_PATTERN.sub("[REDACTED_EMAIL]", text)
+        text = cls.PHONE_PATTERN.sub("[REDACTED_PHONE]", text)
+        text = cls.SSN_PATTERN.sub("[REDACTED_SSN]", text)
+        text = cls.ANSWER_STUDENT_ID_PATTERN.sub("[REDACTED_STUDENT_ID]", text)
         return text
 
     @classmethod

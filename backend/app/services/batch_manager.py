@@ -405,7 +405,7 @@ class BatchManager:
                 percentage=grading_response.percentage,
                 requires_teacher_review=grading_response.requires_teacher_review,
                 criterion_breakdown=grading_response.criterion_breakdown,
-                student_text_preview=student_text[:120].strip(),
+                student_text_preview=(grading_response.student_text or "")[:120].strip(),  # redacted on save
                 duration_s=round(time.perf_counter() - t_file_start, 3),
                 ollama_calls=calls_count,
                 stage_durations=stage_durations,

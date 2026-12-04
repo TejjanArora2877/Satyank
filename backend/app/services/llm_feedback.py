@@ -6,6 +6,7 @@ import httpx
 from typing import Optional, List, Dict, Any
 from backend.app.config import settings
 from backend.app.models import EvidenceCitation
+from backend.app.services.preprocessor import Preprocessor
 
 logger = logging.getLogger(__name__)
 
@@ -741,6 +742,10 @@ class LLMFeedbackService:
         ]
         prompt_present = cls._clean_concept_list(clean_present, strip_examples=False)
         prompt_missing = cls._clean_concept_list(clean_missing, strip_examples=False)
+        # Personal details in the student's words are not sent to the LLM; the consistency
+        # checks below still compare against the original text
+        prompt_student_text = Preprocessor.redact_student_pii(eval_student_text)
+        prompt_contra = [Preprocessor.redact_student_pii(c) for c in prompt_contra]
 
         base_prompt = f"""<|begin_of_text|><|start_header_id|>system<|end_header_id|>
 You are an expert academic evaluator. Provide direct, objective, constructive feedback in 2-3 sentences.
@@ -766,7 +771,7 @@ Expected Concepts for '{criterion_name}':
 {expected_concepts_str}
 
 Student's Submitted Answer Relevant to '{criterion_name}':
-\"\"\"{eval_student_text}\"\"\"
+\"\"\"{prompt_student_text}\"\"\"
 
 Evaluation Findings for '{criterion_name}':
 - Verified concepts present in student answer: {'; '.join(prompt_present) if prompt_present else 'None'}

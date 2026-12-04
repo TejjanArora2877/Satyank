@@ -6,9 +6,40 @@ from datetime import datetime, timezone
 from typing import Optional
 
 from backend.app.database import get_db
-from backend.app.models import GradingResponse
+from backend.app.models import CriterionGradingResult, GradingResponse
+from backend.app.services.preprocessor import Preprocessor
 
 logger = logging.getLogger(__name__)
+
+
+def _redact_criterion(result: CriterionGradingResult) -> None:
+    redact = Preprocessor.redact_student_pii
+    result.reason = redact(result.reason)
+    result.feedback = redact(result.feedback)
+    result.contradictions_detected = [redact(c) for c in result.contradictions_detected]
+
+
+def redact_grading_response(res: GradingResponse) -> None:
+    """
+    Redacts personal details (emails, phone numbers, SSNs, student IDs) in every part of
+    a graded submission that can carry the student's own words: the answer, per-question
+    answer slices, feedback, reasons, contradiction messages (which quote the answer) and
+    review reasons. Rubric concepts and textbook citations are left as they are. Updates
+    `res` in place; marks are not affected.
+    """
+    redact = Preprocessor.redact_student_pii
+    res.student_text = redact(res.student_text)
+    res.overall_feedback = redact(res.overall_feedback)
+    res.review_reasons = [redact(r) for r in res.review_reasons]
+    for crit in res.criterion_breakdown:
+        _redact_criterion(crit)
+    for qr in res.question_results or []:
+        qr.student_answer_slice = redact(qr.student_answer_slice)
+        qr.feedback = redact(qr.feedback)
+        qr.question_feedback = redact(qr.question_feedback)
+        qr.review_reasons = [redact(r) for r in qr.review_reasons]
+        for crit in qr.criterion_breakdown:
+            _redact_criterion(crit)
 
 
 class GradingRecordSaveError(RuntimeError):
@@ -23,8 +54,10 @@ def save_grading_record(
 ) -> None:
     """
     Persists a graded submission for auditing and history, filling in the record
-    metadata on `res`. Raises GradingRecordSaveError if the write fails, so callers
-    never report a grade that was silently lost.
+    metadata on `res`. Personal details in the student's text are redacted first, in
+    the stored record and in `res` alike, so the response matches what was saved.
+    Raises GradingRecordSaveError if the write fails, so callers never report a grade
+    that was silently lost.
     """
     now_iso = datetime.now(timezone.utc).isoformat()
     record_id = res.id or str(uuid.uuid4())
@@ -33,6 +66,8 @@ def save_grading_record(
     res.submission_type = sub_type
     res.submission_filename = sub_filename
     res.student_text = student_text
+    redact_grading_response(res)
+    student_text = res.student_text
     t0 = time.perf_counter()
     try:
         with get_db() as conn:
