@@ -48,3 +48,11 @@ def test_restriction_against_its_removal_is_an_antonym_conflict():
         "An inner join returns only rows where matching values exist in both tables.", only)
     assert not GradingEngine._has_exclusive_antonym_conflict(
         "A FULL OUTER JOIN keeps all rows from both tables.", "A FULL OUTER JOIN preserves all rows.")
+
+
+def test_same_lead_subject():
+    prop = "Confidentiality protects information from unauthorized disclosure."
+    assert GradingEngine._same_lead_subject(
+        "Confidentiality is not a useful objective because all records should be visible.", prop)
+    assert not GradingEngine._same_lead_subject("Integrity is not a useful objective.", prop)
+    assert not GradingEngine._same_lead_subject("It is not useful.", "It protects information.")

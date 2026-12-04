@@ -10,6 +10,7 @@ from typing import List, Dict, Tuple, Optional, Set
 from sklearn.metrics.pairwise import cosine_similarity
 
 from backend.app.services.models_loader import ModelsLoader
+from backend.app.services.grading.polarity import _FUNCTION_WORDS
 
 
 class ContradictionsMixin:
@@ -17,6 +18,13 @@ class ContradictionsMixin:
     _MISCONCEPTION_CUE = re.compile(
         r'(?i)\b(only|never|cannot|can\'t|without|always|exclusively|same\s+key|ignore|reject|pull[\s-]+power|unplug)\b'
     )
+
+    @classmethod
+    def _same_lead_subject(cls, text_a, prop) -> bool:
+        """Both start with the same subject word ("Confidentiality is not ..." / "Confidentiality protects ...")."""
+        wa, _ = cls._lead_words(text_a)
+        wb, _ = cls._lead_words(prop)
+        return bool(wa and wb) and wa[0].lower() == wb[0].lower() and wa[0].lower() not in _FUNCTION_WORDS
 
     @classmethod
     def _asymmetric_nli_conflict(cls, c_text, prop, c_ent, known_table_headers) -> bool:
@@ -599,7 +607,12 @@ class ContradictionsMixin:
             if not target_prop_toks:
                 target_prop_toks = prop_tokens - q_tokens
             shared_tokens = c_tokens & target_prop_toks
-            if target_prop_toks and not shared_tokens:
+            # ... unless it is a strong explicit negation of the proposition's own subject, whose
+            # only shared word is that subject and is also in the question ("Confidentiality is
+            # not a useful objective ..." against "Confidentiality protects information ...")
+            if target_prop_toks and not shared_tokens and not (
+                is_explicit_neg and c_contra >= 0.90 and cls._same_lead_subject(c_text, prop)
+            ):
                 return True
             if best_entailment < 0.35:
                 neg_cue_pattern = r'(?i)\b(?:not|never|no|none|neither|nor|cannot|can\'t|won\'t|don\'t|doesn\'t|didn\'t|isn\'t|aren\'t|wasn\'t|weren\'t|without|impossible|false|incorrect|wrong|invalid|undecidable|uncomputable|intractable)\b'

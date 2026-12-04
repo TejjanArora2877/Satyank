@@ -254,7 +254,8 @@ def test_regression_genuine_contradiction_detected(monkeypatch, dummy_citations)
     def mock_predict_nli(pairs):
         results = []
         for prem, hyp in pairs:
-            if "not a useful objective" in prem:
+            # Contradictory in both directions, as the real NLI model scores this pair (0.91 / 1.00)
+            if "not a useful objective" in prem or "not a useful objective" in hyp:
                 results.append({"entailment": 0.02, "contradiction": 0.95, "neutral": 0.03})
             else:
                 results.append({"entailment": 0.1, "contradiction": 0.1, "neutral": 0.8})
