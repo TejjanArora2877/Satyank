@@ -1119,7 +1119,7 @@ class GradingEngine:
         return [results[p] for p in pairs]
 
     # ------------------------------------------------------------------
-    # Stages of evaluate_criterion (step 1 of splitting it; logic unchanged)
+    # Stages of evaluate_criterion (split out with unchanged logic)
     # ------------------------------------------------------------------
 
     @staticmethod
@@ -1500,123 +1500,58 @@ class GradingEngine:
         return feedback, crit_fb_stats
 
     @classmethod
-    def evaluate_criterion(
+    def _known_table_headers(
         cls,
-        question: str,
-        criterion_name: str,
-        criterion_description: str,
-        max_marks: float,
-        model_answer: str,
-        student_text: str,
-        doc_scope: Optional[List[str]] = None,
-        all_assessment_props: Optional[List[str]] = None,
-        all_criteria_descriptions: Optional[Dict[str, str]] = None,
-        relevant_excerpt: Optional[str] = None,
-        precomputed_windows: Optional[List[str]] = None,
-        precomputed_cand_embs: Optional[np.ndarray] = None,
-        stage_timings: Optional[Dict[str, float]] = None,
-        feedback_mode: Optional[str] = None,
-        feedback_stats: Optional[Dict[str, Any]] = None,
-        citations: Optional[List[EvidenceCitation]] = None,
-        defer_llm_feedback: bool = False
-    ) -> Tuple[CriterionGradingResult, List[EvidenceCitation]]:
-        """
-        Evaluates a single rubric criterion deterministically.
-        """
-        # Retrieve relevant institutional evidence if not provided
-        t_ret0 = time.perf_counter()
-        if citations is None:
-            evidence_query = f"{question} {criterion_name} {criterion_description}"
-            citations = HybridRetriever.retrieve_evidence(
-                query=evidence_query,
-                top_k=2,
-                doc_scope=doc_scope
-            )
-        t_ret_ms = (time.perf_counter() - t_ret0) * 1000
-
-        # Handle empty student answer contract
-        if not student_text or not student_text.strip():
-            if stage_timings is not None:
-                stage_timings["retrieval_ms"] = t_ret_ms
-                stage_timings["scoring_ms"] = 0.0
-                stage_timings["feedback_ms"] = 0.0
-            return cls._empty_answer_result(criterion_name, criterion_description, max_marks, citations), citations
-
-        t_score0 = time.perf_counter()
-        student_sentences = cls._split_sentences(student_text)
-        if precomputed_windows is not None and precomputed_cand_embs is not None:
-            candidate_windows = precomputed_windows
-            cand_embs = precomputed_cand_embs
-        else:
-            candidate_windows = cls._build_candidate_windows(student_text, student_sentences)
-            cand_embs = ModelsLoader.encode_texts(candidate_windows)
-
-        # Extract authoritative substantive propositions (administrative instructions filtered)
-        target_propositions = cls._extract_propositions(criterion_description, model_answer)
-
-        # Extract model answer auxiliary propositions and key terminology
-        model_propositions = cls._extract_model_answer_propositions(model_answer)
-        # Check for enumeration list (e.g. applications, examples)
-        enum_items, is_proportional = cls._extract_enumeration_items(criterion_description)
-
-        proposition_multipliers = []
-        contradictions_found = []
-        missing_concepts = []
-        present_concepts = []
-        matched_excerpt_windows: List[str] = []
-        model_aligned_only_props: Set[str] = set()
-        model_aligned_props = model_aligned_only_props
-        demonstrated_props: Set[str] = set()
-        prop_mult_map: Dict[str, float] = {}
-        prop_max_rev_contra: Dict[str, Tuple[float, str]] = {}
-
-        q_tokens = cls._extract_content_tokens(question)
-        student_tokens = cls._extract_content_tokens(student_text)
-
-        # Precompute citation embeddings once per criterion to avoid redundant encodings
-        cite_snippets = [c.snippet for c in citations if c.snippet and c.snippet.strip()] if citations else []
-        cite_tokens = set().union(*(cls._extract_content_tokens(cs) for cs in cite_snippets)) - q_tokens if cite_snippets else set()
-        precomputed_cite_embs = ModelsLoader.encode_texts(cite_snippets) if cite_snippets else None
-
-        # Precompute embeddings of other criteria and all assessment propositions for isolation
-        isolation_texts = cls._isolation_texts(
-            criterion_name, target_propositions, all_criteria_descriptions, all_assessment_props
-        )
-        isolation_embs = ModelsLoader.encode_texts(isolation_texts) if isolation_texts else None
-
-        # Precompute embeddings for all target propositions of this criterion
-        target_prop_embs = ModelsLoader.encode_texts(target_propositions) if target_propositions else None
-
-        # Precompute embeddings for all model answer auxiliary propositions in a single batch
-        model_prop_embs = ModelsLoader.encode_texts(model_propositions) if model_propositions else None
-        model_prop_emb_map = {mp: model_prop_embs[i] for i, mp in enumerate(model_propositions)} if model_prop_embs is not None else {}
-
-        # Vectorized Batch NLI Optimization:
-        # Pre-collect all forward pairs (cand, prop) and (cand, aligned_model_prop) across all target propositions
-        num_sentences = len(student_sentences)
-        fwd_pairs_to_batch: List[Tuple[str, str]] = []
-        prop_precomputed: List[Dict[str, Any]] = []
-
-        # Collect linearized table subject entities across this criterion and all assessment propositions
+        target_propositions: List[str],
+        all_assessment_props: Optional[List[str]],
+        student_sentences: List[str],
+    ) -> Set[str]:
+        """Headers of linearized table rows found in this criterion's or the assessment's propositions, or in the answer."""
         candidate_table_props = list(target_propositions)
         if all_assessment_props:
             candidate_table_props.extend(all_assessment_props)
 
-        all_table_entities: Set[str] = set()
         known_table_headers: Set[str] = set()
         for p_str in candidate_table_props:
             extracted_subj = cls._extract_linearized_subject(p_str)
             if extracted_subj:
                 known_table_headers.add(extracted_subj[0])
-                all_table_entities.add(extracted_subj[1])
 
         for s in student_sentences:
             s_subj = cls._extract_linearized_subject(s)
             if s_subj:
                 known_table_headers.add(s_subj[0])
-                all_table_entities.add(s_subj[1])
+        return known_table_headers
 
-        slice_has_table_rows = any(cls._extract_linearized_subject(s, known_table_headers) is not None for s in student_sentences)
+    @classmethod
+    def _collect_forward_nli_pairs(
+        cls,
+        *,
+        target_propositions: List[str],
+        target_prop_embs: Optional[np.ndarray],
+        model_propositions: List[str],
+        model_prop_emb_map: Dict[str, np.ndarray],
+        candidate_windows: List[str],
+        cand_embs: np.ndarray,
+        student_sentences: List[str],
+        num_sentences: int,
+        student_tokens: Set[str],
+        q_tokens: Set[str],
+        isolation_texts: List[str],
+        isolation_embs: Optional[np.ndarray],
+        known_table_headers: Set[str],
+        criterion_name: str,
+        criterion_description: str,
+        all_criteria_descriptions: Optional[Dict[str, str]],
+    ) -> Tuple[List[Dict[str, Any]], List[Tuple[str, str]]]:
+        """
+        For each target proposition: its best-matching answer spans, aligned model-answer
+        propositions, the sentences worth checking for contradiction, and so on (one
+        "meta" dict per proposition, in order). Also returns every forward
+        (answer span, proposition) pair to score with NLI, so that is one batch call.
+        """
+        fwd_pairs_to_batch: List[Tuple[str, str]] = []
+        prop_precomputed: List[Dict[str, Any]] = []
 
         for prop_idx, prop in enumerate(target_propositions):
             prop_subj = cls._extract_linearized_subject(prop, known_table_headers)
@@ -1860,11 +1795,25 @@ class GradingEngine:
                 "prop_subj": prop_subj
             })
 
-        # ONE batch call for all forward pairs across the entire criterion
-        if fwd_pairs_to_batch:
-            cls._predict_nli_batch(fwd_pairs_to_batch, known_table_headers)
+        return prop_precomputed, fwd_pairs_to_batch
 
-        # Vectorized Batch NLI: Pre-collect Reverse NLI pairs across all target propositions
+    @classmethod
+    def _collect_reverse_nli_pairs(
+        cls,
+        *,
+        prop_precomputed: List[Dict[str, Any]],
+        candidate_windows: List[str],
+        student_sentences: List[str],
+        num_sentences: int,
+        q_tokens: Set[str],
+        known_table_headers: Set[str],
+        is_proportional: bool,
+    ) -> List[Tuple[str, str]]:
+        """
+        After the forward NLI batch: every reverse (proposition, answer span) pair to
+        score with NLI, as one batch. Reads forward results from the NLI cache and
+        records "has_table_attr_conflict" in each proposition's meta dict.
+        """
         rev_pairs_to_batch: List[Tuple[str, str]] = []
         for meta in prop_precomputed:
             prop = meta["prop"]
@@ -2070,6 +2019,139 @@ class GradingEngine:
                         sp_toks = cls._extract_content_tokens(sp)
                         if c_tokens & sp_toks:
                             rev_pairs_to_batch.append((sp, c_text))
+
+        return rev_pairs_to_batch
+
+    @classmethod
+    def evaluate_criterion(
+        cls,
+        question: str,
+        criterion_name: str,
+        criterion_description: str,
+        max_marks: float,
+        model_answer: str,
+        student_text: str,
+        doc_scope: Optional[List[str]] = None,
+        all_assessment_props: Optional[List[str]] = None,
+        all_criteria_descriptions: Optional[Dict[str, str]] = None,
+        relevant_excerpt: Optional[str] = None,
+        precomputed_windows: Optional[List[str]] = None,
+        precomputed_cand_embs: Optional[np.ndarray] = None,
+        stage_timings: Optional[Dict[str, float]] = None,
+        feedback_mode: Optional[str] = None,
+        feedback_stats: Optional[Dict[str, Any]] = None,
+        citations: Optional[List[EvidenceCitation]] = None,
+        defer_llm_feedback: bool = False
+    ) -> Tuple[CriterionGradingResult, List[EvidenceCitation]]:
+        """
+        Evaluates a single rubric criterion deterministically.
+        """
+        # Retrieve relevant institutional evidence if not provided
+        t_ret0 = time.perf_counter()
+        if citations is None:
+            evidence_query = f"{question} {criterion_name} {criterion_description}"
+            citations = HybridRetriever.retrieve_evidence(
+                query=evidence_query,
+                top_k=2,
+                doc_scope=doc_scope
+            )
+        t_ret_ms = (time.perf_counter() - t_ret0) * 1000
+
+        # Handle empty student answer contract
+        if not student_text or not student_text.strip():
+            if stage_timings is not None:
+                stage_timings["retrieval_ms"] = t_ret_ms
+                stage_timings["scoring_ms"] = 0.0
+                stage_timings["feedback_ms"] = 0.0
+            return cls._empty_answer_result(criterion_name, criterion_description, max_marks, citations), citations
+
+        t_score0 = time.perf_counter()
+        student_sentences = cls._split_sentences(student_text)
+        if precomputed_windows is not None and precomputed_cand_embs is not None:
+            candidate_windows = precomputed_windows
+            cand_embs = precomputed_cand_embs
+        else:
+            candidate_windows = cls._build_candidate_windows(student_text, student_sentences)
+            cand_embs = ModelsLoader.encode_texts(candidate_windows)
+
+        # Extract authoritative substantive propositions (administrative instructions filtered)
+        target_propositions = cls._extract_propositions(criterion_description, model_answer)
+
+        # Extract model answer auxiliary propositions and key terminology
+        model_propositions = cls._extract_model_answer_propositions(model_answer)
+        # Check for enumeration list (e.g. applications, examples)
+        enum_items, is_proportional = cls._extract_enumeration_items(criterion_description)
+
+        proposition_multipliers = []
+        contradictions_found = []
+        missing_concepts = []
+        present_concepts = []
+        matched_excerpt_windows: List[str] = []
+        model_aligned_only_props: Set[str] = set()
+        model_aligned_props = model_aligned_only_props
+        demonstrated_props: Set[str] = set()
+        prop_mult_map: Dict[str, float] = {}
+        prop_max_rev_contra: Dict[str, Tuple[float, str]] = {}
+
+        q_tokens = cls._extract_content_tokens(question)
+        student_tokens = cls._extract_content_tokens(student_text)
+
+        # Precompute citation embeddings once per criterion to avoid redundant encodings
+        cite_snippets = [c.snippet for c in citations if c.snippet and c.snippet.strip()] if citations else []
+        cite_tokens = set().union(*(cls._extract_content_tokens(cs) for cs in cite_snippets)) - q_tokens if cite_snippets else set()
+        precomputed_cite_embs = ModelsLoader.encode_texts(cite_snippets) if cite_snippets else None
+
+        # Precompute embeddings of other criteria and all assessment propositions for isolation
+        isolation_texts = cls._isolation_texts(
+            criterion_name, target_propositions, all_criteria_descriptions, all_assessment_props
+        )
+        isolation_embs = ModelsLoader.encode_texts(isolation_texts) if isolation_texts else None
+
+        # Precompute embeddings for all target propositions of this criterion
+        target_prop_embs = ModelsLoader.encode_texts(target_propositions) if target_propositions else None
+
+        # Precompute embeddings for all model answer auxiliary propositions in a single batch
+        model_prop_embs = ModelsLoader.encode_texts(model_propositions) if model_propositions else None
+        model_prop_emb_map = {mp: model_prop_embs[i] for i, mp in enumerate(model_propositions)} if model_prop_embs is not None else {}
+
+        # Vectorized Batch NLI Optimization:
+        # Pre-collect all forward pairs (cand, prop) and (cand, aligned_model_prop) across all target propositions
+        num_sentences = len(student_sentences)
+        known_table_headers = cls._known_table_headers(target_propositions, all_assessment_props, student_sentences)
+
+        prop_precomputed, fwd_pairs_to_batch = cls._collect_forward_nli_pairs(
+            target_propositions=target_propositions,
+            target_prop_embs=target_prop_embs,
+            model_propositions=model_propositions,
+            model_prop_emb_map=model_prop_emb_map,
+            candidate_windows=candidate_windows,
+            cand_embs=cand_embs,
+            student_sentences=student_sentences,
+            num_sentences=num_sentences,
+            student_tokens=student_tokens,
+            q_tokens=q_tokens,
+            isolation_texts=isolation_texts,
+            isolation_embs=isolation_embs,
+            known_table_headers=known_table_headers,
+            criterion_name=criterion_name,
+            criterion_description=criterion_description,
+            all_criteria_descriptions=all_criteria_descriptions,
+        )
+
+        # ONE batch call for all forward pairs across the entire criterion
+        if fwd_pairs_to_batch:
+            cls._predict_nli_batch(fwd_pairs_to_batch, known_table_headers)
+
+        # Vectorized Batch NLI: Pre-collect Reverse NLI pairs across all target propositions
+        rev_pairs_to_batch = cls._collect_reverse_nli_pairs(
+            prop_precomputed=prop_precomputed,
+            candidate_windows=candidate_windows,
+            student_sentences=student_sentences,
+            num_sentences=num_sentences,
+            q_tokens=q_tokens,
+            known_table_headers=known_table_headers,
+            is_proportional=is_proportional,
+        )
 
         # ONE batch call for all Reverse NLI pairs across the entire criterion
         if rev_pairs_to_batch:
