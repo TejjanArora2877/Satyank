@@ -8,6 +8,8 @@ from concurrent.futures import ProcessPoolExecutor
 from concurrent.futures.process import BrokenProcessPool
 from typing import List, Dict, Any, Optional, Tuple
 
+from backend.app.errors import UserFacingError
+
 logger = logging.getLogger(__name__)
 
 try:
@@ -771,7 +773,7 @@ class TableLinearizer:
                 "tables": raw_tables
             }
         else:
-            raise ValueError(f"Unsupported file format: '{ext}'. Only PDF, DOCX, TXT, and MD are supported.")
+            raise UserFacingError(f"Unsupported file format: '{ext}'. Only PDF, DOCX, TXT, and MD are supported.")
 
 
 def _pdf_worker_count() -> int:

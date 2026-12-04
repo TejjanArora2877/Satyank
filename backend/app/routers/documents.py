@@ -6,6 +6,8 @@ from datetime import datetime, timezone
 from typing import List, Optional
 from fastapi import APIRouter, UploadFile, File, Form, HTTPException, status
 from backend.app.config import settings
+from backend.app.errors import UserFacingError, public_error_message
+from backend.app.uploads import save_upload_limited, mb_to_bytes
 from backend.app.database import get_db
 from backend.app.models import DocumentResponse, DocumentListResponse
 from backend.app.services.text_extractor import TextExtractor
@@ -54,13 +56,18 @@ def upload_document(
     now_iso = datetime.now(timezone.utc).isoformat()
 
     settings.UPLOADS_DIR.mkdir(parents=True, exist_ok=True)
-    # Save to disk
+    # Save to disk, refusing files over the size limit while they stream in
     try:
-        with open(file_path, "wb") as buffer:
-            shutil.copyfileobj(file.file, buffer)
-        file_size = os.path.getsize(file_path)
+        file_size = save_upload_limited(
+            file, file_path, mb_to_bytes(settings.MAX_DOCUMENT_UPLOAD_MB), "The document"
+        )
+    except HTTPException:
+        raise
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Failed to save file: {str(e)}")
+        raise HTTPException(status_code=500, detail=public_error_message(e, "Failed to save the uploaded file"))
+    if file_size == 0:
+        _remove_file(file_path)
+        raise HTTPException(status_code=400, detail="The uploaded file is empty.")
 
     # Initial SQLite insert with 'processing' status
     with get_db() as conn:
@@ -81,7 +88,7 @@ def upload_document(
         # 2. Preprocessing & ELC chunking
         chunks = Preprocessor.elc_chunk_document(pages)
         if not chunks:
-            raise ValueError("No readable text could be extracted or chunked from the uploaded document.")
+            raise UserFacingError("No readable text could be extracted or chunked from the uploaded document.")
 
         # 3. Store chunks in SQLite
         with get_db() as conn:
@@ -141,8 +148,9 @@ def upload_document(
         )
 
     except Exception as e:
-        error_msg = str(e)
-        logger.error(f"[Indexing] Document '{clean_filename}' ({doc_id}) failed: {error_msg}", exc_info=True)
+        # Shown in the document list and the API response: no raw exception text
+        error_msg = public_error_message(e, "Document indexing failed")
+        logger.error(f"[Indexing] Document '{clean_filename}' ({doc_id}) failed: {e!r}", exc_info=True)
 
         # Roll back everything that was partially added, so no chunk of a failed
         # document can reach retrieval (e.g. through a later BM25 rebuild from SQLite).
@@ -164,8 +172,8 @@ def upload_document(
         _remove_file(file_path)
 
         raise HTTPException(
-            status_code=500,
-            detail=f"Document indexing failed: {error_msg}"
+            status_code=400 if isinstance(e, UserFacingError) else 500,
+            detail=error_msg if isinstance(e, UserFacingError) else f"Document indexing failed. {error_msg}"
         )
 
 @router.get("", response_model=DocumentListResponse)

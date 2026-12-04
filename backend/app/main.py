@@ -1,6 +1,7 @@
 import logging
 from contextlib import asynccontextmanager
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 from backend.app.config import settings
 from backend.app.database import init_db
@@ -32,7 +33,25 @@ app = FastAPI(
     lifespan=lifespan
 )
 
-# Enable CORS for local Vite frontend
+# Refuse oversized uploads from their declared size, before the body is read. Endpoints
+# also enforce their own (smaller) limits while streaming, which covers chunked uploads.
+_MAX_REQUEST_BYTES = int(max(
+    settings.MAX_DOCUMENT_UPLOAD_MB, settings.MAX_SUBMISSION_UPLOAD_MB, settings.MAX_BATCH_ZIP_MB
+) * 1024 * 1024) + 1024 * 1024  # + 1 MB for form fields
+
+
+@app.middleware("http")
+async def limit_request_size(request: Request, call_next):
+    declared = request.headers.get("content-length")
+    if declared and declared.isdigit() and int(declared) > _MAX_REQUEST_BYTES:
+        return JSONResponse(
+            status_code=413,
+            content={"detail": f"Upload is larger than the {_MAX_REQUEST_BYTES // (1024 * 1024)} MB limit."}
+        )
+    return await call_next(request)
+
+
+# Enable CORS for local Vite frontend (added after the size check, so it wraps it)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=[

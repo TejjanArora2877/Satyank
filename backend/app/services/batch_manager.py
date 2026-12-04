@@ -13,6 +13,8 @@ from datetime import datetime, timezone
 from typing import Dict, List, Optional, Tuple, Any
 
 from backend.app.config import settings
+from backend.app.errors import UserFacingError, public_error_message
+from backend.app.uploads import copy_limited, mb_to_bytes
 from backend.app.database import get_db
 from backend.app.models import (
     AssessmentResponse,
@@ -25,9 +27,9 @@ from backend.app.services.grading_records import save_grading_record
 
 logger = logging.getLogger(__name__)
 
-# Constants for safety validation
-MAX_ZIP_FILES = 50
-MAX_UNCOMPRESSED_BYTES = 50 * 1024 * 1024  # 50 MB
+# Safety limits for ZIP batches (configurable in Settings / .env)
+MAX_ZIP_FILES = settings.BATCH_MAX_FILES
+MAX_UNCOMPRESSED_BYTES = mb_to_bytes(settings.BATCH_MAX_UNCOMPRESSED_MB)
 ALLOWED_EXTENSIONS = {".pdf", ".docx", ".txt"}
 
 
@@ -46,19 +48,29 @@ class BatchManager:
 
     @classmethod
     def validate_and_extract_zip(cls, zip_path: str, extract_dir: str) -> List[Tuple[str, str]]:
+        """Validates and extracts a ZIP archive; a damaged archive gets a clear message for the teacher."""
+        try:
+            return cls._validate_and_extract_zip_entries(zip_path, extract_dir)
+        except zipfile.BadZipFile as e:
+            logger.warning(f"Damaged ZIP archive rejected: {e}")
+            raise UserFacingError("The ZIP archive is damaged or could not be read. Please create it again.")
+
+    @classmethod
+    def _validate_and_extract_zip_entries(cls, zip_path: str, extract_dir: str) -> List[Tuple[str, str]]:
         """
         Validates the safety of a ZIP archive and extracts supported documents.
         Enforces file count limits, uncompressed size bounds, directory traversal prevention,
         and filters system/hidden files.
         """
         if not zipfile.is_zipfile(zip_path):
-            raise ValueError("The uploaded file is not a valid ZIP archive.")
+            raise UserFacingError("The uploaded file is not a valid ZIP archive.")
 
         os.makedirs(extract_dir, exist_ok=True)
         abs_extract_dir = os.path.abspath(extract_dir)
 
         extracted_files: List[Tuple[str, str]] = []
         total_uncompressed_size = 0
+        actual_uncompressed_size = 0
         file_count = 0
 
         with zipfile.ZipFile(zip_path, 'r') as archive:
@@ -67,7 +79,7 @@ class BatchManager:
                 # Security: check path traversal on raw entry before any processing
                 raw_parts = info.filename.replace('\\', '/').split('/')
                 if '..' in raw_parts or os.path.isabs(info.filename):
-                    raise ValueError(f"Security violation: path traversal detected for file '{info.filename}'.")
+                    raise UserFacingError(f"Security violation: path traversal detected for file '{info.filename}'.")
 
                 # Skip directory entries
                 if info.is_dir() or info.filename.endswith('/'):
@@ -91,16 +103,16 @@ class BatchManager:
 
                 file_count += 1
                 if file_count > MAX_ZIP_FILES:
-                    raise ValueError(f"Archive exceeds maximum allowable limit of {MAX_ZIP_FILES} documents.")
+                    raise UserFacingError(f"Archive exceeds maximum allowable limit of {MAX_ZIP_FILES} documents.")
 
                 total_uncompressed_size += info.file_size
                 if total_uncompressed_size > MAX_UNCOMPRESSED_BYTES:
-                    raise ValueError(f"Archive uncompressed size exceeds maximum allowable limit of {MAX_UNCOMPRESSED_BYTES // (1024*1024)}MB.")
+                    raise UserFacingError(f"Archive uncompressed size exceeds maximum allowable limit of {MAX_UNCOMPRESSED_BYTES // (1024*1024)}MB.")
 
                 # Traversal check
                 destination_path = os.path.abspath(os.path.join(abs_extract_dir, filename))
                 if not destination_path.startswith(abs_extract_dir):
-                    raise ValueError(f"Security violation: path traversal detected for file '{info.filename}'.")
+                    raise UserFacingError(f"Security violation: path traversal detected for file '{info.filename}'.")
 
                 # Handle duplicate filenames in subdirectories
                 base, ext_part = os.path.splitext(filename)
@@ -109,13 +121,20 @@ class BatchManager:
                     destination_path = os.path.abspath(os.path.join(abs_extract_dir, f"{base}_{counter}{ext_part}"))
                     counter += 1
 
+                # The declared size (info.file_size) can be forged, so also cap the bytes actually written
                 with archive.open(info) as src, open(destination_path, "wb") as dst:
-                    shutil.copyfileobj(src, dst)
+                    copied = copy_limited(src, dst, MAX_UNCOMPRESSED_BYTES - actual_uncompressed_size)
+                if copied < 0:
+                    os.remove(destination_path)
+                    raise UserFacingError(
+                        f"Archive uncompressed size exceeds maximum allowable limit of {MAX_UNCOMPRESSED_BYTES // (1024*1024)}MB."
+                    )
+                actual_uncompressed_size += copied
 
                 extracted_files.append((os.path.basename(destination_path), destination_path))
 
         if not extracted_files:
-            raise ValueError("No supported answer documents (.pdf, .docx, .txt) found in the ZIP archive.")
+            raise UserFacingError("No supported answer documents (.pdf, .docx, .txt) found in the ZIP archive.")
 
         return extracted_files
 
@@ -303,7 +322,7 @@ class BatchManager:
             logger.info(f"Batch {batch_id} completed.")
         except Exception as e:
             logger.error(f"Fatal batch processing error in batch {batch_id}: {e}", exc_info=True)
-            cls._finish_job(batch_id, "failed", str(e))
+            cls._finish_job(batch_id, "failed", public_error_message(e, "Batch processing failed"))
         finally:
             if temp_dir and os.path.exists(temp_dir):
                 shutil.rmtree(temp_dir, ignore_errors=True)
@@ -339,7 +358,7 @@ class BatchManager:
             return BatchItemResult(
                 filename=filename,
                 status="failed",
-                error_message=f"Text extraction failed: {str(extract_err)}",
+                error_message=public_error_message(extract_err, "Text extraction failed"),
                 duration_s=round(time.perf_counter() - t_file_start, 3),
                 extraction_ms=round(ext_ms, 2)
             )
@@ -400,7 +419,7 @@ class BatchManager:
             return BatchItemResult(
                 filename=filename,
                 status="failed",
-                error_message=f"Grading failed: {str(grade_err)}",
+                error_message=public_error_message(grade_err, "Grading failed"),
                 duration_s=round(time.perf_counter() - t_file_start, 3),
                 ollama_calls=0,
                 extraction_ms=round(ext_ms, 2)

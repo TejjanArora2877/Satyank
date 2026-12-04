@@ -10,6 +10,8 @@ from fastapi import APIRouter, UploadFile, File, Form, HTTPException, status, Re
 
 logger = logging.getLogger(__name__)
 from backend.app.config import settings
+from backend.app.errors import public_error_message
+from backend.app.uploads import save_upload_limited, mb_to_bytes
 from backend.app.database import get_db
 from backend.app.models import (
     GradeTextRequest,
@@ -216,16 +218,20 @@ def grade_file(
     temp_path = str(settings.UPLOADS_DIR / f"temp_sub_{uuid.uuid4()}_{filename}")
 
     try:
-        with open(temp_path, "wb") as buffer:
-            shutil.copyfileobj(file.file, buffer)
+        save_upload_limited(file, temp_path, mb_to_bytes(settings.MAX_SUBMISSION_UPLOAD_MB), "The submission file")
 
         t_ext0 = time.perf_counter()
         extracted = TextExtractor.extract_from_file(temp_path)
         student_text = extracted.get("full_text", "")
         ext_ms = (time.perf_counter() - t_ext0) * 1000
         logger.info(f"[TextExtractor] Extracted {len(student_text)} chars from '{filename}' in {ext_ms:.2f}ms")
+    except HTTPException:
+        raise
     except Exception as e:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"Failed to extract text from file: {str(e)}")
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=public_error_message(e, "Could not read text from this file")
+        )
     finally:
         if os.path.exists(temp_path):
             try:
@@ -275,18 +281,18 @@ def grade_batch_zip(
     temp_extract_dir = str(settings.UPLOADS_DIR / f"batch_{temp_zip_id}_extracted")
 
     try:
-        with open(temp_zip_path, "wb") as buffer:
-            shutil.copyfileobj(file.file, buffer)
-
+        save_upload_limited(file, temp_zip_path, mb_to_bytes(settings.MAX_BATCH_ZIP_MB), "The ZIP archive")
         extracted_files = BatchManager.validate_and_extract_zip(temp_zip_path, temp_extract_dir)
-    except ValueError as ve:
-        if os.path.exists(temp_extract_dir):
-            shutil.rmtree(temp_extract_dir, ignore_errors=True)
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(ve))
+    except HTTPException:
+        raise
     except Exception as e:
         if os.path.exists(temp_extract_dir):
             shutil.rmtree(temp_extract_dir, ignore_errors=True)
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"Failed to process archive: {str(e)}")
+        # Validation messages (UserFacingError) are shown as-is; anything else is summarized
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=public_error_message(e, "Failed to process archive")
+        )
     finally:
         if os.path.exists(temp_zip_path):
             try:

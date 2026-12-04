@@ -16,6 +16,9 @@ from backend.app.models import (
     AssessmentQuestionResponse
 )
 from backend.app.services.assessment_parser import AssessmentDocumentParser
+from backend.app.config import settings
+from backend.app.errors import public_error_message
+from backend.app.uploads import read_upload_limited, mb_to_bytes
 
 logger = logging.getLogger(__name__)
 
@@ -473,10 +476,13 @@ def parse_assessment_document(file: UploadFile = File(...)):
             detail=f"Unsupported file format '{ext}'. Only PDF, DOCX, TXT, and MD files are supported."
         )
 
+    file_bytes = read_upload_limited(file, mb_to_bytes(settings.MAX_SUBMISSION_UPLOAD_MB), "The assessment document")
     try:
-        file_bytes = file.file.read()
         parsed_data = AssessmentDocumentParser.parse_document(file.filename, file_bytes)
         return parsed_data
     except Exception as e:
-        logger.exception(f"Error parsing assessment document '{file.filename}': {e}")
-        raise HTTPException(status_code=500, detail=f"Failed to parse assessment document: {str(e)}")
+        # public_error_message logs the full exception under the reference id it returns
+        raise HTTPException(
+            status_code=500,
+            detail=public_error_message(e, f"Failed to parse assessment document '{os.path.basename(file.filename)}'")
+        )

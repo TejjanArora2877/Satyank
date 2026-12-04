@@ -28,6 +28,13 @@ class Settings(BaseSettings):
     NLI_CACHE_SIZE: int = 50000
     RETRIEVAL_CACHE_SIZE: int = 1024
 
+    # Upload limits (MB). Reference documents can be whole textbooks; student files are small.
+    MAX_DOCUMENT_UPLOAD_MB: float = 200
+    MAX_SUBMISSION_UPLOAD_MB: float = 25
+    MAX_BATCH_ZIP_MB: float = 100
+    BATCH_MAX_FILES: int = 50
+    BATCH_MAX_UNCOMPRESSED_MB: float = 50
+
     # Worker processes for extracting long PDFs (0 = automatic: CPU count - 1, at most 8; 1 = no parallelism)
     PDF_EXTRACTION_WORKERS: int = 0
 
