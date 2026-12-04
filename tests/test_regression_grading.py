@@ -4,7 +4,7 @@ import httpx
 from fastapi.testclient import TestClient
 from backend.app.main import app
 from backend.app.database import init_db
-from backend.app.services.grading_engine import GradingEngine
+from backend.app.services.grading import GradingEngine
 from backend.app.services.llm_feedback import LLMFeedbackService
 from backend.app.routers.assessments import _fetch_assessment_by_id
 
@@ -811,7 +811,7 @@ def test_rejected_feedback_cannot_reach_final_api_response(mbl_assessment_fixtur
     )
 
     # Simulate intermediate feedback generation producing rejected candidate feedback with invalid omission phrasing
-    with patch("backend.app.services.grading_engine.LLMFeedbackService.generate_criterion_feedback") as mock_fb:
+    with patch("backend.app.services.llm_feedback.LLMFeedbackService.generate_criterion_feedback") as mock_fb:
         mock_fb.return_value = (
             "The student identified NLP applications. The omission of word disambiguation is noted to receive full marks."
         )

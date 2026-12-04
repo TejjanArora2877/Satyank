@@ -26,7 +26,7 @@ from backend.app.models import (
 )
 from backend.app.routers.assessments import _fetch_assessment_by_id
 from backend.app.services.text_extractor import TextExtractor
-from backend.app.services.grading_engine import GradingEngine
+from backend.app.services.grading import GradingEngine
 from backend.app.services.batch_manager import BatchManager
 from backend.app.services.grading_records import GradingRecordSaveError
 from backend.app.services.grading_records import save_grading_record as _save_grading_record  # re-exported for tests

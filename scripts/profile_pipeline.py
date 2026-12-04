@@ -9,7 +9,7 @@ from backend.app.config import settings
 from backend.app.routers.assessments import _fetch_assessment_by_id
 from backend.app.services.models_loader import ModelsLoader
 from backend.app.services.retriever import HybridRetriever
-from backend.app.services.grading_engine import GradingEngine
+from backend.app.services.grading import GradingEngine
 from backend.app.services.llm_feedback import LLMFeedbackService
 
 # Connect to database and fetch assessment

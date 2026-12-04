@@ -59,7 +59,16 @@ Satyank/
 │   │       ├── models_loader.py     # Lazy model loading & SHA-256 / NLI caching
 │   │       ├── answer_segmenter.py  # 3-stage multi-question student answer segmenter
 │   │       ├── assessment_parser.py # Exam & rubric document parser for UI auto-fill
-│   │       ├── grading_engine.py    # Deterministic scoring, NLI & UCE evaluation
+│   │       ├── grading/             # Grading engine: deterministic scoring, NLI & UCE evaluation
+│   │       │   ├── engine.py            # GradingEngine: evaluate_criterion, grade_submission, multi-question
+│   │       │   ├── propositions.py      # Sentences, propositions, content tokens, candidate windows
+│   │       │   ├── polarity.py          # Relatedness, negation/polarity, antonyms, paraphrases
+│   │       │   ├── table_attrs.py       # Linearised table rows and attribute conflicts
+│   │       │   ├── nli_batch.py         # Batched, cached NLI and per-criterion NLI pairs
+│   │       │   ├── proposition_check.py # Per-proposition entailment and citation checks
+│   │       │   ├── contradictions.py    # Contradiction checks
+│   │       │   └── scoring.py           # Marks, reason, UCE metrics, excerpt, feedback
+│   │       ├── grading_engine.py    # Old import path for GradingEngine (kept for compatibility)
 │   │       ├── llm_feedback.py      # Local Ollama feedback & consistency guard
 │   │       ├── batch_manager.py     # Asynchronous ZIP batch worker & CSV exporter
 │   │       ├── storage_reconciler.py# Startup repair of ChromaDB / BM25 against SQLite (source of truth)

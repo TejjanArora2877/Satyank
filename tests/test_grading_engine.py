@@ -4,7 +4,7 @@ from fastapi.testclient import TestClient
 from backend.app.main import app
 from backend.app.database import init_db
 from backend.app.models import AssessmentResponse, RubricCriterionResponse, EvidenceCitation
-from backend.app.services.grading_engine import GradingEngine
+from backend.app.services.grading import GradingEngine
 from backend.app.services.models_loader import ModelsLoader
 from backend.app.services.retriever import HybridRetriever
 from backend.app.services.llm_feedback import LLMFeedbackService

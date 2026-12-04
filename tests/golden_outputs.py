@@ -24,7 +24,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from backend.app.services.grading_engine import GradingEngine
+from backend.app.services.grading import GradingEngine
 
 MODE = os.getenv("EIOS_GOLDEN", "").strip().lower()
 GOLDEN_FILE = Path(os.getenv("EIOS_GOLDEN_FILE", Path(__file__).parent / ".golden_evaluate_criterion.json"))

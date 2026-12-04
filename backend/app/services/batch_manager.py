@@ -21,7 +21,7 @@ from backend.app.models import (
     BatchJobResponse
 )
 from backend.app.services.text_extractor import TextExtractor
-from backend.app.services.grading_engine import GradingEngine
+from backend.app.services.grading import GradingEngine
 from backend.app.services.grading_records import save_grading_record
 
 logger = logging.getLogger(__name__)
