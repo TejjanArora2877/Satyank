@@ -21,7 +21,8 @@ class StorageReconciler:
              (so a deleted document can never come back).
           3. Only if SQLite has lost data (no documents, or fewer chunks than Chroma)
              are documents and chunks recovered from Chroma.
-          4. The BM25 corpus is rebuilt from SQLite if its documents differ.
+          4. The BM25 index (SQLite tables) is rebuilt if its documents or chunk count
+             differ from the ready documents.
         Steps 2-3 are skipped when Chroma and SQLite hold the same number of chunks
         (the normal case), so a routine start doesn't scan the whole collection.
         """
@@ -64,13 +65,15 @@ class StorageReconciler:
             except Exception as e:
                 logger.error(f"Error during ChromaDB/SQLite reconciliation: {e}", exc_info=True)
 
-        # Reconcile BM25 index with the ready documents in SQLite
+        # Reconcile the BM25 index with the ready documents in SQLite
         try:
             BM25Service.initialize()
             with get_db() as conn:
-                ready_ids = cls._ready_document_ids(conn.cursor())
-            if BM25Service.get_document_ids() != ready_ids:
-                logger.info("BM25 corpus differs from SQLite; rebuilding it from SQLite chunks.")
+                cursor = conn.cursor()
+                ready_ids = cls._ready_document_ids(cursor)
+                ready_chunks = cls._ready_chunk_count(cursor)
+            if BM25Service.get_document_ids() != ready_ids or BM25Service.chunk_count() != ready_chunks:
+                logger.info("BM25 index differs from SQLite; rebuilding it from SQLite chunks.")
                 BM25Service.rebuild_from_db()
         except Exception as e:
             logger.error(f"Error initializing BM25 during startup reconciliation: {e}", exc_info=True)

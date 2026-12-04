@@ -157,21 +157,25 @@ def _clear_vector_store():
 
 
 def _clear_bm25():
+    with get_db() as conn:
+        conn.execute("DELETE FROM bm25_postings")
+        conn.execute("DELETE FROM bm25_docs")
+        conn.execute("DELETE FROM bm25_terms")
     BM25Service.reset()
-    corpus = settings.BM25_PERSIST_DIR / "bm25_corpus.json"
-    if corpus.exists():
-        corpus.unlink()
 
 
 def clean_database():
     """
     Empties every store between tests, so results never depend on test order:
-    SQLite tables, the Chroma collection on disk, the BM25 corpus file and the
+    SQLite tables (including the BM25 index), the Chroma collection on disk and the
     corpus-dependent retrieval cache. (Embedding/NLI caches are pure functions of
     their inputs, so they are kept to keep the suite fast.)
     """
     init_db()
     with get_db() as conn:
+        conn.execute("DELETE FROM bm25_postings")
+        conn.execute("DELETE FROM bm25_docs")
+        conn.execute("DELETE FROM bm25_terms")
         conn.execute("DELETE FROM batch_items")
         conn.execute("DELETE FROM batch_jobs")
         conn.execute("DELETE FROM rubric_criteria")

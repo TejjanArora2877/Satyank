@@ -10,7 +10,7 @@
 
 1. **Institutional Knowledge Base & Storage Reconciliation**
    - Ingests textbooks, lecture notes, and past solutions (`.pdf`, `.docx`, `.txt`) with automated **PII detection and redaction** (emails, phone numbers, SSNs, student IDs) and **Epistemic Logical Chunking (ELC)** (~150-word proposition-complete chunks preserving page numbers).
-   - Maintains synchronized persistent storage across **SQLite** (`backend/data/eios.db`), **ChromaDB** (`backend/data/chroma`), and serialized **BM25** lexical indexes (`backend/data/bm25`), with automatic startup reconciliation (`storage_reconciler.py`).
+   - Maintains synchronized persistent storage across **SQLite** (`backend/data/eios.db`, which also holds the **BM25** lexical index) and **ChromaDB** (`backend/data/chroma`), with automatic startup reconciliation (`storage_reconciler.py`).
 
 2. **Multi-Question Assessments & Automated Exam/Rubric Parsing**
    - Supports both single-question and multi-question exams with weighted rubric criteria and document scoping (`ALL` or selected reference IDs).
@@ -54,7 +54,7 @@ Satyank/
 │   │       ├── table_linearizer.py  # 2D table extraction & propositional linearization
 │   │       ├── preprocessor.py      # PII redaction, text normalization & ELC chunking
 │   │       ├── vector_store.py      # Persistent ChromaDB dense vector store
-│   │       ├── bm25_index.py        # Persistent BM25 lexical index
+│   │       ├── bm25_index.py        # BM25 lexical index stored in SQLite (BM25Okapi scoring)
 │   │       ├── retriever.py         # Hybrid retrieval (Dense + BM25 + RRF + Reranker)
 │   │       ├── models_loader.py     # Lazy model loading & SHA-256 / NLI caching
 │   │       ├── answer_segmenter.py  # 3-stage multi-question student answer segmenter
@@ -65,7 +65,7 @@ Satyank/
 │   │       ├── storage_reconciler.py# Startup repair of ChromaDB / BM25 against SQLite (source of truth)
 │   │       ├── grading_records.py   # Persistence of graded submissions (audit history)
 │   │       └── lru_cache.py         # Bounded LRU cache used for embedding / NLI / retrieval caches
-│   └── data/                        # Local persistent storage (SQLite, Chroma, BM25, uploads)
+│   └── data/                        # Local persistent storage (SQLite, Chroma, uploads)
 ├── frontend/
 │   ├── src/
 │   │   ├── components/

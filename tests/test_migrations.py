@@ -84,7 +84,7 @@ def test_unversioned_legacy_database_is_upgraded_once_with_backup(db_path):
     """)
     conn.close()
 
-    assert migrations.migrate() == [1]
+    assert migrations.migrate() == [m.version for m in migrations.MIGRATIONS]
 
     assert EXPECTED_TABLES <= _tables(db_path)
     question = _query(db_path, "SELECT * FROM assessment_questions WHERE assessment_id = 'a1'")

@@ -66,7 +66,7 @@ def test_document_persistence_across_restart():
     # Confirm ChromaDB and BM25 have chunks
     chroma_col = VectorStore.get_collection()
     assert chroma_col.count() >= uploaded_doc["total_chunks"]
-    assert len(BM25Service._corpus_records) >= uploaded_doc["total_chunks"]
+    assert BM25Service.chunk_count() >= uploaded_doc["total_chunks"]
 
     # 3. Simulate backend shutdown and restart
     # Reset all in-memory clients, collections, and state

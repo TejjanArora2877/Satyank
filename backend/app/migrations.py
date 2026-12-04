@@ -245,8 +245,50 @@ def _m0001_baseline(conn: sqlite3.Connection):
     """)
 
 
+# ---------------------------------------------------------------------------
+# Migration 2: BM25 lexical index stored in SQLite
+# ---------------------------------------------------------------------------
+
+def _m0002_bm25_tables(conn: sqlite3.Connection):
+    # Replaces bm25_corpus.json. One row per indexed chunk; deleting the chunk (or its
+    # document) removes its index rows too. doc_key is AUTOINCREMENT so keys are never
+    # reused, which lets the search cache detect any change from (count, max key).
+    conn.execute("""
+        CREATE TABLE bm25_docs (
+            doc_key INTEGER PRIMARY KEY AUTOINCREMENT,
+            chunk_id TEXT NOT NULL UNIQUE,
+            document_id TEXT NOT NULL,
+            token_count INTEGER NOT NULL,
+            FOREIGN KEY (chunk_id) REFERENCES document_chunks (id) ON DELETE CASCADE
+        );
+    """)
+    conn.execute("CREATE INDEX idx_bm25_docs_document ON bm25_docs(document_id);")
+    conn.execute("""
+        CREATE TABLE bm25_terms (
+            term_id INTEGER PRIMARY KEY,
+            term TEXT NOT NULL UNIQUE
+        );
+    """)
+    # How often each term occurs in each chunk. first_pos is the order in which the term
+    # first appears in the chunk (0, 1, 2, ...): with doc_key it reproduces the order in
+    # which rank_bm25 summed idf values, so scores match it to the last bit.
+    conn.execute("""
+        CREATE TABLE bm25_postings (
+            term_id INTEGER NOT NULL,
+            doc_key INTEGER NOT NULL,
+            tf INTEGER NOT NULL,
+            first_pos INTEGER NOT NULL,
+            PRIMARY KEY (term_id, doc_key),
+            FOREIGN KEY (doc_key) REFERENCES bm25_docs (doc_key) ON DELETE CASCADE
+        ) WITHOUT ROWID;
+    """)
+    # For the cascade from bm25_docs (which looks postings up by doc_key)
+    conn.execute("CREATE INDEX idx_bm25_postings_doc ON bm25_postings(doc_key);")
+
+
 MIGRATIONS: List[Migration] = [
     Migration(1, "baseline schema", _m0001_baseline),
+    Migration(2, "BM25 index tables", _m0002_bm25_tables),
 ]
 
 
