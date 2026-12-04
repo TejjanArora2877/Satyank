@@ -116,7 +116,11 @@ class VectorStore:
     def get_document_ids(cls) -> set:
         """Returns the set of document_ids present in the collection (metadata only, no text or vectors)."""
         collection = cls.get_collection()
-        if collection.count() == 0:
-            return set()
-        data = collection.get(include=["metadatas"])
-        return {m.get("document_id") for m in (data.get("metadatas") or []) if m and m.get("document_id")}
+        total = collection.count()
+        doc_ids = set()
+        # Read in pages so memory stays flat however large the collection grows
+        page_size = 5000
+        for offset in range(0, total, page_size):
+            data = collection.get(include=["metadatas"], limit=page_size, offset=offset)
+            doc_ids.update(m.get("document_id") for m in (data.get("metadatas") or []) if m and m.get("document_id"))
+        return doc_ids

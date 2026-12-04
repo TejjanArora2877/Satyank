@@ -1086,21 +1086,22 @@ class GradingEngine:
 
         # Collected locally so a bounded-cache eviction can never drop a result mid-call
         results: Dict[Tuple[str, str], Dict[str, float]] = {}
-        for p, h in pairs:
-            if (p, h) in results:
-                continue
+        no_overlap: List[Tuple[str, str]] = []
+        for p, h in dict.fromkeys(pairs):
             cached = ModelsLoader._nli_cache.get((p, h))
             if cached is not None:
                 results[(p, h)] = cached
                 continue
+            if not (cls._extract_content_tokens(p) & cls._extract_content_tokens(h)):
+                no_overlap.append((p, h))
 
-            # Zero content-token overlap + cosine similarity < 0.12 guard
-            p_tokens = cls._extract_content_tokens(p)
-            h_tokens = cls._extract_content_tokens(h)
-            if not (p_tokens & h_tokens):
-                p_emb = ModelsLoader.encode_texts([p])[0]
-                h_emb = ModelsLoader.encode_texts([h])[0]
-                sim = float(cosine_similarity([p_emb], [h_emb])[0][0])
+        # Zero content-token overlap + cosine similarity < 0.12 guard. All the texts are
+        # embedded in one call instead of two single-text calls per pair.
+        if no_overlap:
+            texts = list(dict.fromkeys(t for pair in no_overlap for t in pair))
+            emb_by_text = dict(zip(texts, ModelsLoader.encode_texts(texts)))
+            for p, h in no_overlap:
+                sim = float(cosine_similarity([emb_by_text[p]], [emb_by_text[h]])[0][0])
                 if sim < 0.12:
                     neutral = {
                         "contradiction": 0.0,
@@ -1109,7 +1110,6 @@ class GradingEngine:
                     }
                     ModelsLoader._nli_cache[(p, h)] = neutral
                     results[(p, h)] = neutral
-                    continue
 
         uncached = [p for p in dict.fromkeys(pairs) if p not in results]
         if uncached:
@@ -3030,9 +3030,9 @@ class GradingEngine:
             "submission_filename": submission_filename,
             "feedback_mode": effective_feedback_mode,
             "ollama_calls": total_ollama_calls,
-            "embedding_model": "all-MiniLM-L6-v2",
-            "reranker_model": "cross-encoder/ms-marco-MiniLM-L-6-v2",
-            "nli_model": "cross-encoder/nli-deberta-v3-small",
+            "embedding_model": settings.EMBEDDING_MODEL_NAME,
+            "reranker_model": settings.RERANKER_MODEL_NAME,
+            "nli_model": settings.NLI_MODEL_NAME,
             "total_citations_analyzed": len(unique_citations),
             "shannon_entropy": overall_entropy,
             "five_lens_cognitive_evaluation": five_lenses
@@ -3372,9 +3372,9 @@ class GradingEngine:
             "submission_filename": submission_filename,
             "feedback_mode": effective_feedback_mode,
             "ollama_calls": agg_stage_durations["ollama_calls"],
-            "embedding_model": "all-MiniLM-L6-v2",
-            "reranker_model": "cross-encoder/ms-marco-MiniLM-L-6-v2",
-            "nli_model": "cross-encoder/nli-deberta-v3-small",
+            "embedding_model": settings.EMBEDDING_MODEL_NAME,
+            "reranker_model": settings.RERANKER_MODEL_NAME,
+            "nli_model": settings.NLI_MODEL_NAME,
             "total_citations_analyzed": len(unique_citations),
             "shannon_entropy": overall_entropy,
             "five_lens_cognitive_evaluation": five_lenses,

@@ -799,7 +799,7 @@ Provide 2-3 concise, constructive feedback sentences for the student adhering to
                     "stream": False,
                     "keep_alive": "15m",
                     "options": {
-                        "num_ctx": 1024,
+                        "num_ctx": settings.OLLAMA_FEEDBACK_NUM_CTX,
                         "num_predict": 80,
                         "temperature": 0.2,
                         "top_p": 0.9
@@ -1028,10 +1028,10 @@ Respond with ONLY the JSON object mapping each criterion ID to its feedback stri
                     "options": {
                         "temperature": 0.0,
                         "num_predict": 160,
-                        "num_ctx": 1024
+                        "num_ctx": settings.OLLAMA_FEEDBACK_NUM_CTX
                     }
                 },
-                timeout=35.0
+                timeout=settings.OLLAMA_BATCH_FEEDBACK_TIMEOUT_SECONDS
             )
             duration_ms = (time.perf_counter() - t0) * 1000
             if response.status_code == 200:
@@ -1208,7 +1208,7 @@ Provide a 2-sentence constructive overall evaluation summary:
                     "stream": False,
                     "keep_alive": "15m",
                     "options": {
-                        "num_ctx": 1024,
+                        "num_ctx": settings.OLLAMA_FEEDBACK_NUM_CTX,
                         "num_predict": 80,
                         "temperature": 0.2,
                         "top_p": 0.9

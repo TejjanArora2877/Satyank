@@ -532,7 +532,7 @@ Document text:
                         "stream": False,
                         "keep_alive": "15m",
                         "options": {
-                            "num_ctx": 4096,
+                            "num_ctx": settings.OLLAMA_PARSER_NUM_CTX,
                             "num_predict": 1024,
                             "temperature": 0.1,
                             "top_p": 0.9

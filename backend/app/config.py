@@ -41,6 +41,12 @@ class Settings(BaseSettings):
     OLLAMA_BASE_URL: str = "http://127.0.0.1:11434"
     OLLAMA_MODEL: str = "llama3.2:latest"
     OLLAMA_TIMEOUT_SECONDS: float = 60.0
+    # One call that writes feedback for several criteria at once (falls back to templates on timeout)
+    OLLAMA_BATCH_FEEDBACK_TIMEOUT_SECONDS: float = 35.0
+    # Context window (tokens) for feedback prompts and for parsing a question paper.
+    # Larger windows use more GPU memory.
+    OLLAMA_FEEDBACK_NUM_CTX: int = 1024
+    OLLAMA_PARSER_NUM_CTX: int = 4096
 
     # Feedback Generation Strategy: "hybrid" (deterministic for full/zero marks, LLM for partial/contradictions) or "llm" (all LLM)
     FEEDBACK_MODE: str = "hybrid"

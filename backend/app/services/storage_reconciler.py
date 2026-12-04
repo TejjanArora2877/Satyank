@@ -22,22 +22,30 @@ class StorageReconciler:
           3. Only if SQLite has lost data (no documents, or fewer chunks than Chroma)
              are documents and chunks recovered from Chroma.
           4. The BM25 corpus is rebuilt from SQLite if its documents differ.
+        Steps 2-3 are skipped when Chroma and SQLite hold the same number of chunks
+        (the normal case), so a routine start doesn't scan the whole collection.
         """
         logger.info("Running storage reconciler...")
         cls._fail_interrupted_uploads()
-
-        try:
-            collection = VectorStore.get_collection()
-            chroma_doc_ids = VectorStore.get_document_ids()
-        except Exception as e:
-            logger.warning(f"Could not connect to ChromaDB collection on startup: {e}")
-            collection, chroma_doc_ids = None, set()
 
         with get_db() as conn:
             cursor = conn.cursor()
             cursor.execute("SELECT COUNT(*) FROM documents")
             total_docs = cursor.fetchone()[0]
             ready_ids = cls._ready_document_ids(cursor)
+            sqlite_chunks = cls._ready_chunk_count(cursor)
+
+        collection, chroma_doc_ids = None, set()
+        try:
+            collection = VectorStore.get_collection()
+            chroma_chunks = collection.count()
+            if chroma_chunks == sqlite_chunks and (total_docs > 0 or chroma_chunks == 0):
+                logger.info(f"ChromaDB and SQLite both hold {chroma_chunks} chunks; skipping the full scan.")
+            else:
+                chroma_doc_ids = VectorStore.get_document_ids()
+        except Exception as e:
+            logger.warning(f"Could not connect to ChromaDB collection on startup: {e}")
+            collection, chroma_doc_ids = None, set()
 
         if collection is not None and chroma_doc_ids:
             try:
@@ -75,15 +83,18 @@ class StorageReconciler:
         return {r[0] for r in cursor.fetchall()}
 
     @staticmethod
-    def _sqlite_missing_chunks(collection) -> bool:
+    def _ready_chunk_count(cursor) -> int:
+        cursor.execute("""
+            SELECT COUNT(*) FROM document_chunks c
+            JOIN documents d ON c.document_id = d.id
+            WHERE d.status = 'ready'
+        """)
+        return cursor.fetchone()[0]
+
+    @classmethod
+    def _sqlite_missing_chunks(cls, collection) -> bool:
         with get_db() as conn:
-            cursor = conn.cursor()
-            cursor.execute("""
-                SELECT COUNT(*) FROM document_chunks c
-                JOIN documents d ON c.document_id = d.id
-                WHERE d.status = 'ready'
-            """)
-            sqlite_chunks = cursor.fetchone()[0]
+            sqlite_chunks = cls._ready_chunk_count(conn.cursor())
         return sqlite_chunks < collection.count()
 
     @staticmethod
@@ -137,6 +148,8 @@ class StorageReconciler:
                 "text": documents_text[idx] if idx < len(documents_text) else ""
             })
 
+        upload_files = sorted(settings.UPLOADS_DIR.iterdir()) if settings.UPLOADS_DIR.exists() else []
+
         with get_db() as conn:
             cursor = conn.cursor()
             for doc_id, doc_info in doc_groups.items():
@@ -147,14 +160,13 @@ class StorageReconciler:
                 matched_file = None
                 matched_filename = f"{doc_info['title']}.pdf"
                 file_size = 0
-                if settings.UPLOADS_DIR.exists():
-                    for f in settings.UPLOADS_DIR.iterdir():
-                        if f.name.startswith(doc_id):
-                            matched_file = str(f.resolve())
-                            # Strip doc_id prefix for human-readable original filename
-                            matched_filename = f.name[len(doc_id):].lstrip("_")
-                            file_size = f.stat().st_size
-                            break
+                for f in upload_files:
+                    if f.name.startswith(doc_id):
+                        matched_file = str(f.resolve())
+                        # Strip doc_id prefix for human-readable original filename
+                        matched_filename = f.name[len(doc_id):].lstrip("_")
+                        file_size = f.stat().st_size
+                        break
 
                 now_iso = datetime.now(timezone.utc).isoformat()
                 total_pages = doc_info["max_page"] if doc_info["max_page"] > 0 else None
