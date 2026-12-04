@@ -192,7 +192,7 @@ EIOS_GOLDEN=record pytest -p no:cacheprovider   # before changing the code
 EIOS_GOLDEN=verify pytest -p no:cacheprovider   # after each change: any difference fails the test that made the call
 ```
 
-The recording depends on the machine (GPU or CPU arithmetic), so it is kept locally (`tests/.golden_*.json`, ignored by git). Without `EIOS_GOLDEN` the check is off.
+The recording depends on the machine (GPU or CPU arithmetic), so it is kept locally (`tests/.golden_*.json`, ignored by git). Record and verify with the whole suite: a partial run fills the embedding caches differently, and the embeddings can differ in their last bits. Without `EIOS_GOLDEN` the check is off. After an approved scoring change, verify first to see exactly which results changed, then record again.
 
 ### Database schema changes
 

@@ -14,7 +14,9 @@ names the first difference. Floats are compared exactly. Test files added after 
 recording are not compared; re-record to include them.
 
 The outputs depend on the machine (GPU or CPU arithmetic), so the file is local:
-record and verify on the same machine. EIOS_GOLDEN_FILE sets its path
+record and verify on the same machine. Record and verify with the whole suite: in a
+partial run the embedding caches hold different texts, so embeddings (an input that is
+compared) can differ in their last bits. EIOS_GOLDEN_FILE sets its path
 (default: tests/.golden_evaluate_criterion.json, ignored by git).
 """
 import hashlib

@@ -52,17 +52,12 @@ def _run_ollama(config) -> bool:
 # changing scoring behaviour, which needs an explicit decision. They still run and are
 # reported as xfail; one that starts passing shows up as XPASS and can be removed here.
 KNOWN_SCORING_FAILURES = {
-    "tests/test_cross_subject_grading.py::test_mbl_correct_and_paraphrase_high_marks",
     "tests/test_cross_subject_grading.py::test_dbms_correct_and_paraphrase_high_marks",
     "tests/test_cross_subject_grading.py::test_dbms_partial_irrelevant_contradictory_differentiation",
     "tests/test_cross_subject_grading.py::test_physics_partial_irrelevant_contradictory_differentiation",
     "tests/test_grading_engine.py::test_regression_genuine_contradiction_detected",
     "tests/test_grading_engine.py::test_regression_long_answer_mixed_valid_and_contradictory_sentences",
-    "tests/test_grading_engine.py::test_regression_mbl_student_a_beats_or_equals_student_b",
     "tests/test_grading_engine.py::test_regression_security_student_e_contradictions_penalized",
-    "tests/test_hybrid_feedback.py::test_feedback_mode_llm_selectable",
-    "tests/test_regression_grading.py::test_feedback_belongs_to_correct_submission_and_criterion",
-    "tests/test_regression_grading.py::test_rejected_feedback_cannot_reach_final_api_response",
     "tests/test_security_grading.py::test_security_student_e_contradictory",
     # Optional textbook suite (EIOS_TEST_TEXTBOOK): same "correct paraphrase scores 5/10" issue
     "tests/test_mbl_acceptance.py::test_mbl_six_answers_pasted_text",

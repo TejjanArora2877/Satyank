@@ -726,7 +726,8 @@ class ContradictionsMixin:
     ) -> bool:
         """
         For a proposition the answer demonstrates: only an explicit negation with a strong
-        contradiction, or a verified affirmative misconception, counts as a contradiction.
+        contradiction, or an affirmative misconception with a polarity cue ("only", "never",
+        "without", ...) confirmed by NLI in both directions, counts as a contradiction.
         """
         if is_explicit_neg and c_contra >= 0.75 and c_contra > c_ent and c_ent < 0.15:
             rev_nli = cls._predict_nli_batch([(prop, c_text)], known_table_headers)[0]
@@ -767,7 +768,12 @@ class ContradictionsMixin:
                 r'(?i)\b(only|never|cannot|can\'t|without|always|exclusively|same\s+key|ignore|reject|pull[\s-]+power|unplug)\b',
                 c_text
             ))
-            if (has_polarity_inversion or rev_nli["contradiction"] >= 0.85) and not (c_ent >= 0.72):
+            # A demonstrated concept is only revoked by a sentence with a polarity cue: strong
+            # reverse-NLI contradiction alone is not enough, because NLI also reports it for
+            # correct paraphrases worded differently (e.g. "Memory-based learning ... uses
+            # previously stored training examples" against "MBL stores training examples as
+            # feature vectors ..."), which wrongly zeroed fully demonstrated criteria.
+            if has_polarity_inversion and not (c_ent >= 0.72):
                 cand = c_text
                 contradictions_found.append(
                     f"Student stated '{cand[:80]}...' which contradicts expected concept '{prop}'"
