@@ -412,12 +412,33 @@ class GradingEngine:
             return [], False
 
         raw_list = m.group(2)
-        raw_items = re.split(r',|\bor\b|\band\b', raw_list)
-        items = [re.sub(r'^\s*(such as|including|e\.g\.?|applications in)\s*', '', it).strip() for it in raw_items]
+        # Split on commas and "or"; split "and" only once, in the final segment ("A, B and C"),
+        # so items such as "hold and wait" stay whole.
+        raw_items = [it for it in re.split(r'[,;]|\bor\b', raw_list) if it.strip()]
+        if raw_items:
+            last = re.sub(r'^\s*and\s+', '', raw_items[-1].strip(), flags=re.IGNORECASE)
+            head, sep, tail = last.rpartition(' and ')
+            raw_items[-1:] = [head, tail] if sep and head.strip() else [last]
+        items = [re.sub(r'^\s*(such as|including|e\.g\.?|applications in|and)\s+', '', it.strip(), flags=re.IGNORECASE).strip()
+                 for it in raw_items]
         items = [it for it in items if len(it) > 3]
 
         is_proportional = bool(items) and (len(items) >= 3 or bool(re.search(r'(?i)\b(proportionately|partial marks|number and relevance|list some|applications|examples|tasks)\b', criterion_description)))
         return items, is_proportional
+
+    @classmethod
+    def _asks_for_explanation(cls, criterion_description: str) -> bool:
+        """True when the criterion asks for an explanation ("Explains how X works, including A, B and C")
+        rather than a list. For such criteria the listed items are only part of what is required, so naming
+        them is not enough; list requests ("Lists...", "Name...") and plain lists of examples are measured
+        by item count."""
+        asks_for_list = re.search(
+            r'(?i)\b(?:proportionately|partial marks|number and relevance|list some|lists?|listing|names?|naming|enumerates?)\b',
+            criterion_description)
+        asks_to_explain = re.search(
+            r'(?i)\b(?:explain|explains|explaining|describe|describes|describing|discuss|discusses|justify|justifies)\b',
+            criterion_description)
+        return bool(asks_to_explain) and not asks_for_list
 
     @classmethod
     def _evaluate_enumeration_coverage(cls, items: List[str], student_text: str) -> Tuple[float, List[str], List[str]]:
@@ -444,8 +465,8 @@ class GradingEngine:
             it_lower = it.lower()
             text_lower = student_text.lower()
 
-            # Exact or token match or high semantic embedding match
-            if it_lower in text_lower or best_sim >= 0.65:
+            # Whole-phrase match (so "wait" cannot match inside "circular wait") or high semantic embedding match
+            if re.search(r'\b' + re.escape(it_lower) + r'\b', text_lower) or best_sim >= 0.65:
                 matched.append(it)
             else:
                 missing.append(it)
@@ -782,37 +803,83 @@ class GradingEngine:
                     attrs[k] = v
         return attrs
 
+    # Complexity words written in place of Big-O notation in a table cell.
+    COMPLEXITY_WORD_TO_BIG_O = (
+        (r'\bconstant(?:\s+time)?\b', 'o(1)'),
+        (r'\blogarithmic(?:\s+time)?\b', 'o(log n)'),
+        (r'\blinearithmic(?:\s+time)?\b', 'o(n log n)'),
+        (r'\blinear(?:\s+time)?\b', 'o(n)'),
+        (r'\bquadratic(?:\s+time)?\b', 'o(n^2)'),
+        (r'\bcubic(?:\s+time)?\b', 'o(n^3)'),
+        (r'\bexponential(?:\s+time)?\b', 'o(2^n)'),
+    )
+    PRIVATIVE_WORD_PATTERN = re.compile(r'\b\w{3,}less\b|\bnon-?\w+|\bun\w{3,}')
+
+    @classmethod
+    def _complexity_words_as_big_o(cls, value: str, other: str) -> str:
+        """Rewrites a short cell such as "logarithmic" as "o(log n)" when the other cell uses Big-O notation."""
+        if not re.search(r'\bo\s*\(', other) or re.search(r'\bo\s*\(', value) or len(value.split()) > 3:
+            return value
+        for pattern, big_o in cls.COMPLEXITY_WORD_TO_BIG_O:
+            value = re.sub(pattern, big_o, value)
+        return value
+
+    TECHNICAL_TERM_PATTERN = re.compile(
+        r'(?i)\b(?:complete|hard|decidable|undecidable|semi-decidable|recursive|enumerable|polynomial|time|space)\b'
+    )
+
+    @classmethod
+    def _is_technical_cell(cls, value: str) -> bool:
+        """True for cells holding a class/identifier rather than plain words: acronyms, math, complexity terms."""
+        value = value or ""
+        return bool(
+            re.search(r'[A-Z]{2,}', value)
+            or cls.MATH_EXPR_PATTERN.search(value)
+            or cls.TECHNICAL_TERM_PATTERN.search(value)
+        )
+
     @classmethod
     def _attribute_values_conflict(cls, prop_val: str, cand_val: str) -> bool:
+        return cls._attribute_value_relation(prop_val, cand_val) == "conflict"
+
+    @classmethod
+    def _attribute_value_relation(cls, prop_val: str, cand_val: str) -> str:
         """
-        Compares two normalized attribute values for a shared table column/attribute.
-        Returns True if they exhibit polarity/antonym inversion, conflicting math/Big-O bounds,
-        or < 0.35 lexical token similarity (without acronym/subset equivalence).
+        Compares two normalized attribute values for a shared table column/attribute and returns
+        "consistent", "conflict" or "unknown".
+        "conflict" means polarity/antonym inversion, conflicting math/Big-O bounds, or low lexical
+        similarity between long descriptive cells that NLI does not reconcile. Short cells with low
+        lexical similarity ("Reliable" vs "Guaranteed delivery") are "unknown": they get neither
+        structural credit nor a contradiction penalty, and ordinary NLI scoring decides.
         """
         v1 = re.sub(r'\s+', ' ', cls._normalize_math_notation(prop_val or "").strip().lower()).rstrip('.;,')
         v2 = re.sub(r'\s+', ' ', cls._normalize_math_notation(cand_val or "").strip().lower()).rstrip('.;,')
-        if not v1 or not v2 or v1 == v2:
-            return False
+        if not v1 or not v2:
+            return "unknown"
+        v1, v2 = cls._complexity_words_as_big_o(v1, v2), cls._complexity_words_as_big_o(v2, v1)
+        if v1 == v2:
+            return "consistent"
         compact_prop = re.sub(r'[\s\*·×\{\}]+', '', v1)
         compact_cand = re.sub(r'[\s\*·×\{\}]+', '', v2)
         if compact_prop == compact_cand:
-            return False
+            return "consistent"
 
-        # 1. Explicit boolean / negation polarity mismatch (e.g. "closed" vs "not closed", "yes" vs "no")
+        # 1. Explicit boolean / negation polarity mismatch (e.g. "closed" vs "not closed", "yes" vs "no").
+        # A privative word on the other side ("connectionless" vs "no connection setup") is not an inversion.
         neg1 = bool(cls.NEG_MARKER_PATTERN.search(v1))
         neg2 = bool(cls.NEG_MARKER_PATTERN.search(v2))
-        if neg1 != neg2:
-            return True
+        if neg1 != neg2 and not cls.PRIVATIVE_WORD_PATTERN.search(v2 if neg1 else v1):
+            return "conflict"
         if ({v1, v2} == {"yes", "no"}) or ({v1, v2} == {"true", "false"}):
-            return True
+            return "conflict"
 
         # 2. Mutually exclusive technical antonyms (e.g., "decidable" vs "undecidable")
         if cls._has_exclusive_antonym_conflict(v1, v2):
-            return True
+            return "conflict"
 
         # 3. Conflicting math / Big-O / complexity expressions (e.g., O(n) vs O(n^3))
         if cls._has_conflicting_math_expressions(v1, v2):
-            return True
+            return "conflict"
 
         # 4. Acronym / subset equivalence exclusion (e.g. "CNF" vs "Chomsky Normal Form", "O(n)" vs "Linear Time O(n)")
         words1 = [w for w in re.findall(r'[a-z0-9]+', v1) if w not in {"the", "a", "an", "of", "for", "and", "or"}]
@@ -822,35 +889,40 @@ class GradingEngine:
             if len(short_w) == 1 and len(long_w) >= 2:
                 initials = "".join(w[0] for w in long_w)
                 if short_w[0] == initials:
-                    return False
+                    return "consistent"
             set1, set2 = set(words1), set(words2)
             # Only treat subset as equivalent if neither side has a negated/non- prefix mismatch
             non_neg_mismatch = (bool(re.search(r'(?i)\bnon-', v1)) == bool(re.search(r'(?i)\bnon-', v2)))
             if non_neg_mismatch and (set1 <= set2 or set2 <= set1):
-                return False
+                return "consistent"
 
-        # 5. Token/character similarity check (< 0.35 -> conflict)
+        # 5. Token/character similarity check (< 0.35 -> conflict for long cells, unknown for short ones)
         t1 = set(re.findall(r'[a-z0-9\^\+\-\(\)]+', v1))
         t2 = set(re.findall(r'[a-z0-9\^\+\-\(\)]+', v2))
         if t1 and t2:
             tok_jaccard = len(t1 & t2) / len(t1 | t2)
             if tok_jaccard >= 0.35:
-                return False
+                return "consistent"
             # Also check stem-split tokens on hyphenated words for longer descriptive cells
             sub1 = {re.sub(r'(?:ing|ed|es|s)$', '', w) for w in words1 if len(w) >= 2}
             sub2 = {re.sub(r'(?:ing|ed|es|s)$', '', w) for w in words2 if len(w) >= 2}
             if sub1 and sub2:
                 sub_jaccard = len(sub1 & sub2) / len(sub1 | sub2)
                 if sub_jaccard >= 0.35:
-                    return False
+                    return "consistent"
                 # If both values are long descriptive phrases (>= 4 words), guard against NLI paraphrase
                 if len(words1) >= 4 and len(words2) >= 4:
                     nli_val = cls._predict_nli_batch([(prop_val, cand_val)])[0]
                     if nli_val["entailment"] >= 0.45 and nli_val["contradiction"] < 0.35:
-                        return False
-            return True
+                        return "consistent"
+                    return "conflict"
+            # Short technical values (complexity classes, acronyms, math, decidability) that differ are a
+            # genuine conflict; short plain-word cells with different wording are not evidence of one.
+            if cls._is_technical_cell(prop_val) or cls._is_technical_cell(cand_val):
+                return "conflict"
+            return "unknown"
 
-        return False
+        return "unknown"
 
     @classmethod
     def _pair_table_attrs(
@@ -914,9 +986,12 @@ class GradingEngine:
                             best_j = j
                             matched_k2 = k2
             if matched_k2 is not None:
-                matched_count += 1
                 v2 = cand_attrs[matched_k2]
-                if cls._attribute_values_conflict(v1, v2):
+                relation = cls._attribute_value_relation(v1, v2)
+                # An "unknown" value pair is neither a match nor a conflict.
+                if relation != "unknown":
+                    matched_count += 1
+                if relation == "conflict":
                     conflicts.append((k1, v1, v2))
         return matched_count, conflicts
 
@@ -1105,10 +1180,12 @@ class GradingEngine:
                     continue
 
         uncached = [p for p in pairs if p not in ModelsLoader._nli_cache]
+        fresh: Dict[Tuple[str, str], Dict[str, float]] = {}
         if uncached:
-            ModelsLoader.predict_nli_batch(uncached, batch_size=batch_size)
+            # Use the returned scores: a patched predict_nli (unit tests) returns them without caching.
+            fresh = dict(zip(uncached, ModelsLoader.predict_nli_batch(uncached, batch_size=batch_size)))
 
-        return [ModelsLoader._nli_cache[p] for p in pairs]
+        return [fresh[p] if p in fresh else ModelsLoader._nli_cache[p] for p in pairs]
 
     @classmethod
     def evaluate_criterion(
@@ -2006,7 +2083,7 @@ class GradingEngine:
                                 u0_ok = (
                                     not u0_toks
                                     or bool(u0_toks & s_toks)
-                                    or any(not cls._attribute_values_conflict(unlabeled_seg0_val, cv) for cv in cand_vals)
+                                    or any(cls._attribute_value_relation(unlabeled_seg0_val, cv) == "consistent" for cv in cand_vals)
                                 )
                             if u0_ok:
                                 struct_full_cand = s_text
@@ -2587,7 +2664,9 @@ class GradingEngine:
         # If criterion is an enumeration (e.g. applications), evaluate item coverage proportionately
         if enum_items and is_proportional:
             enum_ratio, matched_items, missing_items = cls._evaluate_enumeration_coverage(enum_items, student_text)
-            semantic_coverage = enum_ratio
+            # An explanation criterion also needs its propositions covered, so naming the example terms
+            # alone cannot reach full marks; list criteria are measured by item count.
+            semantic_coverage = min(enum_ratio, prop_coverage) if cls._asks_for_explanation(criterion_description) else enum_ratio
             # Strip full enumeration proposition from present and missing concepts to avoid leaking unrequired examples into LLM prompts
             present_concepts = [p for p in present_concepts if not any(it.lower() in p.lower() for it in enum_items[:2])]
             missing_concepts = [m for m in missing_concepts if not any(it.lower() in m.lower() for it in enum_items[:2])]
