@@ -1,9 +1,8 @@
 import os
 import uuid
 import logging
-import shutil
 from datetime import datetime, timezone
-from typing import List, Optional
+from typing import Optional
 from fastapi import APIRouter, UploadFile, File, Form, HTTPException, status
 from backend.app.config import settings
 from backend.app.errors import UserFacingError, public_error_message

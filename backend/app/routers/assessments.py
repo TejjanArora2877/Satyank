@@ -12,7 +12,6 @@ from backend.app.models import (
     AssessmentResponse,
     AssessmentListResponse,
     RubricCriterionResponse,
-    AssessmentQuestionCreate,
     AssessmentQuestionResponse
 )
 from backend.app.services.assessment_parser import AssessmentDocumentParser

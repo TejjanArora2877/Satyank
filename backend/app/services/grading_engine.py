@@ -6,7 +6,6 @@ import hashlib
 from collections import Counter
 from typing import List, Dict, Any, Tuple, Optional, Set
 import numpy as np
-import torch
 from sklearn.metrics.pairwise import cosine_similarity
 
 logger = logging.getLogger(__name__)

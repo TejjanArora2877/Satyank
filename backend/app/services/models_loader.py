@@ -1,8 +1,7 @@
 import time
 import logging
 import hashlib
-from collections import OrderedDict
-from typing import List, Tuple, Optional, Dict, Any, Union
+from typing import List, Tuple, Optional, Dict, Any
 import numpy as np
 import torch
 from sentence_transformers import SentenceTransformer, CrossEncoder

@@ -88,6 +88,7 @@ Satyank/
 ├── .env.example                     # Environment configuration template
 ├── pytest.ini                       # Pytest configuration
 ├── requirements.txt                 # Python backend dependencies
+├── requirements-dev.txt             # Test and lint tools (pytest, ruff)
 └── README.md
 ```
 
@@ -147,9 +148,31 @@ npm run dev
 ## Running Automated Tests
 
 ```bash
+# Test and lint tools (pytest, pytest-asyncio, pytest-timeout, ruff) on top of the runtime dependencies
+pip install -r requirements-dev.txt
+
+# Lint
+ruff check .
+
 # Run the full test suite
 pytest
 
 # Run targeted table, multi-question, and batch tests offline
 HF_HUB_OFFLINE=1 pytest tests/test_tables_and_autofill.py tests/test_multi_question.py tests/test_batch_grading.py -v
+
+# Also run the tests that talk to a real local Ollama server
+pytest --run-ollama
 ```
+
+- **Ollama is switched off in tests by default.** Every Ollama call gets a connection error, so the code takes its fallback path and results don't depend on a running server or on LLM output. Tests marked `@pytest.mark.ollama` are skipped unless you pass `--run-ollama` (or set `RUN_OLLAMA_TESTS=1`).
+- **Known scoring failures are reported as `xfail`.** A few grading-quality tests expect scores the current engine doesn't produce. They are listed in `KNOWN_SCORING_FAILURES` in `tests/conftest.py`; if one starts passing it shows as `XPASS` and can be removed from the list.
+- **Textbook acceptance suite:** `tests/test_mbl_acceptance.py` is skipped unless `EIOS_TEST_TEXTBOOK` points to the reference PDF.
+
+### Continuous integration
+
+The same lint, tests and frontend build run on both hosts:
+
+- **GitHub Actions** (`.github/workflows/tests.yml`): on every push and pull request. Free with no minute limit while the repository is public.
+- **GitLab CI** (`.gitlab-ci.yml`): automatically on merge requests, on the default branch and when started with "Run pipeline". On other pushes the jobs wait as manual jobs (play button), so they use none of the free tier's 400 compute minutes a month unless started.
+
+CI installs CPU-only PyTorch and caches the Hugging Face models between runs.
