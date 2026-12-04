@@ -172,6 +172,39 @@ def init_db():
             "ON grading_records(assessment_id, created_at);"
         )
 
+        # ZIP batch grading jobs. Persisted so progress, results and CSV export survive a
+        # restart, and unfinished batches resume. status: processing (waiting or running),
+        # completed, failed. A job is waiting until started_at is set.
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS batch_jobs (
+                batch_id TEXT PRIMARY KEY,
+                assessment_id TEXT,
+                assessment_title TEXT NOT NULL,
+                feedback_mode TEXT,
+                temp_dir TEXT,
+                status TEXT NOT NULL,
+                error_message TEXT,
+                created_at TEXT NOT NULL,
+                started_at TEXT,
+                completed_at TEXT,
+                total_duration_s REAL
+            );
+        """)
+        cursor.execute("CREATE INDEX IF NOT EXISTS idx_batch_jobs_status ON batch_jobs(status, created_at);")
+        # One row per extracted file. status: pending, completed, failed, skipped.
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS batch_items (
+                batch_id TEXT NOT NULL,
+                seq INTEGER NOT NULL,
+                filename TEXT NOT NULL,
+                file_path TEXT NOT NULL,
+                status TEXT NOT NULL,
+                result_json TEXT,
+                PRIMARY KEY (batch_id, seq),
+                FOREIGN KEY (batch_id) REFERENCES batch_jobs (batch_id) ON DELETE CASCADE
+            );
+        """)
+
 
 _GRADING_RECORDS_COLUMNS_SQL = """
     id TEXT PRIMARY KEY,

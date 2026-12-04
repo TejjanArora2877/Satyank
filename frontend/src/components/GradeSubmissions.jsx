@@ -1,5 +1,9 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect } from 'react';
 import { api } from '../api';
+
+// Remembers the batch being watched, so switching tabs or reloading the page doesn't lose it
+const ACTIVE_BATCH_KEY = 'satyank.activeBatchId';
+const BATCH_POLL_MS = 2000;
 
 export default function GradeSubmissions({
   selectedAssessmentId,
@@ -21,7 +25,6 @@ export default function GradeSubmissions({
   const [batchJob, setBatchJob] = useState(null);
   const [batchPolling, setBatchPolling] = useState(false);
   const [selectedBatchItem, setSelectedBatchItem] = useState(null);
-  const pollTimerRef = useRef(null);
 
   // Common submission state
   const [generateFeedback, setGenerateFeedback] = useState(true);
@@ -47,29 +50,71 @@ export default function GradeSubmissions({
     fetchAssessments();
   }, [selectedAssessmentId, onSelectAssessment]);
 
-  // Polling effect for batch grading job
+  // Restore the last batch (or the most recent unfinished one) when the tab opens
   useEffect(() => {
-    if (batchPolling && batchJob && batchJob.batch_id && batchJob.status === 'processing') {
-      pollTimerRef.current = setInterval(async () => {
-        try {
-          const updated = await api.getBatchStatus(batchJob.batch_id);
-          setBatchJob(updated);
-          if (updated.status !== 'processing') {
-            setBatchPolling(false);
-            if (pollTimerRef.current) clearInterval(pollTimerRef.current);
-          }
-        } catch (pollErr) {
-          console.error('Batch status poll error:', pollErr);
+    let cancelled = false;
+    const restoreBatch = async () => {
+      try {
+        let batchId = localStorage.getItem(ACTIVE_BATCH_KEY);
+        if (!batchId) {
+          const { batches } = await api.listBatches(1);
+          const latest = batches && batches[0];
+          if (latest && latest.status === 'processing') batchId = latest.batch_id;
         }
-      }, 2000);
-    } else {
-      if (pollTimerRef.current) clearInterval(pollTimerRef.current);
-    }
-
-    return () => {
-      if (pollTimerRef.current) clearInterval(pollTimerRef.current);
+        if (!batchId) return;
+        const job = await api.getBatchStatus(batchId);
+        if (cancelled) return;
+        localStorage.setItem(ACTIVE_BATCH_KEY, job.batch_id);
+        setBatchJob(job);
+        if (job.status === 'processing') {
+          setInputMode('batch');
+          setBatchPolling(true);
+        }
+      } catch (err) {
+        if (err.status === 404) localStorage.removeItem(ACTIVE_BATCH_KEY);
+      }
     };
-  }, [batchPolling, batchJob]);
+    restoreBatch();
+    return () => { cancelled = true; };
+  }, []);
+
+  // Poll batch status: the next request is scheduled only after the previous one
+  // returns, so slow responses never overlap or arrive out of order.
+  const pollingBatchId = batchPolling && batchJob ? batchJob.batch_id : null;
+  useEffect(() => {
+    if (!pollingBatchId) return undefined;
+    let cancelled = false;
+    let timer = null;
+
+    const poll = async () => {
+      try {
+        const updated = await api.getBatchStatus(pollingBatchId);
+        if (cancelled) return;
+        setBatchJob(updated);
+        if (updated.status !== 'processing') {
+          setBatchPolling(false);
+          return;
+        }
+      } catch (pollErr) {
+        if (cancelled) return;
+        if (pollErr.status === 404) {
+          // The batch no longer exists on the server: stop polling
+          localStorage.removeItem(ACTIVE_BATCH_KEY);
+          setBatchPolling(false);
+          setError('This batch is no longer available on the server.');
+          return;
+        }
+        console.error('Batch status poll error:', pollErr);
+      }
+      timer = setTimeout(poll, BATCH_POLL_MS);
+    };
+
+    timer = setTimeout(poll, BATCH_POLL_MS);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [pollingBatchId]);
 
   const selectedAssessment = assessments.find((a) => a.id === selectedAssessmentId);
 
@@ -155,6 +200,7 @@ export default function GradeSubmissions({
       setGradingStage('Uploading archive and validating documents...');
       const feedbackMode = generateFeedback ? 'hybrid' : 'none';
       const initialJob = await api.gradeBatchZip(selectedAssessmentId, batchZipFile, feedbackMode);
+      localStorage.setItem(ACTIVE_BATCH_KEY, initialJob.batch_id);
       setBatchJob(initialJob);
       setBatchPolling(true);
     } catch (err) {
@@ -426,7 +472,12 @@ export default function GradeSubmissions({
                       </div>
                     </div>
                     <div>
-                      {batchJob.status === 'processing' && (
+                      {batchJob.status === 'processing' && batchJob.queue_position > 0 && (
+                        <span className="badge badge-primary" style={{ backgroundColor: '#64748b', color: '#fff', padding: '0.4rem 0.8rem' }}>
+                          Waiting: {batchJob.queue_position} batch{batchJob.queue_position === 1 ? '' : 'es'} ahead
+                        </span>
+                      )}
+                      {batchJob.status === 'processing' && !(batchJob.queue_position > 0) && (
                         <span className="badge badge-primary" style={{ backgroundColor: '#2563eb', color: '#fff', padding: '0.4rem 0.8rem' }}>
                           <span className="spinner" style={{ width: '12px', height: '12px', marginRight: '6px', borderWidth: '2px' }} />
                           Processing ({processedCount}/{totalCount})
@@ -495,19 +546,22 @@ export default function GradeSubmissions({
 
                   {/* Action buttons */}
                   <div style={{ display: 'flex', gap: '0.75rem', flexWrap: 'wrap' }}>
-                    <a
-                      href={api.getBatchCsvUrl(batchJob.batch_id)}
-                      download={`satyank_batch_${batchJob.batch_id}_results.csv`}
-                      className="btn btn-secondary btn-sm"
-                      style={{ textDecoration: 'none' }}
-                    >
-                      📥 Download CSV Report
-                    </a>
+                    {batchJob.status !== 'processing' && (
+                      <a
+                        href={api.getBatchCsvUrl(batchJob.batch_id)}
+                        download={`satyank_batch_${batchJob.batch_id}_results.csv`}
+                        className="btn btn-secondary btn-sm"
+                        style={{ textDecoration: 'none' }}
+                      >
+                        📥 Download CSV Report
+                      </a>
+                    )}
                     {batchJob.status !== 'processing' && (
                       <button
                         type="button"
                         className="btn btn-secondary btn-sm"
                         onClick={() => {
+                          localStorage.removeItem(ACTIVE_BATCH_KEY);
                           setBatchJob(null);
                           setBatchZipFile(null);
                         }}
@@ -525,7 +579,9 @@ export default function GradeSubmissions({
 
                 {batchJob.results.length === 0 ? (
                   <div style={{ padding: '2rem', textAlign: 'center', color: 'var(--text-secondary)', border: '1px dashed var(--border)', borderRadius: '6px' }}>
-                    {batchJob.status === 'processing' ? 'Processing files in sequential isolation...' : 'No files processed yet.'}
+                    {batchJob.status === 'processing'
+                      ? (batchJob.queue_position > 0 ? 'Waiting for the previous batch to finish...' : 'Processing files in sequential isolation...')
+                      : 'No files processed yet.'}
                   </div>
                 ) : (
                   <div style={{ overflowX: 'auto', border: '1px solid var(--border)', borderRadius: '6px' }}>

@@ -201,4 +201,9 @@ class BatchJobResponse(BaseModel):
     created_at: str
     completed_at: Optional[str] = None
     total_duration_s: Optional[float] = None
+    # Batches run one at a time: 0 = running (or finished), n = n batches ahead in the queue
+    queue_position: int = 0
     results: List[BatchItemResult] = []
+
+class BatchJobListResponse(BaseModel):
+    batches: List[BatchJobResponse]

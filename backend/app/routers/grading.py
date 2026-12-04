@@ -15,6 +15,7 @@ from backend.app.models import (
     GradeTextRequest,
     GradingResponse,
     BatchJobResponse,
+    BatchJobListResponse,
     CriterionGradingResult,
     EvidenceCitation,
     QuestionGradingResult,
@@ -300,6 +301,11 @@ def grade_batch_zip(
         feedback_mode=feedback_mode
     )
     return batch_job
+
+@router.get("/batches", response_model=BatchJobListResponse)
+def list_batches(limit: int = 20):
+    """Most recent batch jobs first (without per-file results), so the UI can find an unfinished batch again."""
+    return BatchJobListResponse(batches=BatchManager.list_batches(limit=max(1, min(limit, 100))))
 
 @router.get("/batch/{batch_id}", response_model=BatchJobResponse)
 def get_batch_status(batch_id: str):

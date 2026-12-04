@@ -13,7 +13,9 @@ async function handleResponse(response) {
     } catch {
       // Use fallback errorDetail
     }
-    throw new Error(errorDetail);
+    const error = new Error(errorDetail);
+    error.status = response.status;
+    throw error;
   }
   return response.json();
 }
@@ -151,6 +153,11 @@ export const api = {
 
   async getBatchStatus(batchId) {
     const res = await fetch(`${API_BASE}/grading/batch/${batchId}`);
+    return handleResponse(res);
+  },
+
+  async listBatches(limit = 20) {
+    const res = await fetch(`${API_BASE}/grading/batches?limit=${limit}`);
     return handleResponse(res);
   },
 
