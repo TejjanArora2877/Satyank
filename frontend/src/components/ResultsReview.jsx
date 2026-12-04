@@ -1,5 +1,6 @@
-import React, { useState, useEffect } from 'react';
-import { api } from '../api';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
+import { api, isAbortError } from '../api';
+import ConfirmModal from './ConfirmModal';
 
 function getScoreColor(pct) {
   if (pct >= 80) return 'var(--success)';
@@ -104,51 +105,74 @@ function CriterionCard({ crit, getScoreColor }) {
   );
 }
 
-export default function ResultsReview({ result, onNewEvaluation }) {
+export default function ResultsReview({ assessments, result, onNewEvaluation }) {
   const [activeResult, setActiveResult] = useState(result);
   const [records, setRecords] = useState([]);
   const [selectedRecordIds, setSelectedRecordIds] = useState([]);
-  const [assessments, setAssessments] = useState([]);
   const [selectedAssessmentFilter, setSelectedAssessmentFilter] = useState('');
   const [loadingRecords, setLoadingRecords] = useState(false);
   const [recordsError, setRecordsError] = useState(null);
+  const [confirmBulkDelete, setConfirmBulkDelete] = useState(false);
+  const [bulkDeleting, setBulkDeleting] = useState(false);
+  const recordsRequest = useRef(null);
+
+  // Set for O(1) "is this row selected" checks while rendering the table
+  const selectedIdSet = useMemo(() => new Set(selectedRecordIds), [selectedRecordIds]);
 
   // Synchronize activeResult when parent provides a new result
   useEffect(() => {
     setActiveResult(result);
   }, [result]);
 
-  const loadAssessments = async () => {
-    try {
-      const data = await api.getAssessments();
-      setAssessments(data.assessments || []);
-    } catch (err) {
-      console.error('Failed to load assessments for filter:', err);
-    }
-  };
-
+  // A newer load (filter change, refresh) cancels the one still running, so an older
+  // response can never overwrite the records of the current filter.
   const loadRecords = async (assessmentId = selectedAssessmentFilter) => {
+    recordsRequest.current?.abort();
+    const controller = new AbortController();
+    recordsRequest.current = controller;
     setLoadingRecords(true);
     setRecordsError(null);
     setSelectedRecordIds([]);
     try {
-      const data = await api.fetchGradingRecords(assessmentId);
+      const data = await api.fetchGradingRecords(assessmentId, controller.signal);
       setRecords(data || []);
     } catch (err) {
+      if (isAbortError(err)) return;
       console.error('Failed to fetch grading records:', err);
       setRecordsError(err.message || 'Failed to load historical grading records.');
     } finally {
-      setLoadingRecords(false);
+      if (recordsRequest.current === controller) {
+        recordsRequest.current = null;
+        setLoadingRecords(false);
+      }
     }
   };
 
   useEffect(() => {
-    loadAssessments();
-  }, []);
-
-  useEffect(() => {
     loadRecords(selectedAssessmentFilter);
   }, [selectedAssessmentFilter]);
+
+  useEffect(() => () => recordsRequest.current?.abort(), []);
+
+  const handleBulkDelete = async () => {
+    try {
+      setBulkDeleting(true);
+      await api.deleteGradingRecords(selectedAssessmentFilter);
+      if (activeResult && (!selectedAssessmentFilter || activeResult.assessment_id === selectedAssessmentFilter)) {
+        setActiveResult(null);
+      }
+      setConfirmBulkDelete(false);
+      await loadRecords(selectedAssessmentFilter);
+    } catch (err) {
+      console.error('Failed to delete grading records:', err);
+      setConfirmBulkDelete(false);
+      setRecordsError(err.message || 'Failed to delete grading records.');
+    } finally {
+      setBulkDeleting(false);
+    }
+  };
+
+  const filterTitle = assessments.find((a) => a.id === selectedAssessmentFilter)?.title;
 
   const handleToggleSelectAll = () => {
     if (selectedRecordIds.length === records.length && records.length > 0) {
@@ -209,7 +233,7 @@ export default function ResultsReview({ result, onNewEvaluation }) {
                 if (!confirmed) return;
                 try {
                   await api.deleteSelectedGradingRecords(selectedRecordIds);
-                  if (activeResult && selectedRecordIds.includes(activeResult.id)) {
+                  if (activeResult && selectedIdSet.has(activeResult.id)) {
                     setActiveResult(null);
                   }
                   setSelectedRecordIds([]);
@@ -227,25 +251,7 @@ export default function ResultsReview({ result, onNewEvaluation }) {
           )}
           <button
             className="btn btn-danger btn-sm"
-            onClick={async () => {
-              const targetDesc = selectedAssessmentFilter
-                ? 'all grading records for the selected assessment'
-                : 'ALL stored grading records';
-              const confirmed = window.confirm(
-                `Are you sure you want to permanently delete ${targetDesc}? This action cannot be undone.`
-              );
-              if (!confirmed) return;
-              try {
-                await api.deleteGradingRecords(selectedAssessmentFilter);
-                if (activeResult && (!selectedAssessmentFilter || activeResult.assessment_id === selectedAssessmentFilter)) {
-                  setActiveResult(null);
-                }
-                await loadRecords(selectedAssessmentFilter);
-              } catch (err) {
-                console.error('Failed to delete grading records:', err);
-                setRecordsError(err.message || 'Failed to delete grading records.');
-              }
-            }}
+            onClick={() => setConfirmBulkDelete(true)}
             disabled={loadingRecords || records.length === 0}
             title={selectedAssessmentFilter ? "Delete all records for selected assessment" : "Delete all stored records"}
           >
@@ -310,7 +316,7 @@ export default function ResultsReview({ result, onNewEvaluation }) {
                     <td style={{ padding: '0.65rem 0.5rem', textAlign: 'center' }} onClick={(e) => e.stopPropagation()}>
                       <input
                         type="checkbox"
-                        checked={selectedRecordIds.includes(rec.id)}
+                        checked={selectedIdSet.has(rec.id)}
                         onChange={() => handleToggleSelectRecord(rec.id)}
                         style={{ cursor: 'pointer', width: '15px', height: '15px' }}
                       />
@@ -386,6 +392,27 @@ export default function ResultsReview({ result, onNewEvaluation }) {
             </tbody>
           </table>
         </div>
+      )}
+
+      {confirmBulkDelete && (
+        <ConfirmModal
+          title={selectedAssessmentFilter ? 'Delete records for this assessment' : 'Delete ALL grading records'}
+          confirmText="DELETE"
+          confirmLabel={`Delete ${records.length} ${records.length === 1 ? 'record' : 'records'}`}
+          busy={bulkDeleting}
+          onConfirm={handleBulkDelete}
+          onCancel={() => setConfirmBulkDelete(false)}
+        >
+          <p>
+            This permanently deletes{' '}
+            <strong>
+              {selectedAssessmentFilter
+                ? `all ${records.length} grading records for "${filterTitle || 'the selected assessment'}"`
+                : `all ${records.length} stored grading records, for every assessment`}
+            </strong>
+            . Scores, feedback and audit provenance cannot be recovered.
+          </p>
+        </ConfirmModal>
       )}
     </div>
   );

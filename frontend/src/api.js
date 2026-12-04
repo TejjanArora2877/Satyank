@@ -1,4 +1,12 @@
-const API_BASE = 'http://127.0.0.1:8000';
+// Same-origin '/api' by default: the Vite dev server (and `vite preview`) proxies it to the
+// backend, so no CORS is involved. Set VITE_API_BASE to reach a backend elsewhere,
+// e.g. VITE_API_BASE=http://127.0.0.1:8000/api
+const API_BASE = (import.meta.env.VITE_API_BASE || '/api').replace(/\/+$/, '');
+
+// True for a request cancelled through an AbortController (component unmounted, filter changed, ...)
+export function isAbortError(err) {
+  return err?.name === 'AbortError';
+}
 
 async function handleResponse(response) {
   if (!response.ok) {
@@ -22,14 +30,14 @@ async function handleResponse(response) {
 
 export const api = {
   // System Health
-  async getHealth() {
-    const res = await fetch(`${API_BASE}/health`);
+  async getHealth(signal) {
+    const res = await fetch(`${API_BASE}/health`, { signal });
     return handleResponse(res);
   },
 
   // Section 1: Reference Materials
-  async getDocuments() {
-    const res = await fetch(`${API_BASE}/documents`);
+  async getDocuments(signal) {
+    const res = await fetch(`${API_BASE}/documents`, { signal });
     return handleResponse(res);
   },
 
@@ -59,8 +67,8 @@ export const api = {
   },
 
   // Section 2: Assessments and Rubrics
-  async getAssessments() {
-    const res = await fetch(`${API_BASE}/assessments`);
+  async getAssessments(signal) {
+    const res = await fetch(`${API_BASE}/assessments`, { signal });
     return handleResponse(res);
   },
 
@@ -151,13 +159,13 @@ export const api = {
     return handleResponse(res);
   },
 
-  async getBatchStatus(batchId) {
-    const res = await fetch(`${API_BASE}/grading/batch/${batchId}`);
+  async getBatchStatus(batchId, signal) {
+    const res = await fetch(`${API_BASE}/grading/batch/${batchId}`, { signal });
     return handleResponse(res);
   },
 
-  async listBatches(limit = 20) {
-    const res = await fetch(`${API_BASE}/grading/batches?limit=${limit}`);
+  async listBatches(limit = 20, signal) {
+    const res = await fetch(`${API_BASE}/grading/batches?limit=${limit}`, { signal });
     return handleResponse(res);
   },
 
@@ -165,11 +173,11 @@ export const api = {
     return `${API_BASE}/grading/batch/${batchId}/csv`;
   },
 
-  async fetchGradingRecords(assessmentId = '') {
+  async fetchGradingRecords(assessmentId = '', signal) {
     const url = assessmentId
       ? `${API_BASE}/grading/records?assessment_id=${encodeURIComponent(assessmentId)}`
       : `${API_BASE}/grading/records`;
-    const res = await fetch(url);
+    const res = await fetch(url, { signal });
     return handleResponse(res);
   },
 

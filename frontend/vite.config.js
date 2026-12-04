@@ -8,10 +8,11 @@ export default defineConfig({
     host: '127.0.0.1',
     port: 5173,
     proxy: {
+      // The backend serves every route under /api, so paths are forwarded unchanged.
+      // `vite preview` uses the same proxy.
       '/api': {
         target: 'http://127.0.0.1:8000',
-        changeOrigin: true,
-        rewrite: (path) => path.replace(/^\/api/, '')
+        changeOrigin: true
       }
     }
   }

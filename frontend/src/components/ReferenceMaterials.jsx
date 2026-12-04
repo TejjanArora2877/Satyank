@@ -1,5 +1,5 @@
-import React, { useState, useEffect } from 'react';
-import { api } from '../api';
+import React, { useState, useEffect, useRef } from 'react';
+import { api, isAbortError } from '../api';
 
 export default function ReferenceMaterials() {
   const [documents, setDocuments] = useState([]);
@@ -18,21 +18,32 @@ export default function ReferenceMaterials() {
   const [docToDelete, setDocToDelete] = useState(null);
   const [deleting, setDeleting] = useState(false);
 
+  const documentsRequest = useRef(null);
+
+  // A newer load cancels the previous one; the last one is cancelled when the section closes
   const fetchDocuments = async () => {
+    documentsRequest.current?.abort();
+    const controller = new AbortController();
+    documentsRequest.current = controller;
     try {
       setLoading(true);
-      const res = await api.getDocuments();
+      const res = await api.getDocuments(controller.signal);
       setDocuments(res.documents || []);
       setError(null);
     } catch (err) {
+      if (isAbortError(err)) return;
       setError(err.message);
     } finally {
-      setLoading(false);
+      if (documentsRequest.current === controller) {
+        documentsRequest.current = null;
+        setLoading(false);
+      }
     }
   };
 
   useEffect(() => {
     fetchDocuments();
+    return () => documentsRequest.current?.abort();
   }, []);
 
   const handleFileChange = (e) => {

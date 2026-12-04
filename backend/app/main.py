@@ -66,12 +66,11 @@ app.add_middleware(
 )
 
 from backend.app.routers import health, documents, assessments, grading
-app.include_router(health.router)
-app.include_router(documents.router)
-app.include_router(assessments.router)
-app.include_router(assessments.router, prefix="/api")
-app.include_router(grading.router)
-app.include_router(grading.router, prefix="/api")
+# Every router is served under /api (what the frontend calls) and, for existing scripts
+# and tests, also without the prefix.
+for _router in (health.router, documents.router, assessments.router, grading.router):
+    app.include_router(_router)
+    app.include_router(_router, prefix="/api")
 
 @app.get("/")
 def root():

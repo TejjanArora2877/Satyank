@@ -1,17 +1,18 @@
 import React, { useState, useEffect } from 'react';
-import { api } from '../api';
+import { api, isAbortError } from '../api';
 
 // Remembers the batch being watched, so switching tabs or reloading the page doesn't lose it
 const ACTIVE_BATCH_KEY = 'satyank.activeBatchId';
 const BATCH_POLL_MS = 2000;
 
 export default function GradeSubmissions({
+  assessments,
+  assessmentsLoading,
+  assessmentsError,
   selectedAssessmentId,
   onSelectAssessment,
   onGradingSuccess
 }) {
-  const [assessments, setAssessments] = useState([]);
-  const [loadingAssessments, setLoadingAssessments] = useState(false);
   const [inputMode, setInputMode] = useState('text'); // 'text' | 'file' | 'batch'
 
   // Single Text mode
@@ -32,38 +33,28 @@ export default function GradeSubmissions({
   const [gradingStage, setGradingStage] = useState('');
   const [error, setError] = useState(null);
 
+  // Pre-select the first assessment when none (or a deleted one) is selected
   useEffect(() => {
-    const fetchAssessments = async () => {
-      try {
-        setLoadingAssessments(true);
-        const res = await api.getAssessments();
-        setAssessments(res.assessments || []);
-        if (!selectedAssessmentId && res.assessments && res.assessments.length > 0) {
-          onSelectAssessment(res.assessments[0].id);
-        }
-      } catch (err) {
-        setError(err.message);
-      } finally {
-        setLoadingAssessments(false);
-      }
-    };
-    fetchAssessments();
-  }, [selectedAssessmentId, onSelectAssessment]);
+    if (assessments.length === 0) return;
+    if (!assessments.some((a) => a.id === selectedAssessmentId)) {
+      onSelectAssessment(assessments[0].id);
+    }
+  }, [assessments, selectedAssessmentId, onSelectAssessment]);
 
   // Restore the last batch (or the most recent unfinished one) when the tab opens
   useEffect(() => {
-    let cancelled = false;
+    const controller = new AbortController();
     const restoreBatch = async () => {
       try {
         let batchId = localStorage.getItem(ACTIVE_BATCH_KEY);
         if (!batchId) {
-          const { batches } = await api.listBatches(1);
+          const { batches } = await api.listBatches(1, controller.signal);
           const latest = batches && batches[0];
           if (latest && latest.status === 'processing') batchId = latest.batch_id;
         }
         if (!batchId) return;
-        const job = await api.getBatchStatus(batchId);
-        if (cancelled) return;
+        const job = await api.getBatchStatus(batchId, controller.signal);
+        if (controller.signal.aborted) return;
         localStorage.setItem(ACTIVE_BATCH_KEY, job.batch_id);
         setBatchJob(job);
         if (job.status === 'processing') {
@@ -75,7 +66,7 @@ export default function GradeSubmissions({
       }
     };
     restoreBatch();
-    return () => { cancelled = true; };
+    return () => controller.abort();
   }, []);
 
   // Poll batch status: the next request is scheduled only after the previous one
@@ -83,20 +74,20 @@ export default function GradeSubmissions({
   const pollingBatchId = batchPolling && batchJob ? batchJob.batch_id : null;
   useEffect(() => {
     if (!pollingBatchId) return undefined;
-    let cancelled = false;
+    const controller = new AbortController();
     let timer = null;
 
     const poll = async () => {
       try {
-        const updated = await api.getBatchStatus(pollingBatchId);
-        if (cancelled) return;
+        const updated = await api.getBatchStatus(pollingBatchId, controller.signal);
+        if (controller.signal.aborted) return;
         setBatchJob(updated);
         if (updated.status !== 'processing') {
           setBatchPolling(false);
           return;
         }
       } catch (pollErr) {
-        if (cancelled) return;
+        if (controller.signal.aborted || isAbortError(pollErr)) return;
         if (pollErr.status === 404) {
           // The batch no longer exists on the server: stop polling
           localStorage.removeItem(ACTIVE_BATCH_KEY);
@@ -111,7 +102,7 @@ export default function GradeSubmissions({
 
     timer = setTimeout(poll, BATCH_POLL_MS);
     return () => {
-      cancelled = true;
+      controller.abort();
       clearTimeout(timer);
     };
   }, [pollingBatchId]);
@@ -231,7 +222,13 @@ export default function GradeSubmissions({
           <label className="form-label" htmlFor="select-assessment">
             Select Active Assessment *
           </label>
-          {assessments.length === 0 ? (
+          {assessmentsError ? (
+            <div className="alert alert-danger" style={{ marginTop: '0.5rem' }}>
+              Could not load assessments: {assessmentsError}
+            </div>
+          ) : assessments.length === 0 && assessmentsLoading ? (
+            <div style={{ marginTop: '0.5rem', color: 'var(--text-muted)' }}>Loading assessments...</div>
+          ) : assessments.length === 0 ? (
             <div className="alert alert-warning" style={{ marginTop: '0.5rem' }}>
               No assessments found in the system. Please create an assessment in Section 2 first.
             </div>
