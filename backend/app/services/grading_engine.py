@@ -2082,6 +2082,265 @@ class GradingEngine:
         mp_indices_dict = meta["mp_indices_dict"]
         unique_contra_candidates = meta["unique_contra_candidates"]
 
+        (
+            best_direct_fwd_ent,
+            best_ent_cand,
+            best_ent_cand_idx,
+            best_ent_sim,
+            best_fwd_ent,
+            cand_prop_nli,
+        ) = cls._forward_entailment(
+            best_cand=best_cand,
+            best_idx=best_idx,
+            best_sim=best_sim,
+            candidate_indices=candidate_indices,
+            candidate_windows=candidate_windows,
+            known_table_headers=known_table_headers,
+            prop=prop,
+            prop_subj=prop_subj,
+            sims=sims,
+            synth_cand=synth_cand,
+            synth_sim=synth_sim,
+        )
+
+        (
+            best_ent_cand,
+            best_ent_cand_idx,
+            best_ent_sim,
+            best_fwd_ent,
+        ) = cls._model_answer_entailment(
+            aligned_model_props=aligned_model_props,
+            augmented_distinctive_tokens=augmented_distinctive_tokens,
+            best_direct_fwd_ent=best_direct_fwd_ent,
+            best_ent_cand=best_ent_cand,
+            best_ent_cand_idx=best_ent_cand_idx,
+            best_ent_sim=best_ent_sim,
+            best_fwd_ent=best_fwd_ent,
+            cand_prop_nli=cand_prop_nli,
+            candidate_indices=candidate_indices,
+            candidate_windows=candidate_windows,
+            contradictions_found=contradictions_found,
+            distinctive_prop_tokens=distinctive_prop_tokens,
+            has_table_attr_conflict=has_table_attr_conflict,
+            known_table_headers=known_table_headers,
+            model_aligned_only_props=model_aligned_only_props,
+            mp_indices_dict=mp_indices_dict,
+            num_sentences=num_sentences,
+            prop=prop,
+            prop_subj=prop_subj,
+            prop_tokens=prop_tokens,
+            q_tokens=q_tokens,
+            sims=sims,
+            synth_cand=synth_cand,
+            synth_sim=synth_sim,
+            unique_contra_candidates=unique_contra_candidates,
+        )
+
+        ent_score = best_fwd_ent
+
+        (
+            best_ent_cand,
+            best_ent_sim,
+            ent_score,
+        ) = cls._reverse_entailment(
+            best_ent_cand=best_ent_cand,
+            best_ent_sim=best_ent_sim,
+            cand_prop_nli=cand_prop_nli,
+            candidate_windows=candidate_windows,
+            ent_score=ent_score,
+            is_proportional=is_proportional,
+            known_table_headers=known_table_headers,
+            prop=prop,
+            sims=sims,
+            synth_cand=synth_cand,
+            synth_sim=synth_sim,
+        )
+
+        # 3. Deterministic proposition scoring: concepts require genuine semantic entailment
+        # High-entailment credit is ONLY awarded if conceptually grounded
+        is_concept_grounded = bool(
+            (best_ent_cand and cls._is_conceptually_related(best_ent_cand, prop, best_ent_sim, augmented_distinctive_tokens, prop_tokens))
+            or (best_cand and cls._is_conceptually_related(best_cand, prop, best_sim, augmented_distinctive_tokens, prop_tokens))
+            or (best_sim >= 0.68)
+            or (best_sim >= 0.45 and distinctive_ratio >= 0.40 and bool(distinctive_overlap))
+        )
+
+        # 2. Contradiction check: unmask contradictions across candidate windows (both negated and affirmative misconceptions)
+        is_contradiction = False
+        is_prop_demonstrated = False
+        cand = ""
+
+        (
+            best_ent_cand,
+            cand,
+            ent_score,
+            is_concept_grounded,
+            is_contradiction,
+            is_prop_demonstrated,
+        ) = cls._table_attribute_conflict(
+            best_ent_cand=best_ent_cand,
+            cand=cand,
+            contradictions_found=contradictions_found,
+            ent_score=ent_score,
+            is_concept_grounded=is_concept_grounded,
+            is_contradiction=is_contradiction,
+            is_prop_demonstrated=is_prop_demonstrated,
+            known_table_headers=known_table_headers,
+            model_aligned_only_props=model_aligned_only_props,
+            prop=prop,
+            prop_subj=prop_subj,
+            student_sentences=student_sentences,
+        )
+
+        (
+            cand,
+            is_contradiction,
+            is_prop_demonstrated,
+        ) = cls._affirmative_inversion_check(
+            best_cand=best_cand,
+            best_ent_cand=best_ent_cand,
+            best_ent_cand_idx=best_ent_cand_idx,
+            best_ent_sim=best_ent_sim,
+            best_fwd_ent=best_fwd_ent,
+            cand=cand,
+            cand_prop_nli=cand_prop_nli,
+            contradictions_found=contradictions_found,
+            distinctive_prop_tokens=distinctive_prop_tokens,
+            ent_score=ent_score,
+            is_concept_grounded=is_concept_grounded,
+            is_contradiction=is_contradiction,
+            is_prop_demonstrated=is_prop_demonstrated,
+            known_table_headers=known_table_headers,
+            num_sentences=num_sentences,
+            prop=prop,
+            prop_max_rev_contra=prop_max_rev_contra,
+            prop_subj=prop_subj,
+            prop_tokens=prop_tokens,
+            q_tokens=q_tokens,
+            sibling_props=sibling_props,
+        )
+        (
+            cand,
+            is_contradiction,
+        ) = cls._negated_candidate_contradiction(
+            all_criteria_descriptions=all_criteria_descriptions,
+            best_ent_cand=best_ent_cand,
+            best_fwd_ent=best_fwd_ent,
+            cand=cand,
+            cand_embs=cand_embs,
+            contradictions_found=contradictions_found,
+            criterion_description=criterion_description,
+            criterion_name=criterion_name,
+            distinctive_prop_tokens=distinctive_prop_tokens,
+            ent_score=ent_score,
+            enum_items=enum_items,
+            is_contradiction=is_contradiction,
+            is_prop_demonstrated=is_prop_demonstrated,
+            is_proportional=is_proportional,
+            known_table_headers=known_table_headers,
+            model_aligned_only_props=model_aligned_only_props,
+            num_sentences=num_sentences,
+            prop=prop,
+            prop_emb=prop_emb,
+            prop_max_rev_contra=prop_max_rev_contra,
+            prop_subj=prop_subj,
+            prop_tokens=prop_tokens,
+            q_tokens=q_tokens,
+            sibling_prop_embs=sibling_prop_embs,
+            sibling_props=sibling_props,
+            sims=sims,
+            unique_contra_candidates=unique_contra_candidates,
+        )
+
+
+        has_citation_verification = cls._citation_support(
+            augmented_distinctive_tokens=augmented_distinctive_tokens,
+            best_cand=best_cand,
+            best_ent_cand=best_ent_cand,
+            cite_snippets=cite_snippets,
+            cite_tokens=cite_tokens,
+            ent_score=ent_score,
+            is_concept_grounded=is_concept_grounded,
+            is_contradiction=is_contradiction,
+            precomputed_cite_embs=precomputed_cite_embs,
+            prop_tokens=prop_tokens,
+            student_text=student_text,
+        )
+
+        if is_contradiction:
+            p_mult = 0.0
+        elif ent_score >= 0.55 and is_concept_grounded:
+            if ent_score >= 0.65 or has_citation_verification:
+                p_mult = 1.0
+            else:
+                p_mult = ent_score
+        elif ent_score >= 0.20 and is_concept_grounded:
+            if best_sim >= 0.80 or (best_sim >= 0.50 and distinctive_ratio >= 0.45):
+                fuzzy = cls._fuzzy_similarity_multiplier(best_sim, 0.50, 0.85)
+                base_mult = min(1.0, 0.50 + 0.50 * max(ent_score, fuzzy, distinctive_ratio))
+                p_mult = 1.0 if has_citation_verification else base_mult
+            else:
+                p_mult = 0.0
+        else:
+            best_cand_subj = cls._extract_linearized_subject(best_cand, known_table_headers) if best_cand else None
+            if (
+                is_concept_grounded
+                and prop_subj is None
+                and best_cand_subj is None
+                and best_sim >= 0.70
+                and distinctive_ratio >= 0.55
+                and best_cand
+                and cls._is_same_polarity_paraphrase(
+                    best_cand, prop, best_sim,
+                    cls._extract_content_tokens(best_cand),
+                    prop_tokens, distinctive_prop_tokens
+                )
+            ):
+                p_mult = max(0.65, cls._fuzzy_similarity_multiplier(best_sim, 0.45, 0.80))
+            elif is_concept_grounded and best_sim >= 0.85 and distinctive_ratio >= 0.75:
+                p_mult = 0.50 if has_citation_verification else 0.25
+            else:
+                p_mult = 0.0
+
+        if is_contradiction:
+            missing_concepts.append(prop)
+            if cand:
+                matched_excerpt_windows.append(cand)
+        elif p_mult >= 0.50:
+            present_concepts.append(prop)
+            cand_to_save = best_ent_cand or best_cand
+            if cand_to_save:
+                matched_excerpt_windows.append(cand_to_save)
+        else:
+            missing_concepts.append(prop)
+
+        prop_mult_map[prop] = p_mult
+        if p_mult >= 0.50:
+            demonstrated_props.add(prop)
+        proposition_multipliers.append(p_mult)
+
+    @classmethod
+    def _forward_entailment(
+        cls,
+        *,
+        best_cand,
+        best_idx,
+        best_sim,
+        candidate_indices,
+        candidate_windows,
+        known_table_headers,
+        prop,
+        prop_subj,
+        sims,
+        synth_cand,
+        synth_sim,
+    ):
+        """
+        Forward entailment of the proposition by each candidate window (batched) and by the
+        synthesised candidate: the best entailing candidate and the strongest entailment.
+
+        Returns best_direct_fwd_ent, best_ent_cand, best_ent_cand_idx, best_ent_sim, best_fwd_ent, cand_prop_nli.
+        """
         # 1. Candidate entailment check for technical paraphrases (batched across candidate windows)
         fwd_pairs = [(candidate_windows[i], prop) for i in candidate_indices]
         fwd_results = cls._predict_nli_batch(fwd_pairs, known_table_headers) if fwd_pairs else []
@@ -2123,7 +2382,53 @@ class GradingEngine:
                     best_ent_cand_idx = None
 
         best_direct_fwd_ent = best_fwd_ent
+        return (
+            best_direct_fwd_ent,
+            best_ent_cand,
+            best_ent_cand_idx,
+            best_ent_sim,
+            best_fwd_ent,
+            cand_prop_nli,
+        )
 
+    @classmethod
+    def _model_answer_entailment(
+        cls,
+        *,
+        aligned_model_props,
+        augmented_distinctive_tokens,
+        best_direct_fwd_ent,
+        best_ent_cand,
+        best_ent_cand_idx,
+        best_ent_sim,
+        best_fwd_ent,
+        cand_prop_nli,
+        candidate_indices,
+        candidate_windows,
+        contradictions_found,
+        distinctive_prop_tokens,
+        has_table_attr_conflict,
+        known_table_headers,
+        model_aligned_only_props,
+        mp_indices_dict,
+        num_sentences,
+        prop,
+        prop_subj,
+        prop_tokens,
+        q_tokens,
+        sims,
+        synth_cand,
+        synth_sim,
+        unique_contra_candidates,
+    ):
+        """
+        Auxiliary entailment through the model answer's own explanations of this proposition
+        (skipped on a table-attribute conflict; a candidate that contradicts the proposition
+        directly does not count). A proposition reaching 0.55 only this way is recorded in
+        model_aligned_only_props.
+
+        Returns best_ent_cand, best_ent_cand_idx, best_ent_sim, best_fwd_ent.
+        """
         # Auxiliary model answer proposition entailment check:
         # Rewards student answers using teacher's model-answer specific explanations
         if aligned_model_props:
@@ -2259,9 +2564,34 @@ class GradingEngine:
 
         if best_fwd_ent > best_direct_fwd_ent and best_fwd_ent >= 0.55 and best_direct_fwd_ent < 0.55:
             model_aligned_only_props.add(prop)
+        return (
+            best_ent_cand,
+            best_ent_cand_idx,
+            best_ent_sim,
+            best_fwd_ent,
+        )
 
-        ent_score = best_fwd_ent
+    @classmethod
+    def _reverse_entailment(
+        cls,
+        *,
+        best_ent_cand,
+        best_ent_sim,
+        cand_prop_nli,
+        candidate_windows,
+        ent_score,
+        is_proportional,
+        known_table_headers,
+        prop,
+        sims,
+        synth_cand,
+        synth_sim,
+    ):
+        """
+        Reverse entailment for complex paraphrases, used when forward entailment is below 0.65.
 
+        Returns best_ent_cand, best_ent_sim, ent_score.
+        """
         # Reverse entailment check for complex paraphrases (skipped if forward entailment already >= 0.65)
         if not is_proportional and ent_score < 0.65:
             rev_indices = [i for i, cand in enumerate(candidate_windows) if sims[i] >= 0.50]
@@ -2291,21 +2621,36 @@ class GradingEngine:
                             ent_score = rev_ent
                             best_ent_cand = synth_cand
                             best_ent_sim = synth_sim
-
-        # 3. Deterministic proposition scoring: concepts require genuine semantic entailment
-        # High-entailment credit is ONLY awarded if conceptually grounded
-        is_concept_grounded = bool(
-            (best_ent_cand and cls._is_conceptually_related(best_ent_cand, prop, best_ent_sim, augmented_distinctive_tokens, prop_tokens))
-            or (best_cand and cls._is_conceptually_related(best_cand, prop, best_sim, augmented_distinctive_tokens, prop_tokens))
-            or (best_sim >= 0.68)
-            or (best_sim >= 0.45 and distinctive_ratio >= 0.40 and bool(distinctive_overlap))
+        return (
+            best_ent_cand,
+            best_ent_sim,
+            ent_score,
         )
 
-        # 2. Contradiction check: unmask contradictions across candidate windows (both negated and affirmative misconceptions)
-        is_contradiction = False
-        is_prop_demonstrated = False
-        cand = ""
+    @classmethod
+    def _table_attribute_conflict(
+        cls,
+        *,
+        best_ent_cand,
+        cand,
+        contradictions_found,
+        ent_score,
+        is_concept_grounded,
+        is_contradiction,
+        is_prop_demonstrated,
+        known_table_headers,
+        model_aligned_only_props,
+        prop,
+        prop_subj,
+        student_sentences,
+    ):
+        """
+        Attribute-value check for linearised table rows, on single sentences naming the same
+        entity: a conflicting attribute value is a contradiction; a sentence matching every
+        attribute (and no conflict) demonstrates the proposition.
 
+        Returns best_ent_cand, cand, ent_score, is_concept_grounded, is_contradiction, is_prop_demonstrated.
+        """
         # Structured Attribute-Value Verification & Conflict Check for Linearized Table Rows
         # Evaluated strictly on single atomic sentences with exact entity equality
         if prop_subj is not None:
@@ -2344,7 +2689,47 @@ class GradingEngine:
                 best_ent_cand = struct_full_cand
                 is_concept_grounded = True
                 is_prop_demonstrated = True
+        return (
+            best_ent_cand,
+            cand,
+            ent_score,
+            is_concept_grounded,
+            is_contradiction,
+            is_prop_demonstrated,
+        )
 
+    @classmethod
+    def _affirmative_inversion_check(
+        cls,
+        *,
+        best_cand,
+        best_ent_cand,
+        best_ent_cand_idx,
+        best_ent_sim,
+        best_fwd_ent,
+        cand,
+        cand_prop_nli,
+        contradictions_found,
+        distinctive_prop_tokens,
+        ent_score,
+        is_concept_grounded,
+        is_contradiction,
+        is_prop_demonstrated,
+        known_table_headers,
+        num_sentences,
+        prop,
+        prop_max_rev_contra,
+        prop_subj,
+        prop_tokens,
+        q_tokens,
+        sibling_props,
+    ):
+        """
+        Whether an apparently entailing candidate is an affirmative misconception or an
+        inversion of the proposition rather than a statement of it.
+
+        Returns cand, is_contradiction, is_prop_demonstrated.
+        """
         # Verify if apparent high forward entailment is an affirmative misconception / inversion
         if not is_contradiction and is_concept_grounded and (ent_score >= 0.55 or best_fwd_ent >= 0.65):
             verify_cand = best_ent_cand or best_cand
@@ -2460,6 +2845,50 @@ class GradingEngine:
                         is_prop_demonstrated = True
             else:
                 is_prop_demonstrated = True
+        return (
+            cand,
+            is_contradiction,
+            is_prop_demonstrated,
+        )
+
+    @classmethod
+    def _negated_candidate_contradiction(
+        cls,
+        *,
+        all_criteria_descriptions,
+        best_ent_cand,
+        best_fwd_ent,
+        cand,
+        cand_embs,
+        contradictions_found,
+        criterion_description,
+        criterion_name,
+        distinctive_prop_tokens,
+        ent_score,
+        enum_items,
+        is_contradiction,
+        is_prop_demonstrated,
+        is_proportional,
+        known_table_headers,
+        model_aligned_only_props,
+        num_sentences,
+        prop,
+        prop_emb,
+        prop_max_rev_contra,
+        prop_subj,
+        prop_tokens,
+        q_tokens,
+        sibling_prop_embs,
+        sibling_props,
+        sims,
+        unique_contra_candidates,
+    ):
+        """
+        Contradiction check across the candidate windows that may contradict the proposition
+        (negated and affirmative), unless a contradiction was already found.
+
+        Returns cand, is_contradiction.
+        """
         neg_regex = r'(?i)\b(never|not|no|neither|nor|cannot|can\'t|won\'t|doesn\'t|don\'t|discards?|avoids?|rejects?|fails?|false|incorrect|incompatible|inefficient|unnecessary|unneeded|pointless|interchangeable|same\s+thing)\b'
 
         if unique_contra_candidates and not is_contradiction:
@@ -2812,8 +3241,32 @@ class GradingEngine:
                             f"Student stated '{cand[:80]}...' which contradicts expected concept '{prop}'"
                         )
                         break
+        return (
+            cand,
+            is_contradiction,
+        )
 
+    @classmethod
+    def _citation_support(
+        cls,
+        *,
+        augmented_distinctive_tokens,
+        best_cand,
+        best_ent_cand,
+        cite_snippets,
+        cite_tokens,
+        ent_score,
+        is_concept_grounded,
+        is_contradiction,
+        precomputed_cite_embs,
+        prop_tokens,
+        student_text,
+    ):
+        """
+        Whether retrieved textbook citations support the proposition, lexically and semantically.
 
+        Returns has_citation_verification.
+        """
         # 4. Citation evidence verification: check lexical and semantic support from retrieved textbook citations
         has_citation_verification = False
         if (
@@ -2834,58 +3287,7 @@ class GradingEngine:
 
             if max_cite_sim >= 0.55 and len(cite_token_overlap) >= 2:
                 has_citation_verification = True
-
-        if is_contradiction:
-            p_mult = 0.0
-        elif ent_score >= 0.55 and is_concept_grounded:
-            if ent_score >= 0.65 or has_citation_verification:
-                p_mult = 1.0
-            else:
-                p_mult = ent_score
-        elif ent_score >= 0.20 and is_concept_grounded:
-            if best_sim >= 0.80 or (best_sim >= 0.50 and distinctive_ratio >= 0.45):
-                fuzzy = cls._fuzzy_similarity_multiplier(best_sim, 0.50, 0.85)
-                base_mult = min(1.0, 0.50 + 0.50 * max(ent_score, fuzzy, distinctive_ratio))
-                p_mult = 1.0 if has_citation_verification else base_mult
-            else:
-                p_mult = 0.0
-        else:
-            best_cand_subj = cls._extract_linearized_subject(best_cand, known_table_headers) if best_cand else None
-            if (
-                is_concept_grounded
-                and prop_subj is None
-                and best_cand_subj is None
-                and best_sim >= 0.70
-                and distinctive_ratio >= 0.55
-                and best_cand
-                and cls._is_same_polarity_paraphrase(
-                    best_cand, prop, best_sim,
-                    cls._extract_content_tokens(best_cand),
-                    prop_tokens, distinctive_prop_tokens
-                )
-            ):
-                p_mult = max(0.65, cls._fuzzy_similarity_multiplier(best_sim, 0.45, 0.80))
-            elif is_concept_grounded and best_sim >= 0.85 and distinctive_ratio >= 0.75:
-                p_mult = 0.50 if has_citation_verification else 0.25
-            else:
-                p_mult = 0.0
-
-        if is_contradiction:
-            missing_concepts.append(prop)
-            if cand:
-                matched_excerpt_windows.append(cand)
-        elif p_mult >= 0.50:
-            present_concepts.append(prop)
-            cand_to_save = best_ent_cand or best_cand
-            if cand_to_save:
-                matched_excerpt_windows.append(cand_to_save)
-        else:
-            missing_concepts.append(prop)
-
-        prop_mult_map[prop] = p_mult
-        if p_mult >= 0.50:
-            demonstrated_props.add(prop)
-        proposition_multipliers.append(p_mult)
+        return has_citation_verification
 
     @classmethod
     def evaluate_criterion(
