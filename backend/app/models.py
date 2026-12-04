@@ -155,6 +155,25 @@ class GradingResponse(BaseModel):
     provenance: Dict[str, Any]
     question_results: Optional[List[QuestionGradingResult]] = None
 
+class GradingRecordSummary(BaseModel):
+    """One row of the grading history list: no student text, breakdown or citations."""
+    id: str
+    created_at: Optional[str] = None
+    submission_type: Optional[str] = None
+    submission_filename: Optional[str] = None
+    assessment_id: str
+    assessment_title: str
+    total_score: float
+    max_score: float
+    percentage: float
+    requires_teacher_review: bool
+
+class GradingRecordPage(BaseModel):
+    items: List[GradingRecordSummary]
+    total: int
+    limit: int
+    offset: int
+
 class DeleteRecordsBatchRequest(BaseModel):
     record_ids: List[str]
 

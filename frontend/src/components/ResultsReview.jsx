@@ -105,9 +105,16 @@ function CriterionCard({ crit, getScoreColor }) {
   );
 }
 
+const PAGE_SIZE = 25;
+
 export default function ResultsReview({ assessments, result, onNewEvaluation }) {
   const [activeResult, setActiveResult] = useState(result);
+  // One page of record summaries; the full record is fetched when one is opened
   const [records, setRecords] = useState([]);
+  const [totalRecords, setTotalRecords] = useState(0);
+  const [page, setPage] = useState(0);
+  const [openingRecordId, setOpeningRecordId] = useState(null);
+  const openRequest = useRef(null);
   const [selectedRecordIds, setSelectedRecordIds] = useState([]);
   const [selectedAssessmentFilter, setSelectedAssessmentFilter] = useState('');
   const [loadingRecords, setLoadingRecords] = useState(false);
@@ -126,7 +133,7 @@ export default function ResultsReview({ assessments, result, onNewEvaluation }) 
 
   // A newer load (filter change, refresh) cancels the one still running, so an older
   // response can never overwrite the records of the current filter.
-  const loadRecords = async (assessmentId = selectedAssessmentFilter) => {
+  const loadRecords = async (assessmentId = selectedAssessmentFilter, pageIndex = page) => {
     recordsRequest.current?.abort();
     const controller = new AbortController();
     recordsRequest.current = controller;
@@ -134,8 +141,17 @@ export default function ResultsReview({ assessments, result, onNewEvaluation }) 
     setRecordsError(null);
     setSelectedRecordIds([]);
     try {
-      const data = await api.fetchGradingRecords(assessmentId, controller.signal);
-      setRecords(data || []);
+      const data = await api.fetchGradingRecordSummaries(
+        { assessmentId, limit: PAGE_SIZE, offset: pageIndex * PAGE_SIZE },
+        controller.signal
+      );
+      if (data.items.length === 0 && pageIndex > 0 && data.total > 0) {
+        // This page emptied (e.g. after deleting its records): show the last page instead
+        setPage(Math.ceil(data.total / PAGE_SIZE) - 1);
+        return;
+      }
+      setRecords(data.items);
+      setTotalRecords(data.total);
     } catch (err) {
       if (isAbortError(err)) return;
       console.error('Failed to fetch grading records:', err);
@@ -149,10 +165,39 @@ export default function ResultsReview({ assessments, result, onNewEvaluation }) 
   };
 
   useEffect(() => {
-    loadRecords(selectedAssessmentFilter);
-  }, [selectedAssessmentFilter]);
+    loadRecords(selectedAssessmentFilter, page);
+  }, [selectedAssessmentFilter, page]);
 
-  useEffect(() => () => recordsRequest.current?.abort(), []);
+  useEffect(() => () => {
+    recordsRequest.current?.abort();
+    openRequest.current?.abort();
+  }, []);
+
+  const pageCount = Math.max(1, Math.ceil(totalRecords / PAGE_SIZE));
+  const firstShown = totalRecords === 0 ? 0 : page * PAGE_SIZE + 1;
+  const lastShown = page * PAGE_SIZE + records.length;
+
+  const handleOpenRecord = async (summary) => {
+    openRequest.current?.abort();
+    const controller = new AbortController();
+    openRequest.current = controller;
+    setOpeningRecordId(summary.id);
+    setRecordsError(null);
+    try {
+      const full = await api.getGradingRecord(summary.id, controller.signal);
+      setActiveResult(full);
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    } catch (err) {
+      if (isAbortError(err)) return;
+      console.error('Failed to load grading record:', err);
+      setRecordsError(err.message || 'Failed to load this grading record.');
+    } finally {
+      if (openRequest.current === controller) {
+        openRequest.current = null;
+        setOpeningRecordId(null);
+      }
+    }
+  };
 
   const handleBulkDelete = async () => {
     try {
@@ -196,7 +241,7 @@ export default function ResultsReview({ assessments, result, onNewEvaluation }) 
             Previous Assessment Results
           </h3>
           <span className="badge badge-neutral" style={{ fontSize: '0.75rem' }}>
-            {records.length} {records.length === 1 ? 'Record' : 'Records'}
+            {totalRecords} {totalRecords === 1 ? 'Record' : 'Records'}
           </span>
         </div>
 
@@ -205,7 +250,10 @@ export default function ResultsReview({ assessments, result, onNewEvaluation }) 
             className="form-control"
             style={{ width: 'auto', minWidth: '220px', padding: '0.35rem 0.65rem', fontSize: '0.85rem' }}
             value={selectedAssessmentFilter}
-            onChange={(e) => setSelectedAssessmentFilter(e.target.value)}
+            onChange={(e) => {
+              setSelectedAssessmentFilter(e.target.value);
+              setPage(0);
+            }}
           >
             <option value="">All Stored Assessments</option>
             {assessments.map((a) => (
@@ -287,7 +335,7 @@ export default function ResultsReview({ assessments, result, onNewEvaluation }) 
                     checked={records.length > 0 && selectedRecordIds.length === records.length}
                     onChange={handleToggleSelectAll}
                     disabled={records.length === 0}
-                    title="Select / Deselect All"
+                    title="Select / Deselect all records on this page"
                     style={{ cursor: 'pointer', width: '15px', height: '15px' }}
                   />
                 </th>
@@ -349,12 +397,10 @@ export default function ResultsReview({ assessments, result, onNewEvaluation }) 
                           padding: '0.25rem 0.65rem',
                           fontSize: '0.8rem'
                         }}
-                        onClick={() => {
-                          setActiveResult(rec);
-                          window.scrollTo({ top: 0, behavior: 'smooth' });
-                        }}
+                        onClick={() => handleOpenRecord(rec)}
+                        disabled={openingRecordId === rec.id}
                       >
-                        {isSelected ? 'Viewing' : 'View Breakdown'}
+                        {openingRecordId === rec.id ? 'Loading...' : isSelected ? 'Viewing' : 'View Breakdown'}
                       </button>
                       <button
                         className="btn btn-danger btn-sm"
@@ -394,11 +440,38 @@ export default function ResultsReview({ assessments, result, onNewEvaluation }) 
         </div>
       )}
 
+      {totalRecords > PAGE_SIZE && (
+        <div className="pagination-bar">
+          <span>
+            Showing {firstShown}–{lastShown} of {totalRecords}
+          </span>
+          <div className="pagination-buttons">
+            <button
+              className="btn btn-secondary btn-sm"
+              onClick={() => setPage((p) => Math.max(0, p - 1))}
+              disabled={loadingRecords || page === 0}
+            >
+              ← Newer
+            </button>
+            <span>
+              Page {page + 1} of {pageCount}
+            </span>
+            <button
+              className="btn btn-secondary btn-sm"
+              onClick={() => setPage((p) => Math.min(pageCount - 1, p + 1))}
+              disabled={loadingRecords || page >= pageCount - 1}
+            >
+              Older →
+            </button>
+          </div>
+        </div>
+      )}
+
       {confirmBulkDelete && (
         <ConfirmModal
           title={selectedAssessmentFilter ? 'Delete records for this assessment' : 'Delete ALL grading records'}
           confirmText="DELETE"
-          confirmLabel={`Delete ${records.length} ${records.length === 1 ? 'record' : 'records'}`}
+          confirmLabel={`Delete ${totalRecords} ${totalRecords === 1 ? 'record' : 'records'}`}
           busy={bulkDeleting}
           onConfirm={handleBulkDelete}
           onCancel={() => setConfirmBulkDelete(false)}
@@ -407,8 +480,8 @@ export default function ResultsReview({ assessments, result, onNewEvaluation }) 
             This permanently deletes{' '}
             <strong>
               {selectedAssessmentFilter
-                ? `all ${records.length} grading records for "${filterTitle || 'the selected assessment'}"`
-                : `all ${records.length} stored grading records, for every assessment`}
+                ? `all ${totalRecords} grading records for "${filterTitle || 'the selected assessment'}"`
+                : `all ${totalRecords} stored grading records, for every assessment`}
             </strong>
             . Scores, feedback and audit provenance cannot be recovered.
           </p>
@@ -421,7 +494,7 @@ export default function ResultsReview({ assessments, result, onNewEvaluation }) 
   if (!activeResult) {
     return (
       <div className="results-container">
-        {records.length > 0 ? (
+        {totalRecords > 0 ? (
           <div>
             <div className="card" style={{ padding: '1.25rem 1.5rem', marginBottom: '1.25rem' }}>
               <div className="flex-between" style={{ alignItems: 'center' }}>

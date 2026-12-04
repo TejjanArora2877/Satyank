@@ -143,7 +143,9 @@ The frontend calls the backend at `/api` on its own address, and the Vite server
 | `POST` | `/grading/grade-file` | Grades a single `.pdf`, `.docx`, or `.txt` student submission |
 | `POST` | `/grading/batch-zip` | Starts an asynchronous batch grading job from a `.zip` archive |
 | `GET` | `/grading/batch/{batch_id}/csv` | Exports criterion-by-criterion batch grading results as a `.csv` report |
-| `GET` | `/grading/records` | Retrieves persisted grading audit records with provenance and citations |
+| `GET` | `/grading/records` | Retrieves persisted grading audit records with provenance and citations (all, or a page with `limit`/`offset`) |
+| `GET` | `/grading/records/summary` | One page of the grading history (scores and metadata only) with the total count |
+| `GET` | `/grading/records/{record_id}` | One full grading record with breakdown, citations and provenance |
 
 ---
 

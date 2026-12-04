@@ -5,7 +5,7 @@ import json
 import shutil
 import logging
 from typing import List, Optional
-from fastapi import APIRouter, UploadFile, File, Form, HTTPException, status, Response
+from fastapi import APIRouter, UploadFile, File, Form, HTTPException, Query, status, Response
 
 logger = logging.getLogger(__name__)
 from backend.app.config import settings
@@ -15,6 +15,8 @@ from backend.app.database import get_db
 from backend.app.models import (
     GradeTextRequest,
     GradingResponse,
+    GradingRecordSummary,
+    GradingRecordPage,
     BatchJobResponse,
     BatchJobListResponse,
     CriterionGradingResult,
@@ -41,91 +43,158 @@ def _save_or_raise(res: GradingResponse, student_text: str, sub_type: str, sub_f
             detail="Grading finished but the result could not be saved. Please try again."
         )
 
-@router.get("/records", response_model=List[GradingResponse])
-def get_grading_records(assessment_id: Optional[str] = None):
-    """
-    Returns historical grading records stored in SQLite, optionally filtered by assessment_id.
-    Joined with assessments table for assessment_title.
-    Ordered by created_at DESC (most recent first).
-    """
-    query = """
-        SELECT
-            g.id, g.assessment_id, g.submission_type, g.submission_filename,
-            g.student_text, g.total_score, g.max_score, g.percentage,
-            g.requires_teacher_review, g.review_reasons,
-            g.criterion_results, g.evidence_citations, g.provenance,
-            g.question_results, g.overall_feedback, g.created_at,
-            COALESCE(a.title, g.assessment_title) as assessment_title
-        FROM grading_records g
-        LEFT JOIN assessments a ON g.assessment_id = a.id
-    """
-    params = []
+_FULL_RECORD_COLUMNS = """
+    g.id, g.assessment_id, g.submission_type, g.submission_filename,
+    g.student_text, g.total_score, g.max_score, g.percentage,
+    g.requires_teacher_review, g.review_reasons,
+    g.criterion_results, g.evidence_citations, g.provenance,
+    g.question_results, g.overall_feedback, g.created_at,
+    COALESCE(a.title, g.assessment_title) as assessment_title
+"""
+
+_SUMMARY_COLUMNS = """
+    g.id, g.assessment_id, g.submission_type, g.submission_filename,
+    g.total_score, g.max_score, g.percentage, g.requires_teacher_review, g.created_at,
+    COALESCE(a.title, g.assessment_title) as assessment_title
+"""
+
+_NEWEST_FIRST = " ORDER BY g.created_at DESC, g.rowid DESC"
+
+
+def _records_filter(assessment_id: Optional[str]):
     if assessment_id:
-        query += " WHERE g.assessment_id = ?"
-        params.append(assessment_id)
-    query += " ORDER BY g.created_at DESC, g.rowid DESC"
+        return " WHERE g.assessment_id = ?", [assessment_id]
+    return "", []
 
-    records: List[GradingResponse] = []
+
+@router.get("/records", response_model=List[GradingResponse])
+def get_grading_records(
+    response: Response,
+    assessment_id: Optional[str] = None,
+    limit: Optional[int] = Query(None, ge=1, le=500),
+    offset: int = Query(0, ge=0),
+):
+    """
+    Returns full historical grading records stored in SQLite, optionally filtered by
+    assessment_id, most recent first. Without `limit` every record is returned; with it,
+    one page, and the X-Total-Count header gives the number of matching records.
+    For a lightweight list, use GET /grading/records/summary.
+    """
+    where, params = _records_filter(assessment_id)
+    query = f"SELECT {_FULL_RECORD_COLUMNS} FROM grading_records g LEFT JOIN assessments a ON g.assessment_id = a.id{where}{_NEWEST_FIRST}"
+    page_params = list(params)
+    if limit is not None:
+        query += " LIMIT ? OFFSET ?"
+        page_params += [limit, offset]
+
     with get_db() as conn:
-        cursor = conn.cursor()
-        cursor.execute(query, tuple(params))
-        rows = cursor.fetchall()
-        for row in rows:
-            try:
-                review_reasons = json.loads(row["review_reasons"]) if row["review_reasons"] else []
-            except Exception:
-                review_reasons = []
+        rows = conn.execute(query, tuple(page_params)).fetchall()
+        if limit is not None:
+            total = conn.execute(f"SELECT COUNT(*) FROM grading_records g{where}", tuple(params)).fetchone()[0]
+            response.headers["X-Total-Count"] = str(total)
+    return [_row_to_grading_response(row) for row in rows]
 
-            try:
-                raw_crits = json.loads(row["criterion_results"]) if row["criterion_results"] else []
-                criterion_breakdown = [CriterionGradingResult(**c) for c in raw_crits]
-            except Exception:
-                criterion_breakdown = []
 
-            try:
-                raw_cits = json.loads(row["evidence_citations"]) if row["evidence_citations"] else []
-                citations = [EvidenceCitation(**cit) for cit in raw_cits]
-            except Exception:
-                citations = []
+@router.get("/records/summary", response_model=GradingRecordPage)
+def get_grading_record_summaries(
+    assessment_id: Optional[str] = None,
+    limit: int = Query(25, ge=1, le=200),
+    offset: int = Query(0, ge=0),
+):
+    """
+    One page of the grading history for list views: scores and metadata only, most
+    recent first, with the total number of matching records.
+    """
+    where, params = _records_filter(assessment_id)
+    with get_db() as conn:
+        total = conn.execute(f"SELECT COUNT(*) FROM grading_records g{where}", tuple(params)).fetchone()[0]
+        rows = conn.execute(
+            f"SELECT {_SUMMARY_COLUMNS} FROM grading_records g LEFT JOIN assessments a ON g.assessment_id = a.id"
+            f"{where}{_NEWEST_FIRST} LIMIT ? OFFSET ?",
+            tuple(params + [limit, offset]),
+        ).fetchall()
+    items = [
+        GradingRecordSummary(
+            id=row["id"],
+            assessment_id=row["assessment_id"] or "",
+            assessment_title=row["assessment_title"] or "Assessment",
+            submission_type=row["submission_type"],
+            submission_filename=row["submission_filename"],
+            total_score=float(row["total_score"]),
+            max_score=float(row["max_score"]),
+            percentage=float(row["percentage"]),
+            requires_teacher_review=bool(row["requires_teacher_review"]),
+            created_at=row["created_at"],
+        )
+        for row in rows
+    ]
+    return GradingRecordPage(items=items, total=total, limit=limit, offset=offset)
 
-            try:
-                provenance = json.loads(row["provenance"]) if row["provenance"] else {}
-            except Exception:
-                provenance = {}
 
+@router.get("/records/{record_id}", response_model=GradingResponse)
+def get_grading_record(record_id: str):
+    """One full grading record: breakdown, citations, provenance and student text."""
+    with get_db() as conn:
+        row = conn.execute(
+            f"SELECT {_FULL_RECORD_COLUMNS} FROM grading_records g "
+            "LEFT JOIN assessments a ON g.assessment_id = a.id WHERE g.id = ?",
+            (record_id,),
+        ).fetchone()
+    if not row:
+        raise HTTPException(status_code=404, detail="Grading record not found.")
+    return _row_to_grading_response(row)
+
+
+def _row_to_grading_response(row) -> GradingResponse:
+    """Builds the API response from a grading_records row (selected with _FULL_RECORD_COLUMNS)."""
+    try:
+        review_reasons = json.loads(row["review_reasons"]) if row["review_reasons"] else []
+    except Exception:
+        review_reasons = []
+    try:
+        raw_crits = json.loads(row["criterion_results"]) if row["criterion_results"] else []
+        criterion_breakdown = [CriterionGradingResult(**c) for c in raw_crits]
+    except Exception:
+        criterion_breakdown = []
+    try:
+        raw_cits = json.loads(row["evidence_citations"]) if row["evidence_citations"] else []
+        citations = [EvidenceCitation(**cit) for cit in raw_cits]
+    except Exception:
+        citations = []
+    try:
+        provenance = json.loads(row["provenance"]) if row["provenance"] else {}
+    except Exception:
+        provenance = {}
+    question_results = None
+    if "question_results" in row.keys() and row["question_results"]:
+        try:
+            raw_q = json.loads(row["question_results"])
+            question_results = [QuestionGradingResult(**q) for q in raw_q]
+        except Exception:
             question_results = None
-            if "question_results" in row.keys() and row["question_results"]:
-                try:
-                    raw_q = json.loads(row["question_results"])
-                    question_results = [QuestionGradingResult(**q) for q in raw_q]
-                except Exception:
-                    question_results = None
+    overall_feedback = ""
+    if "overall_feedback" in row.keys() and row["overall_feedback"]:
+        overall_feedback = row["overall_feedback"]
+    return GradingResponse(
+        id=row["id"],
+        assessment_id=row["assessment_id"] or "",
+        assessment_title=row["assessment_title"] or "Assessment",
+        submission_type=row["submission_type"],
+        submission_filename=row["submission_filename"],
+        student_text=row["student_text"],
+        total_score=float(row["total_score"]),
+        max_score=float(row["max_score"]),
+        percentage=float(row["percentage"]),
+        requires_teacher_review=bool(row["requires_teacher_review"]),
+        review_reasons=review_reasons,
+        criterion_breakdown=criterion_breakdown,
+        citations=citations,
+        provenance=provenance,
+        question_results=question_results,
+        overall_feedback=overall_feedback,
+        created_at=row["created_at"]
+    )
 
-            overall_feedback = ""
-            if "overall_feedback" in row.keys() and row["overall_feedback"]:
-                overall_feedback = row["overall_feedback"]
-
-            records.append(GradingResponse(
-                id=row["id"],
-                assessment_id=row["assessment_id"] or "",
-                assessment_title=row["assessment_title"] or "Assessment",
-                submission_type=row["submission_type"],
-                submission_filename=row["submission_filename"],
-                student_text=row["student_text"],
-                total_score=float(row["total_score"]),
-                max_score=float(row["max_score"]),
-                percentage=float(row["percentage"]),
-                requires_teacher_review=bool(row["requires_teacher_review"]),
-                review_reasons=review_reasons,
-                criterion_breakdown=criterion_breakdown,
-                citations=citations,
-                provenance=provenance,
-                question_results=question_results,
-                overall_feedback=overall_feedback,
-                created_at=row["created_at"]
-            ))
-
-    return records
 
 @router.delete("/records/{record_id}")
 def delete_grading_record(record_id: str):

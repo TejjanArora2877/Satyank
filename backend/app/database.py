@@ -171,6 +171,11 @@ def init_db():
             "CREATE INDEX IF NOT EXISTS idx_records_assessment_created "
             "ON grading_records(assessment_id, created_at);"
         )
+        # Newest-first paging of all records (the unfiltered Results list)
+        cursor.execute(
+            "CREATE INDEX IF NOT EXISTS idx_records_created "
+            "ON grading_records(created_at);"
+        )
 
         # ZIP batch grading jobs. Persisted so progress, results and CSV export survive a
         # restart, and unfinished batches resume. status: processing (waiting or running),

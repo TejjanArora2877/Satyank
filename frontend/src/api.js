@@ -181,6 +181,20 @@ export const api = {
     return handleResponse(res);
   },
 
+  // One page of the grading history (scores and metadata only), newest first
+  async fetchGradingRecordSummaries({ assessmentId = '', limit = 25, offset = 0 } = {}, signal) {
+    const params = new URLSearchParams({ limit: String(limit), offset: String(offset) });
+    if (assessmentId) params.set('assessment_id', assessmentId);
+    const res = await fetch(`${API_BASE}/grading/records/summary?${params}`, { signal });
+    return handleResponse(res);
+  },
+
+  // One full record: criterion breakdown, citations, provenance and student text
+  async getGradingRecord(recordId, signal) {
+    const res = await fetch(`${API_BASE}/grading/records/${encodeURIComponent(recordId)}`, { signal });
+    return handleResponse(res);
+  },
+
   async deleteGradingRecord(recordId) {
     const res = await fetch(`${API_BASE}/grading/records/${recordId}`, {
       method: 'DELETE',
