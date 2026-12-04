@@ -13,6 +13,27 @@ from backend.app.services.models_loader import ModelsLoader
 
 
 class ContradictionsMixin:
+    # Wording that turns an affirmative sentence into a misconception ("only", "never", "without", ...)
+    _MISCONCEPTION_CUE = re.compile(
+        r'(?i)\b(only|never|cannot|can\'t|without|always|exclusively|same\s+key|ignore|reject|pull[\s-]+power|unplug)\b'
+    )
+
+    @classmethod
+    def _asymmetric_nli_conflict(cls, c_text, prop, c_ent, known_table_headers) -> bool:
+        """
+        Forward NLI can report entailment for a misconception that shares the proposition's
+        wording ("moving objects slow down and stop without any external forces" ->
+        "an object remains at rest ... unless acted upon by a net external force"), while
+        the reverse direction is a near-certain contradiction. With a misconception cue in
+        the sentence, the reverse direction decides.
+        """
+        if c_ent < 0.35 or not cls._MISCONCEPTION_CUE.search(c_text or ""):
+            return False
+        rev = ModelsLoader._nli_cache.get((prop, c_text))
+        if rev is None:
+            rev = cls._predict_nli_batch([(prop, c_text)], known_table_headers)[0]
+        return rev["contradiction"] >= 0.97 and rev["entailment"] <= 0.02
+
     @staticmethod
     def _revoke_contradicted_model_aligned_props(
         *,
@@ -452,6 +473,14 @@ class ContradictionsMixin:
         # that proposition is DEMONSTRATED. An affirmative sentence elsewhere in a multi-sentence
         # essay must NEVER wipe out a demonstrated concept! Only an explicit negation
         # with high contradiction can flag a demonstrated concept.
+        # A misconception that forward NLI mistakes for entailment (both decision paths below
+        # require forward contradiction to exceed forward entailment, so they cannot catch it)
+        if cls._asymmetric_nli_conflict(c_text, prop, c_ent, known_table_headers):
+            contra_msg = f"Student stated '{c_text[:80]}...' which contradicts expected concept '{prop}'"
+            if contra_msg not in contradictions_found:
+                contradictions_found.append(contra_msg)
+            return True
+
         if is_prop_demonstrated:
             return cls._demonstrated_prop_contradicted(
                 c_contra=c_contra,
@@ -641,7 +670,8 @@ class ContradictionsMixin:
                 return True
 
         # If candidate has moderate forward entailment to prop, it expresses the concept, not contradicts it!
-        if c_ent >= 0.35:
+        # (unless the reverse direction shows the forward entailment is an NLI error)
+        if c_ent >= 0.35 and not cls._asymmetric_nli_conflict(c_text, prop, c_ent, known_table_headers):
             return True
 
         # For enumerations/proportional criteria or list of examples:
@@ -772,10 +802,7 @@ class ContradictionsMixin:
             if is_contrapositive or is_contrast_subclause_entailed:
                 return False
 
-            has_polarity_inversion = bool(re.search(
-                r'(?i)\b(only|never|cannot|can\'t|without|always|exclusively|same\s+key|ignore|reject|pull[\s-]+power|unplug)\b',
-                c_text
-            ))
+            has_polarity_inversion = bool(cls._MISCONCEPTION_CUE.search(c_text))
             # A demonstrated concept is only revoked by a sentence with a polarity cue: strong
             # reverse-NLI contradiction alone is not enough, because NLI also reports it for
             # correct paraphrases worded differently (e.g. "Memory-based learning ... uses

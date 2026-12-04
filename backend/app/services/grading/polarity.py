@@ -87,6 +87,9 @@ class PolarityMixin:
         ({"one", "single", "unique", "sole", "unary"}, {"multiple", "many", "several", "plural"}),
         ({"before", "prior", "preceding"}, {"after", "subsequent", "following"}),
         ({"always", "universal", "universally"}, {"never", "rarely", "seldom"}),
+        # A restriction against its removal ("returns only matching records" vs "returns all
+        # rows regardless of whether keys match")
+        ({"only", "solely", "exclusively"}, {"regardless", "irrespective"}),
         ({"deterministic"}, {"nondeterministic", "non-deterministic"}),
         ({"decidable"}, {"undecidable"}),
         ({"closed"}, {"unclosed"}),
