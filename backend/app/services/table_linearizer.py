@@ -98,6 +98,11 @@ class TableLinearizer:
         header_re = re.compile(
             r'(?i)^\s*(?:question|ques|q|problem|part|model\s+answer|authoritative\s+answer|expected\s+answer|sample\s+answer|rubric|grading\s+criteria|marking\s+criteria|marking\s+scheme|criteria|title|assessment\s+title)\b'
         )
+        # Numbered answer labels followed by text on the same line ("Q2. ...", "Q3) ...", "Answer 2: ..."),
+        # which header_re misses because it needs a word boundary right after the keyword.
+        numbered_label_re = re.compile(
+            r'(?i)^\s*(?:question|ques|q|answer|ans|problem|part)\s*[\.\:\-\)]*\s*\d+\s*[:\.\-\)]'
+        )
         bullet_re = re.compile(r'^\s*(?:[-*•]|\d+[\.)]|\([0-9a-zA-Z]+\))\s+')
 
         for p in paragraphs:
@@ -113,6 +118,7 @@ class TableLinearizer:
             for line in lines:
                 is_boundary = (
                     bool(question_label_pattern.match(line))
+                    or bool(numbered_label_re.match(line))
                     or bool(header_re.match(line))
                     or bool(bullet_re.match(line))
                     or line.startswith("|")
