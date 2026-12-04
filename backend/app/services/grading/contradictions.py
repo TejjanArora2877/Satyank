@@ -129,6 +129,7 @@ class ContradictionsMixin:
         best_fwd_ent,
         cand,
         cand_prop_nli,
+        criterion_name,
         contradictions_found,
         distinctive_prop_tokens,
         ent_score,
@@ -153,6 +154,8 @@ class ContradictionsMixin:
         # Verify if apparent high forward entailment is an affirmative misconception / inversion
         if not is_contradiction and is_concept_grounded and (ent_score >= 0.55 or best_fwd_ent >= 0.65):
             verify_cand = best_ent_cand or best_cand
+            if cls._other_variant_sentence(verify_cand, prop, criterion_name):
+                verify_cand = None  # about another named variant: neither inversion nor support
             if verify_cand:
                 # Symmetric Table-vs-Prose Contradiction Isolation Guard
                 is_sibling_table_cand = False
@@ -512,6 +515,11 @@ class ContradictionsMixin:
         related to it, about another entity, criterion or sibling proposition, a
         same-polarity paraphrase, or the proposition is already entailed elsewhere).
         """
+        # Named-variant guard: a sentence about another named variant ("A LEFT OUTER JOIN ..."
+        # against "An INNER JOIN ...") states a different fact, not the opposite of this one
+        if cls._other_variant_sentence(c_text, prop, criterion_name):
+            return True
+
         # Rule 2A: Never evaluate contradiction if candidate is not conceptually grounded in proposition
         c_sim = float(sims[c_idx]) if c_idx < len(sims) else None
         if not cls._is_conceptually_related(c_text, prop, c_sim, distinctive_prop_tokens, prop_tokens):

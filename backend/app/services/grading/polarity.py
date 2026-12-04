@@ -1,15 +1,25 @@
 """
 Comparing what two texts say: conceptual relatedness, negation and polarity,
-antonyms, mathematical expressions, same-polarity paraphrases and scope-boundary clauses.
+antonyms, mathematical expressions, same-polarity paraphrases, scope-boundary clauses
+and named variants of the same thing (INNER vs OUTER JOIN, Second vs Third Law).
 
 Part of GradingEngine (see engine.py); methods are called through cls.
 """
 import re
-from typing import Optional, Set
+from typing import Dict, List, Optional, Set, Tuple
 
 from sklearn.metrics.pairwise import cosine_similarity
 
 from backend.app.services.models_loader import ModelsLoader
+
+
+# Words that cannot be the head of a named variant ("MBL is ...", "It is ...")
+_FUNCTION_WORDS = {
+    "is", "are", "was", "were", "be", "been", "being", "has", "have", "had", "can", "cannot",
+    "could", "will", "would", "should", "may", "might", "must", "do", "does", "did", "not",
+    "and", "or", "of", "to", "in", "on", "for", "with", "by", "as", "at", "from", "that",
+    "which", "it", "its", "this", "these", "those",
+}
 
 
 class PolarityMixin:
@@ -198,3 +208,72 @@ class PolarityMixin:
         ):
             return True
         return False
+
+    # ------------------------------------------------------------------
+    # Named variants of the same thing ("INNER JOIN" vs "FULL OUTER JOIN",
+    # "Second Law" vs "Third Law"): a sentence about one variant neither
+    # contradicts nor demonstrates a proposition about another.
+    # ------------------------------------------------------------------
+
+    _VARIANT_ORDINALS = {"first", "second", "third", "fourth", "fifth", "zeroth"}
+
+    @staticmethod
+    def _lead_words(text: str) -> Tuple[List[str], bool]:
+        """The first words of a text, without a leading possessive name or article."""
+        words = re.findall(r"[A-Za-z][A-Za-z'\-]*", text or "")[:6]
+        stripped = False
+        if words and re.fullmatch(r"[A-Z][a-z]+'s", words[0]):
+            words, stripped = words[1:], True
+        while words and words[0].lower() in ("a", "an", "the"):
+            words, stripped = words[1:], True
+        return words, stripped
+
+    @classmethod
+    def _lead_variants(cls, text: str) -> Dict[str, Tuple[List[str], bool]]:
+        """
+        For a head word at position 2 or 3 of the text's start: head (singular) ->
+        (lower-case modifiers before it, whether they name a variant). A modifier names a
+        variant if it is an ordinal, or is capitalised like its head ("INNER JOIN",
+        "Second Law"); a capitalised subject followed by a verb ("MBL uses") does not.
+        """
+        words, stripped = cls._lead_words(text)
+        out: Dict[str, Tuple[List[str], bool]] = {}
+        for idx in (1, 2):
+            if idx >= len(words) or words[idx].lower() in _FUNCTION_WORDS:
+                continue
+            mods = [(i, w) for i, w in enumerate(words[:idx]) if w.lower() not in ("a", "an", "the")]
+            if not mods or any(w.lower() in _FUNCTION_WORDS for _, w in mods):
+                continue
+            head_word = words[idx]
+            named = any(
+                w.lower() in cls._VARIANT_ORDINALS
+                or (len(w) > 1 and w.isupper() and head_word.isupper())
+                or (w[0].isupper() and (i > 0 or stripped) and head_word[0].isupper())
+                for i, w in mods
+            )
+            out.setdefault(re.sub(r"s$", "", head_word.lower()), ([w.lower() for _, w in mods], named))
+        return out
+
+    @classmethod
+    def _names_different_variant(cls, text_a: str, text_b: str) -> bool:
+        """
+        Whether both texts start by naming a variant of the same thing, at least one of
+        them by name, and the variants differ. One variant written as the tail of the
+        other ("OUTER JOIN" / "LEFT OUTER JOIN") counts as the same.
+        """
+        va, vb = cls._lead_variants(text_a), cls._lead_variants(text_b)
+        for head in set(va) & set(vb):
+            (ma, na), (mb, nb) = va[head], vb[head]
+            if not (na or nb):
+                continue
+            short, long_ = (ma, mb) if len(ma) <= len(mb) else (mb, ma)
+            if long_[len(long_) - len(short):] != short:
+                return True
+        return False
+
+    @classmethod
+    def _other_variant_sentence(cls, sentence: Optional[str], prop: str, criterion_name: str) -> bool:
+        """A single sentence that names a different variant than the proposition or its criterion."""
+        return bool(sentence) and len(cls._split_sentences(sentence)) == 1 and (
+            cls._names_different_variant(sentence, prop) or cls._names_different_variant(sentence, criterion_name)
+        )

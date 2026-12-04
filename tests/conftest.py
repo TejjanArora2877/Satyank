@@ -52,7 +52,6 @@ def _run_ollama(config) -> bool:
 # changing scoring behaviour, which needs an explicit decision. They still run and are
 # reported as xfail; one that starts passing shows up as XPASS and can be removed here.
 KNOWN_SCORING_FAILURES = {
-    "tests/test_cross_subject_grading.py::test_dbms_correct_and_paraphrase_high_marks",
     "tests/test_cross_subject_grading.py::test_dbms_partial_irrelevant_contradictory_differentiation",
     "tests/test_cross_subject_grading.py::test_physics_partial_irrelevant_contradictory_differentiation",
     "tests/test_grading_engine.py::test_regression_genuine_contradiction_detected",

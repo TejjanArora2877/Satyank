@@ -146,6 +146,11 @@ class PropositionCheckMixin:
 
         # 3. Deterministic proposition scoring: concepts require genuine semantic entailment
         # High-entailment credit is ONLY awarded if conceptually grounded
+        # A single sentence about another named variant ("Newton's Second Law ..." for a
+        # Third Law criterion) does not demonstrate this proposition, whatever NLI says
+        if cls._other_variant_sentence(best_ent_cand, prop, criterion_name):
+            ent_score = 0.0
+            best_fwd_ent = 0.0
         is_concept_grounded = bool(
             (best_ent_cand and cls._is_conceptually_related(best_ent_cand, prop, best_ent_sim, augmented_distinctive_tokens, prop_tokens))
             or (best_cand and cls._is_conceptually_related(best_cand, prop, best_sim, augmented_distinctive_tokens, prop_tokens))
@@ -192,6 +197,7 @@ class PropositionCheckMixin:
             best_fwd_ent=best_fwd_ent,
             cand=cand,
             cand_prop_nli=cand_prop_nli,
+            criterion_name=criterion_name,
             contradictions_found=contradictions_found,
             distinctive_prop_tokens=distinctive_prop_tokens,
             ent_score=ent_score,
