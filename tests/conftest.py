@@ -23,6 +23,9 @@ from backend.app.services.llm_feedback import LLMFeedbackService
 from backend.app.services import assessment_parser as assessment_parser_module
 from backend.app.routers import health as health_module
 
+# Opt-in golden-output check for behaviour-preserving refactors (EIOS_GOLDEN=record|verify)
+pytest_plugins = ["golden_outputs"]
+
 
 # ---------------------------------------------------------------------------
 # Ollama: offline by default

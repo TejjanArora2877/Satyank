@@ -173,6 +173,17 @@ pytest --run-ollama
 - **Known scoring failures are reported as `xfail`.** A few grading-quality tests expect scores the current engine doesn't produce. They are listed in `KNOWN_SCORING_FAILURES` in `tests/conftest.py`; if one starts passing it shows as `XPASS` and can be removed from the list.
 - **Textbook acceptance suite:** `tests/test_mbl_acceptance.py` is skipped unless `EIOS_TEST_TEXTBOOK` points to the reference PDF.
 
+### Refactoring the grading engine safely
+
+`tests/golden_outputs.py` records the complete output of every `GradingEngine.evaluate_criterion` call made by the test suite (marks, reasons, feedback, concept lists, citations and feedback flags) and checks that a refactor reproduces it exactly:
+
+```bash
+EIOS_GOLDEN=record pytest -p no:cacheprovider   # before changing the code
+EIOS_GOLDEN=verify pytest -p no:cacheprovider   # after each change: any difference fails the test that made the call
+```
+
+The recording depends on the machine (GPU or CPU arithmetic), so it is kept locally (`tests/.golden_*.json`, ignored by git). Without `EIOS_GOLDEN` the check is off.
+
 ### Database schema changes
 
 The SQLite schema is versioned. Each change is a numbered migration in `backend/app/migrations.py`, applied once per database at startup in its own transaction and recorded in the `schema_migrations` table. Before applying anything to an existing database, the server writes a backup next to it (`eios.pre-migration-v<N>.<time>.bak`). To change the schema, append a new migration; never edit one that has already been released. The server refuses to start on a database migrated by a newer version of the app.
