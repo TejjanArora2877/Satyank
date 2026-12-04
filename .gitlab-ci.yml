@@ -1,0 +1,69 @@
+# GitLab CI for Satyank.
+#
+# The free tier gives the 3cs3 group 400 compute minutes per month, so tests run
+# automatically only where they matter most:
+#   - merge requests
+#   - the default branch (main)
+#   - "Run pipeline" from the GitLab web UI
+# On every other push the jobs are created as manual (a play button in the pipeline),
+# which uses no minutes unless clicked.
+
+workflow:
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    # A branch with an open merge request already gets the MR pipeline: avoid a duplicate
+    - if: $CI_COMMIT_BRANCH && $CI_OPEN_MERGE_REQUESTS
+      when: never
+    - if: $CI_COMMIT_BRANCH
+
+.when_it_matters:
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+    - if: $CI_PIPELINE_SOURCE == "web"
+    - when: manual
+      allow_failure: true
+
+stages:
+  - test
+
+backend:
+  stage: test
+  extends: .when_it_matters
+  image: python:3.13-slim
+  timeout: 45m
+  variables:
+    PIP_CACHE_DIR: "$CI_PROJECT_DIR/.cache/pip"
+    HF_HOME: "$CI_PROJECT_DIR/.cache/huggingface"
+    PIP_DISABLE_PIP_VERSION_CHECK: "1"
+  cache:
+    key:
+      files:
+        - requirements.txt
+        - requirements-dev.txt
+    paths:
+      - .cache/pip
+      - .cache/huggingface
+  script:
+    # CPU-only PyTorch: no GPU on shared runners, and the default build is ~2 GB larger
+    - pip install torch --index-url https://download.pytorch.org/whl/cpu
+    - pip install -r requirements-dev.txt
+    - ruff check .
+    # Ollama is not available here: tests run with it switched off (see tests/conftest.py)
+    - pytest -q -p no:cacheprovider --timeout=900
+
+frontend:
+  stage: test
+  extends: .when_it_matters
+  image: node:22-alpine
+  timeout: 15m
+  cache:
+    key:
+      files:
+        - frontend/package-lock.json
+    paths:
+      - frontend/.npm
+  script:
+    - cd frontend
+    - npm ci --cache .npm --prefer-offline
+    - npm run build
