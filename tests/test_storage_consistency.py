@@ -222,7 +222,7 @@ def test_legacy_cascade_schema_is_migrated_with_backup(tmp_path, monkeypatch):
     monkeypatch.setattr(settings, "SQLITE_DB_PATH", db_path)
     init_db()
 
-    assert list(tmp_path.glob("legacy.pre-grading-records-migration.*.bak")), "No backup written before migration"
+    assert list(tmp_path.glob("legacy.pre-migration-v0.*.bak")), "No backup written before migration"
     with get_db() as conn:
         fks = conn.execute("PRAGMA foreign_key_list(grading_records)").fetchall()
         assert all(fk["on_delete"].upper() == "SET NULL" for fk in fks if fk["table"] == "assessments")
