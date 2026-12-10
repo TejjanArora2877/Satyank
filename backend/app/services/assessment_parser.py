@@ -66,6 +66,22 @@ class AssessmentDocumentParser:
         re.IGNORECASE
     )
 
+    @staticmethod
+    def _strip_continuation_header(line: str) -> str:
+        """Removes a leading "Question 2 (continued):" / "Model Answer (cont.)" header from a line and returns
+        the rest; a line where the marker does not follow such a header is returned unchanged. Written
+        without nested optional whitespace so long runs of spaces cannot cause regex backtracking."""
+        m = re.search(r'(?i)\(?\s*\b(?:continued|cont\.?|contd\.?)(?:\s*\))?', line)
+        if not m:
+            return line.strip()
+        prefix = line[:m.start()].strip()
+        header_like = re.fullmatch(
+            r'(?i)(?:(?:question|ques|q|problem|part|model\s+answer|answer|rubric)\b)?[\d.:\-) ]*', prefix
+        )
+        if not header_like:
+            return line.strip()
+        return line[m.end():].lstrip(" \t:.-)").strip()
+
     @classmethod
     def _parse_bullet_criterion(cls, line: str) -> Optional[Dict[str, Any]]:
         """A criterion from a rubric bullet line, or None. Marks can be given after the name or at the end
@@ -339,11 +355,7 @@ class AssessmentDocumentParser:
                         if curr_q:
                             if re.search(r'\b(?:model\s+answer|answer)\b', stripped, re.IGNORECASE):
                                 curr_q["active_section"] = "model_answer"
-                        clean_trailing = re.sub(
-                            r'(?i)^\s*(?:question|ques|q|problem|part)?\s*[\.\:\-\)]*\s*\d*\s*[\.\:\-\)]*\s*(?:\(?\s*(?:continued|cont\.?)\s*\)?)\s*[:.\-\)]*\s*',
-                            '',
-                            stripped
-                        ).strip()
+                        clean_trailing = cls._strip_continuation_header(stripped)
                         if clean_trailing and curr_q:
                             if curr_q["active_section"] == "model_answer":
                                 curr_q["model_answer_parts"].append(clean_trailing)

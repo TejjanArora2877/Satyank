@@ -742,3 +742,37 @@ def test_question_containing_the_word_continued_is_not_merged():
 
     assert len(parsed["questions"]) == 3
     assert "continued to rise" in parsed["questions"][2]["question_text"]
+
+
+# ---------------------------------------------------------------------------------------------
+# Minor items
+# ---------------------------------------------------------------------------------------------
+
+# 35. Regexes on submitted text run in linear time
+
+def test_segmenter_handles_long_blank_line_runs_quickly():
+    import time as _time
+    text = "Q1. Normalization reduces redundancy." + "\n" * 20000 + "ACID properties guarantee reliable transactions."
+
+    t0 = _time.perf_counter()
+    AnswerSegmenter.segment_submission(text, DB_QUESTIONS)
+
+    assert _time.perf_counter() - t0 < 1.5
+
+
+def test_parser_handles_long_space_runs_before_continued_quickly():
+    import time as _time
+    doc = "Question 1: Define TCP.\nModel Answer: TCP is reliable.\n" + "Q" + " " * 150 + "x see (continued)\n"
+
+    t0 = _time.perf_counter()
+    AssessmentDocumentParser.parse_document("paper.txt", doc.encode())
+
+    assert _time.perf_counter() - t0 < 1.5
+
+
+def test_continued_header_is_still_stripped():
+    parsed = _parse("Question 1: Define TCP.\nModel Answer: TCP is a reliable protocol.\n"
+                    "Model Answer (continued): It retransmits lost segments.\n")
+
+    assert "It retransmits lost segments." in parsed["questions"][0]["model_answer"]
+    assert "continued" not in parsed["questions"][0]["model_answer"].lower()

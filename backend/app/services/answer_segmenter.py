@@ -26,7 +26,9 @@ STOPWORDS = {
 }
 
 ANCHOR_REGEX = re.compile(
-    r'(?im)^\s*(?:'
+    # [ \t]* rather than \s*: \s* would also consume newlines, so every line start inside a run of blank
+    # lines would rescan the rest of the run (quadratic time on long blank runs)
+    r'(?im)^[ \t]*(?:'
     r'(?:question|ques|q|answer|ans|part)\s*[\.\:\-\)]*\s*(?P<kw_num>\d+)\b'
     # A letter label ("Part A:", "Question B)") needs a delimiter or line end after it, and is not
     # accepted after answer/ans, so "Ans: A process is..." stays an answer that starts with "A".
@@ -41,7 +43,7 @@ ANCHOR_REGEX = re.compile(
 PARAGRAPH_START_REGEX = re.compile(r'(?:\A|\n[ \t]*\n)[ \t]*\Z')
 
 INLINE_ANCHOR_REGEX = re.compile(
-    r'(?im)^\s*(?:question|ques|q)\s*(\d+)\s*[:\.\-\)]\s+'
+    r'(?im)^[ \t]*(?:question|ques|q)\s*(\d+)\s*[:\.\-\)]\s+'
 )
 
 EXPLICIT_PREFIX_REGEX = re.compile(
