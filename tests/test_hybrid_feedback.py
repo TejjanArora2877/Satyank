@@ -7,7 +7,7 @@ from backend.app.main import app
 from backend.app.config import settings
 from backend.app.database import init_db
 from backend.app.models import AssessmentResponse, RubricCriterionResponse
-from backend.app.services.grading_engine import GradingEngine
+from backend.app.services.grading import GradingEngine
 from backend.app.services.llm_feedback import LLMFeedbackService
 
 client = TestClient(app)
@@ -311,8 +311,13 @@ def test_feedback_mode_llm_selectable(sample_assessment):
         )
 
         assert response.total_score == 10.0
-        assert response.provenance.get("ollama_calls") == 4
-        assert mock_client.post.call_count == 4
+        # Feedback for all criteria is requested in one batched call; in 'llm' mode every
+        # criterion is in it, including full-mark ones that 'hybrid' mode answers itself
+        assert response.provenance.get("ollama_calls") == 1
+        assert mock_client.post.call_count == 1
+        prompt = mock_client.post.call_args.kwargs["json"]["prompt"]
+        for crit in sample_assessment.criteria:
+            assert f"Criterion Name: {crit.name}" in prompt
 
 def test_feedback_mode_none_score_only(sample_assessment):
     """

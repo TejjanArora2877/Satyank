@@ -6,6 +6,7 @@ import httpx
 from typing import Optional, List, Dict, Any
 from backend.app.config import settings
 from backend.app.models import EvidenceCitation
+from backend.app.services.preprocessor import Preprocessor
 
 logger = logging.getLogger(__name__)
 
@@ -741,6 +742,10 @@ class LLMFeedbackService:
         ]
         prompt_present = cls._clean_concept_list(clean_present, strip_examples=False)
         prompt_missing = cls._clean_concept_list(clean_missing, strip_examples=False)
+        # Personal details in the student's words are not sent to the LLM; the consistency
+        # checks below still compare against the original text
+        prompt_student_text = Preprocessor.redact_student_pii(eval_student_text)
+        prompt_contra = [Preprocessor.redact_student_pii(c) for c in prompt_contra]
 
         base_prompt = f"""<|begin_of_text|><|start_header_id|>system<|end_header_id|>
 You are an expert academic evaluator. Provide direct, objective, constructive feedback in 2-3 sentences.
@@ -766,7 +771,7 @@ Expected Concepts for '{criterion_name}':
 {expected_concepts_str}
 
 Student's Submitted Answer Relevant to '{criterion_name}':
-\"\"\"{eval_student_text}\"\"\"
+\"\"\"{prompt_student_text}\"\"\"
 
 Evaluation Findings for '{criterion_name}':
 - Verified concepts present in student answer: {'; '.join(prompt_present) if prompt_present else 'None'}
@@ -799,7 +804,7 @@ Provide 2-3 concise, constructive feedback sentences for the student adhering to
                     "stream": False,
                     "keep_alive": "15m",
                     "options": {
-                        "num_ctx": 1024,
+                        "num_ctx": settings.OLLAMA_FEEDBACK_NUM_CTX,
                         "num_predict": 80,
                         "temperature": 0.2,
                         "top_p": 0.9
@@ -1028,10 +1033,10 @@ Respond with ONLY the JSON object mapping each criterion ID to its feedback stri
                     "options": {
                         "temperature": 0.0,
                         "num_predict": 160,
-                        "num_ctx": 1024
+                        "num_ctx": settings.OLLAMA_FEEDBACK_NUM_CTX
                     }
                 },
-                timeout=35.0
+                timeout=settings.OLLAMA_BATCH_FEEDBACK_TIMEOUT_SECONDS
             )
             duration_ms = (time.perf_counter() - t0) * 1000
             if response.status_code == 200:
@@ -1208,7 +1213,7 @@ Provide a 2-sentence constructive overall evaluation summary:
                     "stream": False,
                     "keep_alive": "15m",
                     "options": {
-                        "num_ctx": 1024,
+                        "num_ctx": settings.OLLAMA_FEEDBACK_NUM_CTX,
                         "num_predict": 80,
                         "temperature": 0.2,
                         "top_p": 0.9

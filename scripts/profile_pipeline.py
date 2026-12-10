@@ -1,13 +1,16 @@
+"""
+Profiles cold-start model loading and each grading stage against the first assessment in the database.
+Run from the repository root:  python -m scripts.profile_pipeline
+(Kept outside backend/app because it queries the database when imported.)
+"""
 import time
-import json
 import sqlite3
 from backend.app.config import settings
 from backend.app.routers.assessments import _fetch_assessment_by_id
 from backend.app.services.models_loader import ModelsLoader
 from backend.app.services.retriever import HybridRetriever
-from backend.app.services.grading_engine import GradingEngine
+from backend.app.services.grading import GradingEngine
 from backend.app.services.llm_feedback import LLMFeedbackService
-from backend.app.models import AssessmentResponse
 
 # Connect to database and fetch assessment
 conn = sqlite3.connect(str(settings.SQLITE_DB_PATH))

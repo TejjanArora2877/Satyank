@@ -1,8 +1,28 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { api } from '../api';
+import { api, isAbortError } from '../api';
 
-export default function AssessmentsRubrics({ selectedAssessmentId, onSelectAssessment }) {
-  const [assessments, setAssessments] = useState([]);
+// Stable React keys for questions and criteria being edited (removed before saving)
+let nextRowKey = 0;
+const rowKey = () => `row-${++nextRowKey}`;
+
+const newCriterion = (fields = {}) => ({ _key: rowKey(), name: '', description: '', max_marks: 5, ...fields });
+
+const newQuestion = (questionOrder, criteria) => ({
+  _key: rowKey(),
+  question_order: questionOrder,
+  question_text: '',
+  model_answer: '',
+  criteria: criteria || [newCriterion()],
+});
+
+export default function AssessmentsRubrics({
+  assessments,
+  assessmentsLoading,
+  assessmentsError,
+  refreshAssessments,
+  selectedAssessmentId,
+  onSelectAssessment
+}) {
   const [documents, setDocuments] = useState([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(null);
@@ -21,58 +41,28 @@ export default function AssessmentsRubrics({ selectedAssessmentId, onSelectAsses
   const [title, setTitle] = useState('');
   const [totalMarks, setTotalMarks] = useState(10);
   const [docScope, setDocScope] = useState('ALL');
-  const [questions, setQuestions] = useState([
-    {
-      question_order: 1,
-      question_text: '',
-      model_answer: '',
-      criteria: [
-        { name: '', description: '', max_marks: 5 },
-        { name: '', description: '', max_marks: 5 },
-      ]
-    }
-  ]);
+  const [questions, setQuestions] = useState(() => [newQuestion(1, [newCriterion(), newCriterion()])]);
 
   // Deletion modal
   const [assessmentToDelete, setAssessmentToDelete] = useState(null);
   const [deleting, setDeleting] = useState(false);
 
-  const fetchData = async () => {
-    try {
-      setLoading(true);
-      const [aRes, dRes] = await Promise.all([
-        api.getAssessments(),
-        api.getDocuments()
-      ]);
-      setAssessments(aRes.assessments || []);
-      setDocuments(dRes.documents || []);
-      setError(null);
-    } catch (err) {
-      setError(err.message);
-    } finally {
-      setLoading(false);
-    }
-  };
-
+  // Documents for the "evidence scope" selector; cancelled if the section closes first
   useEffect(() => {
-    fetchData();
+    const controller = new AbortController();
+    api.getDocuments(controller.signal)
+      .then((res) => setDocuments(res.documents || []))
+      .catch((err) => {
+        if (!isAbortError(err)) setError(err.message);
+      });
+    return () => controller.abort();
   }, []);
 
   const openCreateForm = () => {
     setTitle('');
     setTotalMarks(10);
     setDocScope('ALL');
-    setQuestions([
-      {
-        question_order: 1,
-        question_text: '',
-        model_answer: '',
-        criteria: [
-          { name: '', description: '', max_marks: 5 },
-          { name: '', description: '', max_marks: 5 },
-        ]
-      }
-    ]);
+    setQuestions([newQuestion(1, [newCriterion(), newCriterion()])]);
     setEditingId(null);
     setFormMode('create');
     setError(null);
@@ -102,12 +92,13 @@ export default function AssessmentsRubrics({ selectedAssessmentId, onSelectAsses
       }
       if (parsed.questions && parsed.questions.length > 0) {
         setQuestions(parsed.questions.map((q, idx) => ({
+          _key: rowKey(),
           question_order: q.question_order || idx + 1,
           question_text: q.question_text || '',
           model_answer: q.model_answer || '',
           criteria: (q.criteria && q.criteria.length > 0 ? q.criteria : [
             { name: 'Core Requirement', description: 'Accurately addresses the question prompt.', max_marks: 5 }
-          ]).map(c => ({
+          ]).map(c => newCriterion({
             name: c.name || '',
             description: c.description || '',
             max_marks: parseFloat(c.max_marks) || 5
@@ -135,11 +126,12 @@ export default function AssessmentsRubrics({ selectedAssessmentId, onSelectAsses
 
     if (assessment.questions && assessment.questions.length > 0) {
       setQuestions(assessment.questions.map((q, idx) => ({
+        _key: rowKey(),
         id: q.id,
         question_order: q.question_order || idx + 1,
         question_text: q.question_text || '',
         model_answer: q.model_answer || '',
-        criteria: (q.criteria && q.criteria.length > 0 ? q.criteria : []).map(c => ({
+        criteria: (q.criteria && q.criteria.length > 0 ? q.criteria : []).map(c => newCriterion({
           name: c.name,
           description: c.description,
           max_marks: c.max_marks
@@ -148,14 +140,13 @@ export default function AssessmentsRubrics({ selectedAssessmentId, onSelectAsses
     } else {
       setQuestions([
         {
-          question_order: 1,
-          question_text: assessment.question || '',
-          model_answer: assessment.model_answer || '',
-          criteria: (assessment.criteria || []).map(c => ({
+          ...newQuestion(1, (assessment.criteria || []).map(c => newCriterion({
             name: c.name,
             description: c.description,
             max_marks: c.max_marks
-          }))
+          }))),
+          question_text: assessment.question || '',
+          model_answer: assessment.model_answer || '',
         }
       ]);
     }
@@ -167,17 +158,7 @@ export default function AssessmentsRubrics({ selectedAssessmentId, onSelectAsses
   };
 
   const handleAddQuestion = () => {
-    setQuestions([
-      ...questions,
-      {
-        question_order: questions.length + 1,
-        question_text: '',
-        model_answer: '',
-        criteria: [
-          { name: '', description: '', max_marks: 5 }
-        ]
-      }
-    ]);
+    setQuestions((prev) => [...prev, newQuestion(prev.length + 1)]);
   };
 
   const handleRemoveQuestion = (qIndex) => {
@@ -185,42 +166,38 @@ export default function AssessmentsRubrics({ selectedAssessmentId, onSelectAsses
       setError('An assessment must have at least one question.');
       return;
     }
-    const updated = questions
+    setQuestions((prev) => prev
       .filter((_, i) => i !== qIndex)
-      .map((q, idx) => ({ ...q, question_order: idx + 1 }));
-    setQuestions(updated);
+      .map((q, idx) => ({ ...q, question_order: idx + 1 })));
+  };
+
+  // All edits below copy the question / criterion they change instead of mutating it
+  const updateQuestion = (qIndex, change) => {
+    setQuestions((prev) => prev.map((q, i) => (i === qIndex ? change(q) : q)));
   };
 
   const handleQuestionChange = (qIndex, field, value) => {
-    const updated = [...questions];
-    updated[qIndex][field] = value;
-    setQuestions(updated);
+    updateQuestion(qIndex, (q) => ({ ...q, [field]: value }));
   };
 
   const handleAddCriterion = (qIndex) => {
-    const updated = [...questions];
-    updated[qIndex].criteria.push({ name: '', description: '', max_marks: 5 });
-    setQuestions(updated);
+    updateQuestion(qIndex, (q) => ({ ...q, criteria: [...q.criteria, newCriterion()] }));
   };
 
   const handleRemoveCriterion = (qIndex, critIndex) => {
-    const updated = [...questions];
-    if (updated[qIndex].criteria.length <= 1) {
+    if (questions[qIndex].criteria.length <= 1) {
       setError(`Question #${qIndex + 1} must have at least one rubric criterion.`);
       return;
     }
-    updated[qIndex].criteria = updated[qIndex].criteria.filter((_, i) => i !== critIndex);
-    setQuestions(updated);
+    updateQuestion(qIndex, (q) => ({ ...q, criteria: q.criteria.filter((_, i) => i !== critIndex) }));
   };
 
   const handleCriterionChange = (qIndex, critIndex, field, value) => {
-    const updated = [...questions];
-    if (field === 'max_marks') {
-      updated[qIndex].criteria[critIndex][field] = parseFloat(value) || 0;
-    } else {
-      updated[qIndex].criteria[critIndex][field] = value;
-    }
-    setQuestions(updated);
+    const newValue = field === 'max_marks' ? (parseFloat(value) || 0) : value;
+    updateQuestion(qIndex, (q) => ({
+      ...q,
+      criteria: q.criteria.map((c, i) => (i === critIndex ? { ...c, [field]: newValue } : c)),
+    }));
   };
 
   // Overall criteria sum across all questions
@@ -318,7 +295,7 @@ export default function AssessmentsRubrics({ selectedAssessmentId, onSelectAsses
         setSuccessMsg(`Assessment "${updated.title}" updated successfully.`);
       }
       setFormMode(null);
-      await fetchData();
+      await refreshAssessments();
     } catch (err) {
       setError(err.message || 'Failed to save assessment.');
     } finally {
@@ -336,7 +313,7 @@ export default function AssessmentsRubrics({ selectedAssessmentId, onSelectAsses
         onSelectAssessment('');
       }
       setAssessmentToDelete(null);
-      await fetchData();
+      await refreshAssessments();
     } catch (err) {
       setError(err.message || 'Failed to delete assessment.');
     } finally {
@@ -520,7 +497,7 @@ export default function AssessmentsRubrics({ selectedAssessmentId, onSelectAsses
 
                 return (
                   <div
-                    key={qIdx}
+                    key={q._key}
                     style={{
                       border: '2px solid var(--border)',
                       borderRadius: '8px',
@@ -594,7 +571,7 @@ export default function AssessmentsRubrics({ selectedAssessmentId, onSelectAsses
 
                       {q.criteria.map((crit, cIdx) => (
                         <div
-                          key={cIdx}
+                          key={crit._key}
                           style={{
                             border: '1px solid var(--border)',
                             borderRadius: '6px',
@@ -692,7 +669,20 @@ export default function AssessmentsRubrics({ selectedAssessmentId, onSelectAsses
           Saved Assessments ({assessments.length})
         </h3>
 
-        {assessments.length === 0 ? (
+        {assessmentsError && (
+          <div className="alert alert-danger">
+            {assessmentsError}{' '}
+            <button type="button" className="btn btn-secondary btn-sm" onClick={refreshAssessments}>
+              Retry
+            </button>
+          </div>
+        )}
+
+        {assessments.length === 0 && assessmentsLoading ? (
+          <div style={{ textAlign: 'center', padding: '1.5rem', color: 'var(--text-muted)' }}>
+            Loading assessments...
+          </div>
+        ) : assessments.length === 0 ? (
           <div className="empty-state">
             <div className="empty-state-icon">📝</div>
             <h3 className="empty-state-title">No assessments created yet</h3>

@@ -1,0 +1,58 @@
+# GitLab CI for Satyank: runs only when started by hand.
+#
+# GitHub Actions (.github/workflows) is the project's CI and runs on every push.
+# GitLab's free instance runners need credit card validation for this account, and
+# without it GitLab rejects every pipeline at creation (a red "Failed" with an
+# "error" badge). So GitLab creates a pipeline only from Build -> Pipelines ->
+# "Run pipeline" in the web UI; pushes and merge requests create none.
+#
+# To run it on pushes again (after validating the account, or with a project runner
+# registered under Settings -> CI/CD -> Runners), add to workflow:rules:
+#     - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+#     - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+
+workflow:
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "web"
+
+stages:
+  - test
+
+backend:
+  stage: test
+  image: python:3.13-slim
+  timeout: 45m
+  variables:
+    PIP_CACHE_DIR: "$CI_PROJECT_DIR/.cache/pip"
+    HF_HOME: "$CI_PROJECT_DIR/.cache/huggingface"
+    PIP_DISABLE_PIP_VERSION_CHECK: "1"
+  cache:
+    key:
+      files:
+        - requirements.txt
+        - requirements-dev.txt
+    paths:
+      - .cache/pip
+      - .cache/huggingface
+  script:
+    # CPU-only PyTorch: no GPU on shared runners, and the default build is ~2 GB larger
+    - pip install torch --index-url https://download.pytorch.org/whl/cpu
+    - pip install -r requirements-dev.txt
+    - ruff check .
+    # Ollama is not available here: tests run with it switched off (see tests/conftest.py)
+    - pytest -q -p no:cacheprovider --timeout=900
+
+frontend:
+  stage: test
+  image: node:22-alpine
+  timeout: 15m
+  cache:
+    key:
+      files:
+        - frontend/package-lock.json
+    paths:
+      - frontend/.npm
+  script:
+    - cd frontend
+    - npm ci --cache .npm --prefer-offline
+    - npm run build

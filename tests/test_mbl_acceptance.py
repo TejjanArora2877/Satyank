@@ -9,9 +9,11 @@ client = TestClient(app)
 
 PDF_TEXTBOOK_PATH = os.getenv("EIOS_TEST_TEXTBOOK", "")
 
-@pytest.fixture(scope="module")
+# Function-scoped: the autouse clean_state_fixture empties all stores before every test,
+# which would delete data created by a module-scoped fixture before the tests ran.
+@pytest.fixture
 def setup_mbl_environment():
-    """Module-level setup: initializes DB and indexes the textbook once for acceptance testing."""
+    """Per-test setup: initializes DB and indexes the textbook for acceptance testing."""
     init_db()
 
     # Verify textbook exists
@@ -84,7 +86,7 @@ def setup_mbl_environment():
         "assessment": assessment_data
     }
 
-    # Cleanup: delete created assessment and document after test module
+    # Cleanup: delete created assessment and document after the test
     client.delete(f"/assessments/{assessment_data['id']}")
     client.delete(f"/documents/{doc_id}")
 
@@ -139,7 +141,8 @@ def test_mbl_six_answers_pasted_text(setup_mbl_environment):
     # Evaluate E
     res_e = client.post("/grading/grade-text", json={"assessment_id": aid, "student_text": ans_e}).json()
     # Evaluate F
-    res_f = client.post("/grading/grade-text", json={"assessment_id": aid, "student_text": ans_f}).json()
+    # Empty answers are rejected by the API (400), as asserted in test_grading_engine and test_batch_grading
+    res_f = client.post("/grading/grade-text", json={"assessment_id": aid, "student_text": ans_f})
 
     print(f"\n--- MBL Acceptance Test Scores (Pasted Text) ---")
     print(f"Answer A (Correct paraphrase):    {res_a['total_score']} / 10.0 ({res_a['percentage']}%)")
@@ -147,7 +150,7 @@ def test_mbl_six_answers_pasted_text(setup_mbl_environment):
     print(f"Answer C (Partial answer):         {res_c['total_score']} / 10.0 ({res_c['percentage']}%)")
     print(f"Answer D (Contradictory answer):  {res_d['total_score']} / 10.0 ({res_d['percentage']}%)")
     print(f"Answer E (Irrelevant answer):     {res_e['total_score']} / 10.0 ({res_e['percentage']}%)")
-    print(f"Answer F (Empty answer):          {res_f['total_score']} / 10.0 ({res_f['percentage']}%)")
+    print(f"Answer F (Empty answer):          rejected with HTTP {res_f.status_code}")
 
     # Score assertions
     assert res_a["total_score"] >= 8.0, f"Expected high score for A, got {res_a['total_score']}"
@@ -155,7 +158,7 @@ def test_mbl_six_answers_pasted_text(setup_mbl_environment):
     assert 2.0 <= res_c["total_score"] < res_a["total_score"], f"Expected proportionate partial score for C, got {res_c['total_score']}"
     assert res_d["total_score"] <= 3.0, f"Expected low score for D (contradictory), got {res_d['total_score']}"
     assert res_e["total_score"] <= 2.0, f"Expected near-zero score for E (irrelevant), got {res_e['total_score']}"
-    assert res_f["total_score"] == 0.0, f"Expected 0.0 for empty answer F, got {res_f['total_score']}"
+    assert res_f.status_code == 400, f"Expected empty answer F to be rejected, got HTTP {res_f.status_code}"
 
     # Verify Citations from AlexanderClark textbook exist
     assert len(res_a["citations"]) > 0, "Expected institutional citations from textbook"

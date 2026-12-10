@@ -10,7 +10,8 @@
 
 1. **Institutional Knowledge Base & Storage Reconciliation**
    - Ingests textbooks, lecture notes, and past solutions (`.pdf`, `.docx`, `.txt`) with automated **PII detection and redaction** (emails, phone numbers, SSNs, student IDs) and **Epistemic Logical Chunking (ELC)** (~150-word proposition-complete chunks preserving page numbers).
-   - Maintains synchronized persistent storage across **SQLite** (`backend/data/eios.db`), **ChromaDB** (`backend/data/chroma`), and serialized **BM25** lexical indexes (`backend/data/bm25`), with automatic startup reconciliation (`storage_reconciler.py`).
+   - **Student answers** are graded as submitted, but the same personal details are redacted in everything kept or sent on: the stored grading record, the API response, batch results and the text sent to the LLM for feedback (`Preprocessor.redact_student_pii`; a student ID must contain a digit, so prose such as "the id uniquely identifies a row" is left alone). Records saved before this change are not rewritten.
+   - Maintains synchronized persistent storage across **SQLite** (`backend/data/eios.db`, which also holds the **BM25** lexical index) and **ChromaDB** (`backend/data/chroma`), with automatic startup reconciliation (`storage_reconciler.py`).
 
 2. **Multi-Question Assessments & Automated Exam/Rubric Parsing**
    - Supports both single-question and multi-question exams with weighted rubric criteria and document scoping (`ALL` or selected reference IDs).
@@ -41,7 +42,8 @@ Satyank/
 │   ├── app/
 │   │   ├── main.py                  # FastAPI application, CORS & startup lifecycle
 │   │   ├── config.py                # Centralized Pydantic settings & model configuration
-│   │   ├── database.py              # SQLite schema initialization & auto-migration
+│   │   ├── database.py              # SQLite connections; init_db applies pending migrations
+│   │   ├── migrations.py            # Numbered schema migrations (recorded in schema_migrations)
 │   │   ├── models.py                # Request/response Pydantic schemas
 │   │   ├── routers/
 │   │   │   ├── health.py            # System health, model & Ollama readiness checks
@@ -53,17 +55,27 @@ Satyank/
 │   │       ├── table_linearizer.py  # 2D table extraction & propositional linearization
 │   │       ├── preprocessor.py      # PII redaction, text normalization & ELC chunking
 │   │       ├── vector_store.py      # Persistent ChromaDB dense vector store
-│   │       ├── bm25_index.py        # Persistent BM25 lexical index
+│   │       ├── bm25_index.py        # BM25 lexical index stored in SQLite (BM25Okapi scoring)
 │   │       ├── retriever.py         # Hybrid retrieval (Dense + BM25 + RRF + Reranker)
 │   │       ├── models_loader.py     # Lazy model loading & SHA-256 / NLI caching
 │   │       ├── answer_segmenter.py  # 3-stage multi-question student answer segmenter
 │   │       ├── assessment_parser.py # Exam & rubric document parser for UI auto-fill
-│   │       ├── grading_engine.py    # Deterministic scoring, NLI & UCE evaluation
+│   │       ├── grading/             # Grading engine: deterministic scoring, NLI & UCE evaluation
+│   │       │   ├── engine.py            # GradingEngine: evaluate_criterion, grade_submission, multi-question
+│   │       │   ├── propositions.py      # Sentences, propositions, content tokens, candidate windows
+│   │       │   ├── polarity.py          # Relatedness, negation/polarity, antonyms, paraphrases
+│   │       │   ├── table_attrs.py       # Linearised table rows and attribute conflicts
+│   │       │   ├── nli_batch.py         # Batched, cached NLI and per-criterion NLI pairs
+│   │       │   ├── proposition_check.py # Per-proposition entailment and citation checks
+│   │       │   ├── contradictions.py    # Contradiction checks
+│   │       │   └── scoring.py           # Marks, reason, UCE metrics, excerpt, feedback
+│   │       ├── grading_engine.py    # Old import path for GradingEngine (kept for compatibility)
 │   │       ├── llm_feedback.py      # Local Ollama feedback & consistency guard
 │   │       ├── batch_manager.py     # Asynchronous ZIP batch worker & CSV exporter
-│   │       ├── storage_reconciler.py# Startup SQLite / ChromaDB / BM25 synchronizer
-│   │       └── profile_pipeline.py  # Standalone stage-latency profiling utility
-│   └── data/                        # Local persistent storage (SQLite, Chroma, BM25, uploads)
+│   │       ├── storage_reconciler.py# Startup repair of ChromaDB / BM25 against SQLite (source of truth)
+│   │       ├── grading_records.py   # Persistence of graded submissions (audit history)
+│   │       └── lru_cache.py         # Bounded LRU cache used for embedding / NLI / retrieval caches
+│   └── data/                        # Local persistent storage (SQLite, Chroma, uploads)
 ├── frontend/
 │   ├── src/
 │   │   ├── components/
@@ -81,10 +93,13 @@ Satyank/
 │   └── vite.config.js
 ├── docs/
 │   └── Satyank_Architecture.png     # End-to-end system architecture diagram
+├── scripts/
+│   └── profile_pipeline.py          # Stage-latency profiling (python -m scripts.profile_pipeline)
 ├── tests/                           # Pytest unit, integration, security & parity suites
 ├── .env.example                     # Environment configuration template
 ├── pytest.ini                       # Pytest configuration
 ├── requirements.txt                 # Python backend dependencies
+├── requirements-dev.txt             # Test and lint tools (pytest, ruff)
 └── README.md
 ```
 
@@ -123,6 +138,8 @@ npm install
 npm run dev
 ```
 
+The frontend calls the backend at `/api` on its own address, and the Vite server (`npm run dev` and `npm run preview`) forwards those requests to `http://127.0.0.1:8000`. To use a backend somewhere else, set `VITE_API_BASE` before building, for example `VITE_API_BASE=http://127.0.0.1:8000/api`. Every backend route is available both with and without the `/api` prefix.
+
 ---
 
 ## Core API Endpoints
@@ -137,16 +154,55 @@ npm run dev
 | `POST` | `/grading/grade-file` | Grades a single `.pdf`, `.docx`, or `.txt` student submission |
 | `POST` | `/grading/batch-zip` | Starts an asynchronous batch grading job from a `.zip` archive |
 | `GET` | `/grading/batch/{batch_id}/csv` | Exports criterion-by-criterion batch grading results as a `.csv` report |
-| `GET` | `/grading/records` | Retrieves persisted grading audit records with provenance and citations |
+| `GET` | `/grading/records` | Retrieves persisted grading audit records with provenance and citations (all, or a page with `limit`/`offset`) |
+| `GET` | `/grading/records/summary` | One page of the grading history (scores and metadata only) with the total count |
+| `GET` | `/grading/records/{record_id}` | One full grading record with breakdown, citations and provenance |
 
 ---
 
 ## Running Automated Tests
 
 ```bash
+# Test and lint tools (pytest, pytest-asyncio, pytest-timeout, ruff) on top of the runtime dependencies
+pip install -r requirements-dev.txt
+
+# Lint
+ruff check .
+
 # Run the full test suite
 pytest
 
 # Run targeted table, multi-question, and batch tests offline
 HF_HUB_OFFLINE=1 pytest tests/test_tables_and_autofill.py tests/test_multi_question.py tests/test_batch_grading.py -v
+
+# Also run the tests that talk to a real local Ollama server
+pytest --run-ollama
 ```
+
+- **Ollama is switched off in tests by default.** Every Ollama call gets a connection error, so the code takes its fallback path and results don't depend on a running server or on LLM output. Tests marked `@pytest.mark.ollama` are skipped unless you pass `--run-ollama` (or set `RUN_OLLAMA_TESTS=1`).
+- **Known scoring failures are reported as `xfail`.** A few grading-quality tests expect scores the current engine doesn't produce. They are listed in `KNOWN_SCORING_FAILURES` in `tests/conftest.py`; if one starts passing it shows as `XPASS` and can be removed from the list.
+- **Textbook acceptance suite:** `tests/test_mbl_acceptance.py` is skipped unless `EIOS_TEST_TEXTBOOK` points to the reference PDF.
+
+### Refactoring the grading engine safely
+
+`tests/golden_outputs.py` records the complete output of every `GradingEngine.evaluate_criterion` call made by the test suite (marks, reasons, feedback, concept lists, citations and feedback flags) and checks that a refactor reproduces it exactly:
+
+```bash
+EIOS_GOLDEN=record pytest -p no:cacheprovider   # before changing the code
+EIOS_GOLDEN=verify pytest -p no:cacheprovider   # after each change: any difference fails the test that made the call
+```
+
+The recording depends on the machine (GPU or CPU arithmetic), so it is kept locally (`tests/.golden_*.json`, ignored by git). Record and verify with the whole suite: a partial run fills the embedding caches differently, and the embeddings can differ in their last bits. Without `EIOS_GOLDEN` the check is off. After an approved scoring change, verify first to see exactly which results changed, then record again.
+
+### Database schema changes
+
+The SQLite schema is versioned. Each change is a numbered migration in `backend/app/migrations.py`, applied once per database at startup in its own transaction and recorded in the `schema_migrations` table. Before applying anything to an existing database, the server writes a backup next to it (`eios.pre-migration-v<N>.<time>.bak`). To change the schema, append a new migration; never edit one that has already been released. The server refuses to start on a database migrated by a newer version of the app.
+
+### Continuous integration
+
+GitHub Actions is the project's CI; GitLab CI has the same jobs but runs only on demand:
+
+- **GitHub Actions** (`.github/workflows/tests.yml`): on every push and pull request. Free with no minute limit while the repository is public.
+- **GitLab CI** (`.gitlab-ci.yml`): only when started with "Run pipeline" in the GitLab web UI. GitLab's free instance runners need credit card validation for this account, and without it every pipeline is rejected at creation, so pushes and merge requests create no pipeline. The file's header says how to turn push pipelines back on.
+
+CI installs CPU-only PyTorch and caches the Hugging Face models between runs.

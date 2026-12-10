@@ -4,17 +4,21 @@ import uuid
 import json
 import shutil
 import logging
-from datetime import datetime, timezone
 from typing import List, Optional
-from fastapi import APIRouter, UploadFile, File, Form, HTTPException, status, Response
+from fastapi import APIRouter, UploadFile, File, Form, HTTPException, Query, status, Response
 
 logger = logging.getLogger(__name__)
 from backend.app.config import settings
+from backend.app.errors import public_error_message
+from backend.app.uploads import save_upload_limited, mb_to_bytes
 from backend.app.database import get_db
 from backend.app.models import (
     GradeTextRequest,
     GradingResponse,
+    GradingRecordSummary,
+    GradingRecordPage,
     BatchJobResponse,
+    BatchJobListResponse,
     CriterionGradingResult,
     EvidenceCitation,
     QuestionGradingResult,
@@ -22,138 +26,175 @@ from backend.app.models import (
 )
 from backend.app.routers.assessments import _fetch_assessment_by_id
 from backend.app.services.text_extractor import TextExtractor
-from backend.app.services.grading_engine import GradingEngine
+from backend.app.services.grading import GradingEngine
 from backend.app.services.batch_manager import BatchManager
+from backend.app.services.grading_records import GradingRecordSaveError
+from backend.app.services.grading_records import save_grading_record as _save_grading_record  # re-exported for tests
 
 router = APIRouter(prefix="/grading", tags=["Grading Engine"])
 
-def _save_grading_record(res: GradingResponse, student_text: str, sub_type: str, sub_filename: Optional[str] = None):
-    now_iso = datetime.now(timezone.utc).isoformat()
-    record_id = res.id or str(uuid.uuid4())
-    res.id = record_id
-    res.created_at = now_iso
-    res.submission_type = sub_type
-    res.submission_filename = sub_filename
-    res.student_text = student_text
-    t0 = time.perf_counter()
+def _save_or_raise(res: GradingResponse, student_text: str, sub_type: str, sub_filename: Optional[str] = None):
+    """Saves the record; a grade that cannot be saved is reported as an error instead of being returned unsaved."""
     try:
-        with get_db() as conn:
-            conn.execute("""
-                INSERT INTO grading_records (
-                    id, assessment_id, submission_type, submission_filename,
-                    student_text, total_score, max_score, percentage,
-                    requires_teacher_review, review_reasons,
-                    criterion_results, evidence_citations, provenance,
-                    question_results, overall_feedback, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """, (
-                record_id,
-                res.assessment_id,
-                sub_type,
-                sub_filename,
-                student_text,
-                res.total_score,
-                res.max_score,
-                res.percentage,
-                1 if res.requires_teacher_review else 0,
-                json.dumps(res.review_reasons),
-                json.dumps([c.model_dump() for c in res.criterion_breakdown]),
-                json.dumps([cit.model_dump() for cit in res.citations]),
-                json.dumps(res.provenance),
-                json.dumps([q.model_dump() for q in res.question_results]) if res.question_results else None,
-                res.overall_feedback or "",
-                now_iso
-            ))
-        save_ms = (time.perf_counter() - t0) * 1000
-        logger.info(f"[Persistence] Recorded submission '{sub_filename or sub_type}' to DB in {save_ms:.2f}ms")
-    except Exception as e:
-        logger.warning(f"Grading record logging failed for '{sub_filename or sub_type}': {e}")
+        _save_grading_record(res, student_text, sub_type, sub_filename)
+    except GradingRecordSaveError:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Grading finished but the result could not be saved. Please try again."
+        )
+
+_FULL_RECORD_COLUMNS = """
+    g.id, g.assessment_id, g.submission_type, g.submission_filename,
+    g.student_text, g.total_score, g.max_score, g.percentage,
+    g.requires_teacher_review, g.review_reasons,
+    g.criterion_results, g.evidence_citations, g.provenance,
+    g.question_results, g.overall_feedback, g.created_at,
+    COALESCE(a.title, g.assessment_title) as assessment_title
+"""
+
+_SUMMARY_COLUMNS = """
+    g.id, g.assessment_id, g.submission_type, g.submission_filename,
+    g.total_score, g.max_score, g.percentage, g.requires_teacher_review, g.created_at,
+    COALESCE(a.title, g.assessment_title) as assessment_title
+"""
+
+_NEWEST_FIRST = " ORDER BY g.created_at DESC, g.rowid DESC"
+
+
+def _records_filter(assessment_id: Optional[str]):
+    if assessment_id:
+        return " WHERE g.assessment_id = ?", [assessment_id]
+    return "", []
+
 
 @router.get("/records", response_model=List[GradingResponse])
-def get_grading_records(assessment_id: Optional[str] = None):
+def get_grading_records(
+    response: Response,
+    assessment_id: Optional[str] = None,
+    limit: Optional[int] = Query(None, ge=1, le=500),
+    offset: int = Query(0, ge=0),
+):
     """
-    Returns historical grading records stored in SQLite, optionally filtered by assessment_id.
-    Joined with assessments table for assessment_title.
-    Ordered by created_at DESC (most recent first).
+    Returns full historical grading records stored in SQLite, optionally filtered by
+    assessment_id, most recent first. Without `limit` every record is returned; with it,
+    one page, and the X-Total-Count header gives the number of matching records.
+    For a lightweight list, use GET /grading/records/summary.
     """
-    query = """
-        SELECT
-            g.id, g.assessment_id, g.submission_type, g.submission_filename,
-            g.student_text, g.total_score, g.max_score, g.percentage,
-            g.requires_teacher_review, g.review_reasons,
-            g.criterion_results, g.evidence_citations, g.provenance,
-            g.question_results, g.overall_feedback, g.created_at,
-            a.title as assessment_title
-        FROM grading_records g
-        LEFT JOIN assessments a ON g.assessment_id = a.id
-    """
-    params = []
-    if assessment_id:
-        query += " WHERE g.assessment_id = ?"
-        params.append(assessment_id)
-    query += " ORDER BY g.created_at DESC, g.rowid DESC"
+    where, params = _records_filter(assessment_id)
+    query = f"SELECT {_FULL_RECORD_COLUMNS} FROM grading_records g LEFT JOIN assessments a ON g.assessment_id = a.id{where}{_NEWEST_FIRST}"
+    page_params = list(params)
+    if limit is not None:
+        query += " LIMIT ? OFFSET ?"
+        page_params += [limit, offset]
 
-    records: List[GradingResponse] = []
     with get_db() as conn:
-        cursor = conn.cursor()
-        cursor.execute(query, tuple(params))
-        rows = cursor.fetchall()
-        for row in rows:
-            try:
-                review_reasons = json.loads(row["review_reasons"]) if row["review_reasons"] else []
-            except Exception:
-                review_reasons = []
+        rows = conn.execute(query, tuple(page_params)).fetchall()
+        if limit is not None:
+            total = conn.execute(f"SELECT COUNT(*) FROM grading_records g{where}", tuple(params)).fetchone()[0]
+            response.headers["X-Total-Count"] = str(total)
+    return [_row_to_grading_response(row) for row in rows]
 
-            try:
-                raw_crits = json.loads(row["criterion_results"]) if row["criterion_results"] else []
-                criterion_breakdown = [CriterionGradingResult(**c) for c in raw_crits]
-            except Exception:
-                criterion_breakdown = []
 
-            try:
-                raw_cits = json.loads(row["evidence_citations"]) if row["evidence_citations"] else []
-                citations = [EvidenceCitation(**cit) for cit in raw_cits]
-            except Exception:
-                citations = []
+@router.get("/records/summary", response_model=GradingRecordPage)
+def get_grading_record_summaries(
+    assessment_id: Optional[str] = None,
+    limit: int = Query(25, ge=1, le=200),
+    offset: int = Query(0, ge=0),
+):
+    """
+    One page of the grading history for list views: scores and metadata only, most
+    recent first, with the total number of matching records.
+    """
+    where, params = _records_filter(assessment_id)
+    with get_db() as conn:
+        total = conn.execute(f"SELECT COUNT(*) FROM grading_records g{where}", tuple(params)).fetchone()[0]
+        rows = conn.execute(
+            f"SELECT {_SUMMARY_COLUMNS} FROM grading_records g LEFT JOIN assessments a ON g.assessment_id = a.id"
+            f"{where}{_NEWEST_FIRST} LIMIT ? OFFSET ?",
+            tuple(params + [limit, offset]),
+        ).fetchall()
+    items = [
+        GradingRecordSummary(
+            id=row["id"],
+            assessment_id=row["assessment_id"] or "",
+            assessment_title=row["assessment_title"] or "Assessment",
+            submission_type=row["submission_type"],
+            submission_filename=row["submission_filename"],
+            total_score=float(row["total_score"]),
+            max_score=float(row["max_score"]),
+            percentage=float(row["percentage"]),
+            requires_teacher_review=bool(row["requires_teacher_review"]),
+            created_at=row["created_at"],
+        )
+        for row in rows
+    ]
+    return GradingRecordPage(items=items, total=total, limit=limit, offset=offset)
 
-            try:
-                provenance = json.loads(row["provenance"]) if row["provenance"] else {}
-            except Exception:
-                provenance = {}
 
+@router.get("/records/{record_id}", response_model=GradingResponse)
+def get_grading_record(record_id: str):
+    """One full grading record: breakdown, citations, provenance and student text."""
+    with get_db() as conn:
+        row = conn.execute(
+            f"SELECT {_FULL_RECORD_COLUMNS} FROM grading_records g "
+            "LEFT JOIN assessments a ON g.assessment_id = a.id WHERE g.id = ?",
+            (record_id,),
+        ).fetchone()
+    if not row:
+        raise HTTPException(status_code=404, detail="Grading record not found.")
+    return _row_to_grading_response(row)
+
+
+def _row_to_grading_response(row) -> GradingResponse:
+    """Builds the API response from a grading_records row (selected with _FULL_RECORD_COLUMNS)."""
+    try:
+        review_reasons = json.loads(row["review_reasons"]) if row["review_reasons"] else []
+    except Exception:
+        review_reasons = []
+    try:
+        raw_crits = json.loads(row["criterion_results"]) if row["criterion_results"] else []
+        criterion_breakdown = [CriterionGradingResult(**c) for c in raw_crits]
+    except Exception:
+        criterion_breakdown = []
+    try:
+        raw_cits = json.loads(row["evidence_citations"]) if row["evidence_citations"] else []
+        citations = [EvidenceCitation(**cit) for cit in raw_cits]
+    except Exception:
+        citations = []
+    try:
+        provenance = json.loads(row["provenance"]) if row["provenance"] else {}
+    except Exception:
+        provenance = {}
+    question_results = None
+    if "question_results" in row.keys() and row["question_results"]:
+        try:
+            raw_q = json.loads(row["question_results"])
+            question_results = [QuestionGradingResult(**q) for q in raw_q]
+        except Exception:
             question_results = None
-            if "question_results" in row.keys() and row["question_results"]:
-                try:
-                    raw_q = json.loads(row["question_results"])
-                    question_results = [QuestionGradingResult(**q) for q in raw_q]
-                except Exception:
-                    question_results = None
+    overall_feedback = ""
+    if "overall_feedback" in row.keys() and row["overall_feedback"]:
+        overall_feedback = row["overall_feedback"]
+    return GradingResponse(
+        id=row["id"],
+        assessment_id=row["assessment_id"] or "",
+        assessment_title=row["assessment_title"] or "Assessment",
+        submission_type=row["submission_type"],
+        submission_filename=row["submission_filename"],
+        student_text=row["student_text"],
+        total_score=float(row["total_score"]),
+        max_score=float(row["max_score"]),
+        percentage=float(row["percentage"]),
+        requires_teacher_review=bool(row["requires_teacher_review"]),
+        review_reasons=review_reasons,
+        criterion_breakdown=criterion_breakdown,
+        citations=citations,
+        provenance=provenance,
+        question_results=question_results,
+        overall_feedback=overall_feedback,
+        created_at=row["created_at"]
+    )
 
-            overall_feedback = ""
-            if "overall_feedback" in row.keys() and row["overall_feedback"]:
-                overall_feedback = row["overall_feedback"]
-
-            records.append(GradingResponse(
-                id=row["id"],
-                assessment_id=row["assessment_id"],
-                assessment_title=row["assessment_title"] or "Assessment",
-                submission_type=row["submission_type"],
-                submission_filename=row["submission_filename"],
-                student_text=row["student_text"],
-                total_score=float(row["total_score"]),
-                max_score=float(row["max_score"]),
-                percentage=float(row["percentage"]),
-                requires_teacher_review=bool(row["requires_teacher_review"]),
-                review_reasons=review_reasons,
-                criterion_breakdown=criterion_breakdown,
-                citations=citations,
-                provenance=provenance,
-                question_results=question_results,
-                overall_feedback=overall_feedback,
-                created_at=row["created_at"]
-            ))
-
-    return records
 
 @router.delete("/records/{record_id}")
 def delete_grading_record(record_id: str):
@@ -227,11 +268,11 @@ def grade_text(payload: GradeTextRequest):
         feedback_mode=payload.feedback_mode
     )
 
-    _save_grading_record(grading_response, student_text, sub_type="text")
+    _save_or_raise(grading_response, student_text, sub_type="text")
     return grading_response
 
 @router.post("/grade-file", response_model=GradingResponse)
-async def grade_file(
+def grade_file(
     assessment_id: str = Form(...),
     file: UploadFile = File(...),
     feedback_mode: Optional[str] = Form(None)
@@ -245,16 +286,20 @@ async def grade_file(
     temp_path = str(settings.UPLOADS_DIR / f"temp_sub_{uuid.uuid4()}_{filename}")
 
     try:
-        with open(temp_path, "wb") as buffer:
-            shutil.copyfileobj(file.file, buffer)
+        save_upload_limited(file, temp_path, mb_to_bytes(settings.MAX_SUBMISSION_UPLOAD_MB), "The submission file")
 
         t_ext0 = time.perf_counter()
         extracted = TextExtractor.extract_from_file(temp_path)
         student_text = extracted.get("full_text", "")
         ext_ms = (time.perf_counter() - t_ext0) * 1000
         logger.info(f"[TextExtractor] Extracted {len(student_text)} chars from '{filename}' in {ext_ms:.2f}ms")
+    except HTTPException:
+        raise
     except Exception as e:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"Failed to extract text from file: {str(e)}")
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=public_error_message(e, "Could not read text from this file")
+        )
     finally:
         if os.path.exists(temp_path):
             try:
@@ -277,11 +322,11 @@ async def grade_file(
         feedback_mode=feedback_mode
     )
 
-    _save_grading_record(grading_response, student_text, sub_type="file", sub_filename=filename)
+    _save_or_raise(grading_response, student_text, sub_type="file", sub_filename=filename)
     return grading_response
 
 @router.post("/batch-zip", response_model=BatchJobResponse, status_code=status.HTTP_202_ACCEPTED)
-async def grade_batch_zip(
+def grade_batch_zip(
     assessment_id: str = Form(...),
     file: UploadFile = File(...),
     feedback_mode: Optional[str] = Form(None)
@@ -304,18 +349,18 @@ async def grade_batch_zip(
     temp_extract_dir = str(settings.UPLOADS_DIR / f"batch_{temp_zip_id}_extracted")
 
     try:
-        with open(temp_zip_path, "wb") as buffer:
-            shutil.copyfileobj(file.file, buffer)
-
+        save_upload_limited(file, temp_zip_path, mb_to_bytes(settings.MAX_BATCH_ZIP_MB), "The ZIP archive")
         extracted_files = BatchManager.validate_and_extract_zip(temp_zip_path, temp_extract_dir)
-    except ValueError as ve:
-        if os.path.exists(temp_extract_dir):
-            shutil.rmtree(temp_extract_dir, ignore_errors=True)
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(ve))
+    except HTTPException:
+        raise
     except Exception as e:
         if os.path.exists(temp_extract_dir):
             shutil.rmtree(temp_extract_dir, ignore_errors=True)
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"Failed to process archive: {str(e)}")
+        # Validation messages (UserFacingError) are shown as-is; anything else is summarized
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=public_error_message(e, "Failed to process archive")
+        )
     finally:
         if os.path.exists(temp_zip_path):
             try:
@@ -330,6 +375,11 @@ async def grade_batch_zip(
         feedback_mode=feedback_mode
     )
     return batch_job
+
+@router.get("/batches", response_model=BatchJobListResponse)
+def list_batches(limit: int = 20):
+    """Most recent batch jobs first (without per-file results), so the UI can find an unfinished batch again."""
+    return BatchJobListResponse(batches=BatchManager.list_batches(limit=max(1, min(limit, 100))))
 
 @router.get("/batch/{batch_id}", response_model=BatchJobResponse)
 def get_batch_status(batch_id: str):

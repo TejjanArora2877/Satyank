@@ -841,7 +841,7 @@ def test_extract_linearized_subject_leading_punctuation():
     hyphens, bullets, and stray whitespace, preventing false-positive contradiction flags.
     Also verifies AnswerSegmenter cleanly strips leading punctuation from sliced answers.
     """
-    from backend.app.services.grading_engine import GradingEngine
+    from backend.app.services.grading import GradingEngine
     from backend.app.services.answer_segmenter import AnswerSegmenter
 
     # Test GradingEngine._extract_linearized_subject with various leading punctuation
@@ -1427,7 +1427,7 @@ def test_exact_single_row_entity_matching_prevents_cross_row_attribute_conflicts
     2. Direct _find_table_attr_conflicts calls reject mismatched entities and composite multi-row text,
        while catching swapped attributes on the exact same entity (0.00 marks + requires_teacher_review=True).
     """
-    from backend.app.services.grading_engine import GradingEngine
+    from backend.app.services.grading import GradingEngine
     from backend.app.services.models_loader import ModelsLoader
     ModelsLoader.clear_caches()
 
@@ -1547,7 +1547,7 @@ def test_abbreviated_headers_and_superscript_math_authoritative_table_comparison
         "and Universal / Satisfiability Complexity is Undecidable."
     )
 
-    from backend.app.services.grading_engine import GradingEngine
+    from backend.app.services.grading import GradingEngine
 
     attrs_rubric = GradingEngine._extract_linearized_attr_values(rubric_row)
     assert "universal/satisfiability" in attrs_rubric
@@ -1617,7 +1617,7 @@ def test_canonical_math_whitespace_and_leading_conjunction_key_parsing():
     with differing spacing/superscripts, and that _extract_linearized_attr_values strips
     leading 'and '/'or ' conjunctions and normalizes slash spacing so swapped final columns collide.
     """
-    from backend.app.services.grading_engine import GradingEngine
+    from backend.app.services.grading import GradingEngine
 
     assert GradingEngine._attribute_values_conflict("O(|G|+|N|log|N|)", "O(|G| + |N| log |N|)") is False
     assert GradingEngine._attribute_values_conflict("O(|V_D|³n⁴)", "O(|V_D|^3 n^4)") is False
@@ -1654,7 +1654,7 @@ def test_colon_semicolon_entity_subject_and_cardinality_bar_normalization():
     while PDF-extracted cardinality bars (O(IGI + INI log INI)) normalize to O(|G| + |N| log |N|)
     without false conflicts, and swapped attribute values score 0.0 + NEEDS REVIEW.
     """
-    from backend.app.services.grading_engine import GradingEngine
+    from backend.app.services.grading import GradingEngine
 
     rubric_row = "EntityA: Attr1: Deterministic; Time: O(|G|+|N|log|N|)."
     stud_valid = "For Algorithm EntityA, Attr1 is Deterministic, and Time Complexity is O(IGI + INI log INI)."
@@ -1725,7 +1725,7 @@ def test_colon_semicolon_unlabeled_first_col_and_compound_header_pairing():
     first segment and abbreviated headers) and comma-linearized student rows (including
     compound 'Formalism or Fragment' headers and O(IGI + INI log INI) bars).
     """
-    from backend.app.services.grading_engine import GradingEngine
+    from backend.app.services.grading import GradingEngine
 
     row_a_rubric = "Earley Parser: Arbitrary CFG; Time: O(|G|+|N|log|N|); Space: O(|G|)."
     row_a_student = "For Parsing Algorithm Earley Parser, Grammar Form is Arbitrary CFG, Time Complexity is O(IGI + INI log INI), and Space Complexity is O(IGI)."
