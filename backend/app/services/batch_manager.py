@@ -8,6 +8,7 @@ import zipfile
 import logging
 import queue
 import threading
+from contextlib import nullcontext
 from datetime import datetime, timezone
 from typing import List, Optional, Tuple
 
@@ -261,9 +262,10 @@ class BatchManager:
     # ---- Grading ---------------------------------------------------------------------
 
     @classmethod
-    def _finish_item(cls, batch_id: str, seq: int, item: BatchItemResult):
-        with get_db() as conn:
-            conn.execute(
+    def _finish_item(cls, batch_id: str, seq: int, item: BatchItemResult, conn=None):
+        """Records an item's outcome; with `conn`, as part of the caller's transaction."""
+        with (nullcontext(conn) if conn is not None else get_db()) as db:
+            db.execute(
                 "UPDATE batch_items SET status = ?, result_json = ? WHERE batch_id = ? AND seq = ?",
                 (item.status, item.model_dump_json(), batch_id, seq)
             )
@@ -314,8 +316,7 @@ class BatchManager:
                 return
 
             for item in pending:
-                result = cls._grade_file(batch_id, assessment, item["filename"], item["file_path"], feedback_mode)
-                cls._finish_item(batch_id, item["seq"], result)
+                cls._grade_file(batch_id, item["seq"], assessment, item["filename"], item["file_path"], feedback_mode)
 
             cls._finish_job(batch_id, "completed")
             logger.info(f"Batch {batch_id} completed.")
@@ -330,11 +331,34 @@ class BatchManager:
     def _grade_file(
         cls,
         batch_id: str,
+        seq: int,
         assessment: AssessmentResponse,
         filename: str,
         file_path: str,
         feedback_mode: Optional[str]
     ) -> BatchItemResult:
+        """
+        Grades one batch file and records its outcome on the batch item. A graded file's
+        record and the item's 'completed' status are written in one transaction: a restart
+        can never leave a saved record behind a still-pending item that would be graded
+        (and saved) again on resume.
+        """
+        result = cls._grade_and_record(batch_id, seq, assessment, filename, file_path, feedback_mode)
+        if result.status != "completed":
+            cls._finish_item(batch_id, seq, result)
+        return result
+
+    @classmethod
+    def _grade_and_record(
+        cls,
+        batch_id: str,
+        seq: int,
+        assessment: AssessmentResponse,
+        filename: str,
+        file_path: str,
+        feedback_mode: Optional[str]
+    ) -> BatchItemResult:
+        """The file's result; a 'completed' one has already been recorded with its grading record."""
         t_file_start = time.perf_counter()
         ext_ms = 0.0
 
@@ -387,32 +411,12 @@ class BatchManager:
 
             # Persist record for auditability; a failed save marks this file as failed below
             t_persist0 = time.perf_counter()
-            save_grading_record(grading_response, student_text, sub_type="file", sub_filename=filename)
-            persist_ms = (time.perf_counter() - t_persist0) * 1000
-
-            calls_count = grading_response.provenance.get("ollama_calls", 0) if isinstance(grading_response.provenance, dict) else 0
-            stage_durations = {}
-            if isinstance(grading_response.provenance, dict) and "stage_durations" in grading_response.provenance:
-                stage_durations = dict(grading_response.provenance["stage_durations"])
-            stage_durations["extraction_ms"] = round(ext_ms, 2)
-            stage_durations["persistence_ms"] = round(persist_ms, 2)
-
-            return BatchItemResult(
-                filename=filename,
-                status="completed",
-                total_score=grading_response.total_score,
-                max_score=grading_response.max_score,
-                percentage=grading_response.percentage,
-                requires_teacher_review=grading_response.requires_teacher_review,
-                criterion_breakdown=grading_response.criterion_breakdown,
-                student_text_preview=(grading_response.student_text or "")[:120].strip(),  # redacted on save
-                duration_s=round(time.perf_counter() - t_file_start, 3),
-                ollama_calls=calls_count,
-                stage_durations=stage_durations,
-                extraction_ms=round(ext_ms, 2),
-                persistence_ms=round(persist_ms, 2),
-                question_results=getattr(grading_response, "question_results", None)
-            )
+            with get_db() as conn:
+                save_grading_record(grading_response, student_text, sub_type="file", sub_filename=filename, conn=conn)
+                persist_ms = (time.perf_counter() - t_persist0) * 1000
+                result = cls._completed_result(grading_response, filename, t_file_start, ext_ms, persist_ms)
+                cls._finish_item(batch_id, seq, result, conn=conn)
+            return result
         except Exception as grade_err:
             logger.error(f"Batch {batch_id} grading error for {filename}: {grade_err}", exc_info=True)
             return BatchItemResult(
@@ -423,6 +427,33 @@ class BatchManager:
                 ollama_calls=0,
                 extraction_ms=round(ext_ms, 2)
             )
+
+    @staticmethod
+    def _completed_result(grading_response, filename, t_file_start, ext_ms, persist_ms) -> BatchItemResult:
+        """The BatchItemResult of a graded, saved file."""
+        calls_count = grading_response.provenance.get("ollama_calls", 0) if isinstance(grading_response.provenance, dict) else 0
+        stage_durations = {}
+        if isinstance(grading_response.provenance, dict) and "stage_durations" in grading_response.provenance:
+            stage_durations = dict(grading_response.provenance["stage_durations"])
+        stage_durations["extraction_ms"] = round(ext_ms, 2)
+        stage_durations["persistence_ms"] = round(persist_ms, 2)
+
+        return BatchItemResult(
+            filename=filename,
+            status="completed",
+            total_score=grading_response.total_score,
+            max_score=grading_response.max_score,
+            percentage=grading_response.percentage,
+            requires_teacher_review=grading_response.requires_teacher_review,
+            criterion_breakdown=grading_response.criterion_breakdown,
+            student_text_preview=(grading_response.student_text or "")[:120].strip(),  # redacted on save
+            duration_s=round(time.perf_counter() - t_file_start, 3),
+            ollama_calls=calls_count,
+            stage_durations=stage_durations,
+            extraction_ms=round(ext_ms, 2),
+            persistence_ms=round(persist_ms, 2),
+            question_results=getattr(grading_response, "question_results", None)
+        )
 
     @classmethod
     def generate_csv_report(cls, batch_id: str, assessment: AssessmentResponse) -> str:

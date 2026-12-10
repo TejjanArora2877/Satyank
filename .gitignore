@@ -51,9 +51,6 @@ reference_legacy/
 *.cert
 *.crt
 
-Documents/
-
-
 .agents/
 .claude/
 

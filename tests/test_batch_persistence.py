@@ -127,3 +127,51 @@ def test_list_batches_newest_first_without_results(tmp_path, no_worker):
 def test_unknown_batch_returns_404():
     assert client.get("/grading/batch/does-not-exist").status_code == 404
     assert client.get("/grading/batch/does-not-exist/csv").status_code == 404
+
+
+def _fake_grading(monkeypatch):
+    from backend.app.models import GradingResponse
+    from backend.app.services.grading import GradingEngine
+
+    def grade(**kw):
+        a = kw["assessment"]
+        return GradingResponse(
+            assessment_id=a.id, assessment_title=a.title, total_score=4.0, max_score=5.0, percentage=80.0,
+            criterion_breakdown=[], overall_feedback="", requires_teacher_review=False, review_reasons=[],
+            citations=[], provenance={},
+        )
+    monkeypatch.setattr(GradingEngine, "grade_submission", staticmethod(grade))
+
+
+def _records_for(assessment_id):
+    with get_db() as conn:
+        return conn.execute("SELECT COUNT(*) FROM grading_records WHERE assessment_id = ?", (assessment_id,)).fetchone()[0]
+
+
+def test_record_and_item_status_are_saved_together(tmp_path, no_worker, monkeypatch):
+    """A crash between saving the grading record and marking the item done used to leave the
+    item pending, so resuming graded it again and saved a second record."""
+    _fake_grading(monkeypatch)
+    a = _assessment()
+    (tmp_path / "a.txt").write_text("A hash function maps data to a fixed-size string.", encoding="utf-8")
+    job = BatchManager.start_batch_job(a, _files(tmp_path, ["a.txt"]), str(tmp_path / "x"), "none")
+
+    original = BatchManager._finish_item.__func__
+
+    def crash_when_completing(cls, batch_id, seq, item, conn=None):
+        if item.status == "completed":
+            raise KeyboardInterrupt("simulated restart before the item is marked done")
+        return original(cls, batch_id, seq, item, conn)
+
+    monkeypatch.setattr(BatchManager, "_finish_item", classmethod(crash_when_completing))
+    with pytest.raises(KeyboardInterrupt):
+        BatchManager.process_batch_worker(job.batch_id)
+    # Neither write survived: the item is still pending and no record was saved
+    assert _records_for(a.id) == 0
+    with get_db() as conn:
+        assert conn.execute("SELECT status FROM batch_items WHERE batch_id = ?", (job.batch_id,)).fetchone()[0] == "pending"
+
+    monkeypatch.setattr(BatchManager, "_finish_item", classmethod(original))
+    BatchManager.process_batch_worker(job.batch_id)
+    assert _records_for(a.id) == 1
+    assert client.get(f"/grading/batch/{job.batch_id}").json()["completed"] == 1

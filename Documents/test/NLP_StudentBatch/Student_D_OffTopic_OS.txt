@@ -1,0 +1,31 @@
+Question 1:
+Modern operating system kernels manage hardware resources and provide isolated execution environments for user-space processes through preemptive multitasking and virtual memory management. Each process maintains an independent virtual address space mapped to physical RAM frames via multi-level page tables and accelerated by the hardware Translation Lookaside Buffer (TLB). When a thread references a virtual page marked invalid or swapped to secondary storage, the memory management unit raises a page fault interrupt, invoking the kernel page fault handler to allocate a physical frame, load the page from disk, and update page table entries.
+
+| Scheduling Policy | Preemption Mode | Time Quantum | Primary Kernel Use Case |
+| --- | --- | --- | --- |
+| Completely Fair Scheduler | Preemptive | Dynamic virtual runtime | Interactive desktop and server workloads |
+| Round Robin FIFO | Preemptive | Fixed millisecond slice | Soft real-time time-sharing tasks |
+| Shortest Job First | Non-Preemptive | Run to completion | Batch throughput minimization |
+
+Symmetric multiprocessing kernels coordinate concurrent access to shared kernel data structures using spinlocks, mutexes, and read-copy-update (RCU) synchronization primitives to prevent race conditions and deadlocks across CPU cores.
+
+Question 2:
+Storage subsystems abstract physical block devices through the Virtual File System (VFS) layer, supporting journaling file systems such as ext4, XFS, and Btrfs alongside copy-on-write snapshots. Inode structures store file ownership, permissions, timestamps, and extent trees pointing to contiguous disk blocks, while directory entries map human-readable filenames to inode numbers.
+
+| I/O Subsystem Layer | Buffering Mechanism | Primary Abstraction | Failure Recovery Strategy |
+| --- | --- | --- | --- |
+| Page Cache | Unified RAM buffer | Clean and dirty memory pages | Asynchronous pdflush writeback |
+| Block Layer | Elevator request queue | Bio scatter-gather vectors | Hardware command queueing |
+| Journaling Layer | Write-ahead redo log | Atomic metadata transactions | Crash replay on mount |
+
+Direct Memory Access (DMA) controllers transfer disk blocks directly into kernel page cache buffers without occupying CPU cycles, raising hardware interrupts upon transfer completion.
+
+Question 3:
+Network protocol stacks inside the kernel process incoming Ethernet frames through ring buffers, New API (NAPI) polling loops, and socket buffers (`sk_buff`) traversing netfilter hooks, TCP congestion control state machines, and POSIX socket descriptors. High-throughput servers replace blocking `select` and `poll` system calls with edge-triggered `epoll` event loops and zero-copy `sendfile` transfers to eliminate redundant user-kernel memory copies.
+
+| Kernel IPC Mechanism | Synchronization | Data Transfer Mode | Typical Throughput |
+| --- | --- | --- | --- |
+| POSIX Shared Memory | Explicit semaphore or futex | Zero-copy mapped pages | Highest memory bandwidth |
+| Unix Domain Sockets | Kernel socket buffer | Byte stream or datagram | High local RPC throughput |
+| Anonymous Pipes | Blocking ring buffer | Unidirectional byte stream | Moderate shell pipeline speed |
+

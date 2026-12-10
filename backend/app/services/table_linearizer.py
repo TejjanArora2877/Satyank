@@ -3,6 +3,8 @@ import os
 import re
 import time
 import pickle
+import tempfile
+import multiprocessing
 import logging
 from concurrent.futures import ProcessPoolExecutor
 from concurrent.futures.process import BrokenProcessPool
@@ -785,10 +787,14 @@ def _pdf_worker_count() -> int:
     return max(1, min(8, (os.cpu_count() or 2) - 1))
 
 
-def _extract_pdf_page_range(file_bytes: bytes, start: int, end: int) -> List[Dict[str, Any]]:
-    """Extracts blocks for pages [start, end). Top-level so worker processes can run it."""
+def _extract_pdf_page_range(source, start: int, end: int) -> List[Dict[str, Any]]:
+    """
+    Extracts blocks for pages [start, end) of a PDF given as bytes or as a file path.
+    Top-level so worker processes can run it; they get a path, so the file is not
+    pickled once per page range.
+    """
     blocks: List[Dict[str, Any]] = []
-    with pdfplumber.open(io.BytesIO(file_bytes)) as pdf:
+    with pdfplumber.open(io.BytesIO(source) if isinstance(source, (bytes, bytearray)) else source) as pdf:
         for page_idx in range(start, end):
             page = pdf.pages[page_idx]
             try:
@@ -804,11 +810,26 @@ def _extract_pdf_pages_parallel(file_bytes: bytes, n_pages: int, workers: int) -
     batch = max(5, -(-n_pages // (workers * 4)))
     ranges = [(s, min(s + batch, n_pages)) for s in range(0, n_pages, batch)]
     t0 = time.perf_counter()
-    with ProcessPoolExecutor(max_workers=min(workers, len(ranges))) as pool:
-        futures = [pool.submit(_extract_pdf_page_range, file_bytes, s, e) for s, e in ranges]
-        blocks: List[Dict[str, Any]] = []
-        for f in futures:  # in page order
-            blocks.extend(f.result())
+    # Workers read the PDF from one temporary file instead of receiving its bytes with
+    # every page range
+    with tempfile.NamedTemporaryFile(suffix=".pdf", delete=False) as tmp:
+        tmp.write(file_bytes)
+    try:
+        # "spawn", not Linux's default "fork": this runs in a request thread of a server
+        # with torch and other threads running, and a forked child can deadlock on locks
+        # it inherits from them. (Windows and macOS already spawn.)
+        with ProcessPoolExecutor(
+            max_workers=min(workers, len(ranges)), mp_context=multiprocessing.get_context("spawn")
+        ) as pool:
+            futures = [pool.submit(_extract_pdf_page_range, tmp.name, s, e) for s, e in ranges]
+            blocks: List[Dict[str, Any]] = []
+            for f in futures:  # in page order
+                blocks.extend(f.result())
+    finally:
+        try:
+            os.remove(tmp.name)
+        except OSError:
+            pass
     logger.info(
         f"[TableLinearizer] Extracted {n_pages} PDF pages with {min(workers, len(ranges))} worker processes "
         f"in {time.perf_counter() - t0:.1f}s"

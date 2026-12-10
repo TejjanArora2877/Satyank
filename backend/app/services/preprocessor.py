@@ -13,6 +13,16 @@ class Preprocessor:
         r'\b(?:ID|Roll\s*(?:No|Number)|Student\s*ID)[:\s]+(?=[A-Za-z_-]{0,14}\d)[A-Za-z0-9_-]{5,15}\b',
         re.IGNORECASE,
     )
+    # Phone numbers in student answers. PHONE_PATTERN (still used for reference documents)
+    # takes any 10-digit run, which in an answer is as likely a value being discussed
+    # ("2^32 = 4294967296"). Here a digit run counts as a phone number only when written
+    # with a + country code, in the (555) 123-4567 / 555-123-4567 / 555.123.4567 format,
+    # or right after a word such as "phone" or "mobile".
+    _ANSWER_DIGIT_RUN = re.compile(r'(?<![\w.+])\+?\(?\d[\d\s().-]{6,22}\d(?!\w)')
+    _US_PHONE_FORMAT = re.compile(r'\(?\d{3}\)?[-.]\d{3}[-.]\d{4}|\(\d{3}\)\s?\d{3}[-.\s]\d{4}')
+    _PHONE_CUE = re.compile(
+        r'(?i)\b(?:phone|ph|mobile|mob|cell|tel|telephone|contact|whatsapp)\b[^\d\n]{0,15}$'
+    )
 
     @classmethod
     def redact_pii(cls, text: str) -> str:
@@ -33,10 +43,24 @@ class Preprocessor:
         if not text:
             return text
         text = cls.EMAIL_PATTERN.sub("[REDACTED_EMAIL]", text)
-        text = cls.PHONE_PATTERN.sub("[REDACTED_PHONE]", text)
+        text = cls._redact_answer_phones(text)
         text = cls.SSN_PATTERN.sub("[REDACTED_SSN]", text)
         text = cls.ANSWER_STUDENT_ID_PATTERN.sub("[REDACTED_STUDENT_ID]", text)
         return text
+
+    @classmethod
+    def _redact_answer_phones(cls, text: str) -> str:
+        def replace(m: "re.Match[str]") -> str:
+            span = m.group(0)
+            digits = sum(ch.isdigit() for ch in span)
+            if span.startswith("+") and 8 <= digits <= 15:
+                return "[REDACTED_PHONE]"
+            if digits == 10 and cls._US_PHONE_FORMAT.fullmatch(span):
+                return "[REDACTED_PHONE]"
+            if 10 <= digits <= 13 and cls._PHONE_CUE.search(text[max(0, m.start() - 30):m.start()]):
+                return "[REDACTED_PHONE]"
+            return span
+        return cls._ANSWER_DIGIT_RUN.sub(replace, text)
 
     @classmethod
     def normalize_text(cls, text: str) -> str:

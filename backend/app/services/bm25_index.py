@@ -211,6 +211,10 @@ class BM25Service:
             return []
 
         with get_db() as conn:
+            # One read transaction: the fingerprint, stats, postings and chunk details all
+            # come from the same snapshot, so chunks indexed concurrently (an upload in
+            # another thread) cannot appear in the postings without being in the stats.
+            conn.execute("BEGIN")
             stats = cls._current_stats(conn)
             if stats.corpus_size == 0:
                 return []
@@ -231,7 +235,9 @@ class BM25Service:
                 ):
                     tf[term_id][doc_key] = freq
 
-            candidates = sorted({doc_key for postings in tf.values() for doc_key in postings})
+            candidates = sorted({
+                doc_key for postings in tf.values() for doc_key in postings if doc_key in stats.doc_len
+            })
             if not candidates:
                 return []
 
@@ -251,7 +257,7 @@ class BM25Service:
             scoped = bool(doc_scope) and "ALL" not in doc_scope
             ranked = [
                 (doc_key, float(s)) for doc_key, s in zip(candidates, score)
-                if s > 0 and (not scoped or stats.doc_document[doc_key] in doc_scope)
+                if s > 0 and (not scoped or stats.doc_document.get(doc_key) in doc_scope)
             ]
             # Stable sort: equal scores keep index (insertion) order, as before
             ranked.sort(key=lambda item: item[1], reverse=True)

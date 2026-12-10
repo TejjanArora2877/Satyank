@@ -5,6 +5,8 @@ original text so marks do not change.
 """
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 from fastapi.testclient import TestClient
 
 from backend.app.database import get_db
@@ -149,3 +151,30 @@ def test_llm_prompt_has_no_personal_details():
     for secret in ("jane.doe@uni.edu", "555-123-4567", "21BCE1234", "123-45-6789"):
         assert secret not in prompt
     assert "[REDACTED_EMAIL]" in prompt
+
+
+@pytest.mark.parametrize("text", [
+    "2^32 = 4294967296 addresses",
+    "The checksum was 123 456 7890.",
+    "ISBN 0306406152 is cited in the bibliography.",
+    "The number 4294967296 is 2^32.",
+    "Timestamp 2023-01-15 10:30:45 in the log.",
+    "IP 192.168.100.200 is in the subnet.",
+])
+def test_values_in_answers_are_not_taken_for_phone_numbers(text):
+    assert Preprocessor.redact_student_pii(text) == text
+
+
+@pytest.mark.parametrize("text,secret", [
+    ("Reach me on +91 98765 43210.", "98765 43210"),
+    ("Office: +44 20 7946 0958", "7946 0958"),
+    ("Call (555) 123-4567 today", "123-4567"),
+    ("Desk 555-123-4567", "555-123-4567"),
+    ("Desk 555.123.4567", "555.123.4567"),
+    ("Mobile: 98765 43210", "98765 43210"),
+    ("Phone 9876543210.", "9876543210"),
+])
+def test_phone_numbers_in_answers_are_redacted(text, secret):
+    out = Preprocessor.redact_student_pii(text)
+    assert secret not in out and "[REDACTED_PHONE]" in out
+    assert Preprocessor.redact_student_pii(out) == out

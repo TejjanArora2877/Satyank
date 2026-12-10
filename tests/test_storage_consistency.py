@@ -21,6 +21,7 @@ from backend.app.database import get_db, init_db
 from backend.app.models import GradingResponse, CriterionGradingResult
 from backend.app.routers import grading as grading_router
 from backend.app.services.bm25_index import BM25Service
+from backend.app.services.retriever import HybridRetriever
 from backend.app.services.grading_records import GradingRecordSaveError
 from backend.app.services.lru_cache import LRUCache
 from backend.app.services.storage_reconciler import StorageReconciler
@@ -137,8 +138,10 @@ def test_failed_upload_leaves_no_chunks_or_file(monkeypatch):
         raise RuntimeError("vector store write failed")
 
     monkeypatch.setattr(VectorStore, "add_chunks", failing_add)
+    HybridRetriever._cache["stale query"] = ["evidence cached while the upload was indexing"]
     res = _upload(title="Broken Upload")
     assert res.status_code == 500
+    assert "stale query" not in HybridRetriever._cache
 
     with get_db() as conn:
         row = conn.execute("SELECT id, status, file_path FROM documents WHERE title = 'Broken Upload'").fetchone()

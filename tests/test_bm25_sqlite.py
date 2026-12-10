@@ -153,3 +153,31 @@ def test_top_k_is_respected(top_k):
     rng = random.Random(9)
     corpus = _add_document("docA", [_make_text(rng, 20) for _ in range(20)])
     assert _search("encryption key cipher", top_k=top_k) == _reference_search(corpus, "encryption key cipher", top_k)
+
+
+def test_search_is_consistent_while_a_document_is_indexed(monkeypatch):
+    """A document indexed by another thread between the stats read and the postings read
+    must not break the search (it used to raise KeyError) nor show up half-indexed."""
+    import threading
+
+    # Enough chunks that a term in one of them has a positive idf
+    _add_document("snap-a", ["encryption key cipher block", "router packet stream",
+                             "kernel process thread", "memory cache page", "query join tuple"])
+    BM25Service.search("encryption")  # caches the stats
+    original = BM25Service._current_stats.__func__
+    added = []
+
+    def stats_then_concurrent_add(cls, conn):
+        stats = original(cls, conn)
+        if not added:
+            added.append(True)
+            t = threading.Thread(target=_add_document, args=("snap-b", ["encryption cipher cipher key"]))
+            t.start()
+            t.join()
+        return stats
+
+    monkeypatch.setattr(BM25Service, "_current_stats", classmethod(stats_then_concurrent_add))
+    first = [r["id"] for r in BM25Service.search("encryption cipher")]
+    assert first == ["snap-a_0"]
+    monkeypatch.undo()
+    assert "snap-b_0" in [r["id"] for r in BM25Service.search("encryption cipher")]

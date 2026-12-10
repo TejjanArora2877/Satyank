@@ -2,6 +2,8 @@ import json
 import time
 import uuid
 import logging
+import sqlite3
+from contextlib import nullcontext
 from datetime import datetime, timezone
 from typing import Optional
 
@@ -50,14 +52,16 @@ def save_grading_record(
     res: GradingResponse,
     student_text: str,
     sub_type: str,
-    sub_filename: Optional[str] = None
+    sub_filename: Optional[str] = None,
+    conn: Optional[sqlite3.Connection] = None,
 ) -> None:
     """
     Persists a graded submission for auditing and history, filling in the record
     metadata on `res`. Personal details in the student's text are redacted first, in
     the stored record and in `res` alike, so the response matches what was saved.
     Raises GradingRecordSaveError if the write fails, so callers never report a grade
-    that was silently lost.
+    that was silently lost. With `conn`, the record is written on that connection and
+    the caller commits, so it can be saved in one transaction with other writes.
     """
     now_iso = datetime.now(timezone.utc).isoformat()
     record_id = res.id or str(uuid.uuid4())
@@ -70,8 +74,8 @@ def save_grading_record(
     student_text = res.student_text
     t0 = time.perf_counter()
     try:
-        with get_db() as conn:
-            conn.execute("""
+        with (nullcontext(conn) if conn is not None else get_db()) as db:
+            db.execute("""
                 INSERT INTO grading_records (
                     id, assessment_id, assessment_title, submission_type, submission_filename,
                     student_text, total_score, max_score, percentage,

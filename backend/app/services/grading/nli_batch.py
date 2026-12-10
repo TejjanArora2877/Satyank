@@ -56,7 +56,8 @@ class NLIBatchMixin:
                         "entailment": 0.0,
                         "neutral": 1.0
                     }
-                    ModelsLoader._nli_cache[(p, h)] = neutral
+                    # Kept out of the shared NLI cache: it is a filter decision, not a model
+                    # score, and a direct ModelsLoader.predict_nli call must get the real one
                     results[(p, h)] = neutral
 
         uncached = [p for p in dict.fromkeys(pairs) if p not in results]

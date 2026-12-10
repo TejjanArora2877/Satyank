@@ -158,6 +158,8 @@ def upload_document(
                 rollback(doc_id)
             except Exception as rb_err:
                 logger.error(f"[Indexing] Rollback step failed for {doc_id}: {rb_err}", exc_info=True)
+        # Evidence retrieved while the chunks were briefly searchable must not outlive them
+        HybridRetriever.clear_cache()
 
         with get_db() as conn:
             conn.execute("DELETE FROM document_chunks WHERE document_id = ?", (doc_id,))

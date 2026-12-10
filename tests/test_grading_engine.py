@@ -288,6 +288,77 @@ def test_regression_genuine_contradiction_detected(monkeypatch, dummy_citations)
     assert any("contradiction detected" in r.lower() for r in grading_res.review_reasons)
 
 
+@pytest.mark.xfail(strict=True, reason="contradictions need forward and reverse NLI agreement; forward-only stays unflagged by design")
+def test_regression_forward_only_contradiction_not_flagged_by_design(monkeypatch, dummy_citations):
+    """
+    Test B with a one-directional mock: the student sentence contradicts the proposition
+    (0.95) but the proposition does not contradict the sentence. Contradictions need forward
+    and reverse NLI agreement, so this stays unflagged by design. Strict xfail: if that
+    behaviour changes, this test starts passing and fails the run, so it gets noticed.
+    """
+    assessment = AssessmentResponse(
+        id="test-assess-contra",
+        title="Information Security - CIA Triad",
+        question="Explain the confidentiality principle in information security.",
+        model_answer="Confidentiality ensures that sensitive information is protected from unauthorized access and disclosure.",
+        total_marks=5.0,
+        doc_scope="ALL",
+        criteria=[
+            RubricCriterionResponse(
+                id="crit-1",
+                order_index=1,
+                name="Confidentiality Principle",
+                description="Confidentiality protects information from unauthorized disclosure.",
+                max_marks=5.0
+            )
+        ],
+        created_at="2026-01-01T00:00:00Z",
+        updated_at="2026-01-01T00:00:00Z"
+    )
+
+    student_text = (
+        "Confidentiality is not a useful objective because all university records should be visible to everyone."
+    )
+
+    def mock_encode_texts(texts, **kwargs):
+        return np.array([[0.0, 1.0, 0.0, 0.0] for _ in texts], dtype=np.float32)
+
+    def mock_predict_nli(pairs):
+        results = []
+        for prem, hyp in pairs:
+            if "not a useful objective" in prem:  # forward direction only
+                results.append({"entailment": 0.02, "contradiction": 0.95, "neutral": 0.03})
+            else:
+                results.append({"entailment": 0.1, "contradiction": 0.1, "neutral": 0.8})
+        return results
+
+    monkeypatch.setattr(ModelsLoader, "encode_texts", mock_encode_texts)
+    monkeypatch.setattr(ModelsLoader, "predict_nli", mock_predict_nli)
+    monkeypatch.setattr(HybridRetriever, "retrieve_evidence", lambda **kwargs: dummy_citations)
+    monkeypatch.setattr(LLMFeedbackService, "generate_criterion_feedback", lambda **kwargs: "Deterministic feedback.")
+    monkeypatch.setattr(LLMFeedbackService, "generate_overall_feedback", lambda **kwargs: "Overall feedback.")
+
+    grading_res = GradingEngine.grade_submission(
+        assessment=assessment,
+        student_text=student_text,
+        feedback_mode="hybrid"
+    )
+
+    crit_res = grading_res.criterion_breakdown[0]
+
+    # 1. Genuine contradiction is detected
+    assert len(crit_res.contradictions_detected) == 1
+    assert "contradicts expected concept" in crit_res.contradictions_detected[0]
+
+    # 2. Criterion behavior preserved (0 marks, reason cites contradiction)
+    assert crit_res.awarded_marks == 0.0
+    assert "contradictory" in crit_res.reason.lower()
+
+    # 3. Teacher review flag preserved
+    assert grading_res.requires_teacher_review is True
+    assert any("contradiction detected" in r.lower() for r in grading_res.review_reasons)
+
+
 def test_regression_valid_paraphrase_not_contradiction(monkeypatch, dummy_citations):
     """
     Test C — Valid paraphrase containing negation:
