@@ -3,7 +3,7 @@ import os
 import re
 import json
 import logging
-from typing import List, Dict, Any, Optional
+from typing import List, Dict, Any, Optional, Tuple
 import httpx
 
 from backend.app.config import settings
@@ -23,14 +23,24 @@ class AssessmentDocumentParser:
         r'(?i)\b(criterion|criteria|component|area|aspect|topic|title|name)\b'
     )
     CRITERION_DESC_PATTERN = re.compile(
-        r'(?i)\b(description|expected|requirement|details?|explanation|definition|concept|descriptors?|guidelines?)\b'
+        r'(?i)\b(description|expected|requirement|details?|explanation|definition|concept|descriptors?|guidelines?|key\s+points|to\s+cover|indicators?)\b'
     )
     CRITERION_MARKS_PATTERN = re.compile(
-        r'(?i)\b(marks?|points?|score|weight|weightage|max\s*marks?)\b'
+        r'(?i)\b(marks?|points?|pts|score|weight|weightage|max(?:imum)?(?:\s*marks?)?|total)\b'
     )
 
     QUESTION_HEADER_PATTERN = re.compile(
         r'(?i)^\s*(?:question|ques|q|problem|part)\s*[\.\:\-\)]*\s*(\d+|[a-zA-Z])\b(?:\s*[:.\-\)]\s*(.*))?$'
+    )
+    # "Question: Define TCP." / "Q: Define TCP." (no number or letter label)
+    UNNUMBERED_QUESTION_PATTERN = re.compile(
+        r'(?i)^\s*(?:question|ques|q)\s*[:.\-)]\s*(?!\d+\b)(?![a-zA-Z]\s*[:.\-)])(\S.*)$'
+    )
+    # "1. Define TCP." / "2) Explain ..." - a bare number followed by a question word
+    NUMBERED_QUESTION_PATTERN = re.compile(
+        r'(?i)^\s*(\d+)\s*[.)]\s+((?:what|why|how|when|where|which|who|explain|define|describe|compare|contrast|'
+        r'list|discuss|state|distinguish|differentiate|write|give|name|outline|evaluate|analy[sz]e|justify|'
+        r'illustrate|identify|calculate|derive|prove|show|summari[sz]e)\b.*)$'
     )
     MODEL_ANSWER_PATTERN = re.compile(
         r'(?i)^\s*(?:model\s+answer|authoritative\s+answer|expected\s+answer|sample\s+answer|answer\s+key|solution|answer)\s*[:\-]?\s*(.*)$'
@@ -47,6 +57,33 @@ class AssessmentDocumentParser:
     )
 
     @classmethod
+    def _match_question_header(
+        cls,
+        line: str,
+        questions: List[Dict[str, Any]],
+        curr_q: Optional[Dict[str, Any]],
+    ) -> Optional[Tuple[str, str, str]]:
+        """Returns (identifier, trailing text, keyword) when the line starts a question, else None.
+        Besides "Question 2:"/"Q2." it accepts unnumbered "Question:"/"Q:" headings and bare "N." headings
+        that begin with a question word, carry the next number and are not rubric bullets."""
+        m_q = cls.QUESTION_HEADER_PATTERN.match(line)
+        if m_q:
+            kw_match = re.match(r'(?i)^\s*(question|ques|q|problem|part)\b', line)
+            return (m_q.group(1).strip(), (m_q.group(2) or "").strip(), kw_match.group(1).lower() if kw_match else "")
+
+        next_num = (questions[-1].get("doc_num") or len(questions)) + 1 if questions else 1
+        m_uq = cls.UNNUMBERED_QUESTION_PATTERN.match(line)
+        if m_uq:
+            return (str(next_num), m_uq.group(1).strip(), "question")
+
+        m_nq = cls.NUMBERED_QUESTION_PATTERN.match(line)
+        if m_nq and int(m_nq.group(1)) == next_num:
+            in_rubric = curr_q is not None and curr_q.get("active_section") == "rubric"
+            if not (in_rubric and cls.BULLET_CRITERION_PATTERN.match(line)):
+                return (m_nq.group(1), m_nq.group(2).strip(), "question")
+        return None
+
+    @classmethod
     def _parse_rubric_table(cls, headers: List[str], rows: List[List[str]]) -> List[Dict[str, Any]]:
         """
         Extracts structured criteria from a rubric table:
@@ -60,19 +97,35 @@ class AssessmentDocumentParser:
         desc_idx: Optional[int] = None
         marks_idx: Optional[int] = None
 
+        marks_candidates: List[int] = []
         for idx, h in enumerate(headers):
             h_clean = (h or "").strip()
-            if cls.CRITERION_MARKS_PATTERN.search(h_clean):
-                marks_idx = idx
-            elif cls.CRITERION_DESC_PATTERN.search(h_clean):
-                desc_idx = idx
+            if cls.CRITERION_DESC_PATTERN.search(h_clean):
+                if desc_idx is None:
+                    desc_idx = idx
+            elif cls.CRITERION_MARKS_PATTERN.search(h_clean):
+                marks_candidates.append(idx)
             elif cls.CRITERION_NAME_PATTERN.search(h_clean):
-                name_idx = idx
+                if name_idx is None:
+                    name_idx = idx
+
+        # Several marks-like columns ("Points Possible | Points Earned"): use the one that holds numbers,
+        # preferring maximum/possible over earned/obtained.
+        def _marks_rank(idx: int) -> Tuple[int, int, int]:
+            header = (headers[idx] or "").lower()
+            numeric_rows = sum(1 for r in rows if idx < len(r) and re.search(r'\d', r[idx] or ""))
+            preference = (1 if re.search(r'possible|max|available|allocated|out\s+of|total', header) else 0) \
+                - (1 if re.search(r'earned|obtained|awarded|scored|achieved|actual|student', header) else 0)
+            return (numeric_rows, preference, -idx)
+
+        if marks_candidates:
+            marks_idx = max(marks_candidates, key=_marks_rank)
 
         if name_idx is None:
-            name_idx = 0
+            name_idx = next((i for i in range(len(headers)) if i != desc_idx and i not in marks_candidates), 0)
         if desc_idx is None:
-            desc_idx = 1 if len(headers) > 1 else 0
+            # Never default the description to a marks column; fall back to the name when no other column exists.
+            desc_idx = next((i for i in range(len(headers)) if i not in (name_idx,) and i not in marks_candidates), name_idx)
 
         for r_idx, row in enumerate(rows):
             if not row:
@@ -174,7 +227,7 @@ class AssessmentDocumentParser:
         for b in blocks:
             if b.get("type") == "text":
                 for l in b.get("text", "").splitlines():
-                    if cls.QUESTION_HEADER_PATTERN.match(l.strip()):
+                    if cls.QUESTION_HEADER_PATTERN.match(l.strip()) or cls.UNNUMBERED_QUESTION_PATTERN.match(l.strip()):
                         has_explicit_questions = True
                         break
             if has_explicit_questions:
@@ -274,13 +327,9 @@ class AssessmentDocumentParser:
                         continue
 
                     # Check for Question Header
-                    m_q = cls.QUESTION_HEADER_PATTERN.match(stripped)
-                    if m_q:
-                        raw_ident = m_q.group(1).strip()
-                        trailing = m_q.group(2).strip() if m_q.group(2) else ""
-
-                        kw_match = re.match(r'(?i)^\s*(question|ques|q|problem|part)\b', stripped)
-                        cand_kw = kw_match.group(1).lower() if kw_match else ""
+                    header = cls._match_question_header(stripped, questions, curr_q)
+                    if header:
+                        raw_ident, trailing, cand_kw = header
 
                         should_start_new_q = False
                         if not questions:
@@ -485,13 +534,68 @@ class AssessmentDocumentParser:
             "questions": final_questions
         }
 
+    LLM_TEXT_LIMIT = 8000
+
+    @staticmethod
+    def _llm_text(value: Any) -> str:
+        """Text from an LLM JSON field: strings are kept, numbers converted, anything else is empty."""
+        if isinstance(value, str):
+            return value.strip()
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            return str(value)
+        return ""
+
+    @classmethod
+    def _normalize_llm_questions(cls, raw_questions: List[Any]) -> List[Dict[str, Any]]:
+        """Validates the LLM's questions list element by element: non-dict questions are skipped,
+        criteria given as plain strings become names, and missing or non-numeric marks default to 5."""
+        normalized: List[Dict[str, Any]] = []
+        for q in raw_questions:
+            if not isinstance(q, dict):
+                continue
+            q_text = cls._llm_text(q.get("question_text"))
+            m_ans = cls._llm_text(q.get("model_answer")) or q_text
+            raw_crits = q.get("criteria")
+
+            norm_crits: List[Dict[str, Any]] = []
+            for c in raw_crits if isinstance(raw_crits, list) else []:
+                if isinstance(c, str):
+                    c = {"name": c}
+                if not isinstance(c, dict):
+                    continue
+                c_name = cls._llm_text(c.get("name")) or f"Criterion {len(norm_crits) + 1}"
+                c_desc = cls._llm_text(c.get("description")) or c_name
+                try:
+                    c_marks = float(c.get("max_marks", 5.0))
+                except (ValueError, TypeError):
+                    c_marks = 5.0
+                if not c_marks > 0:
+                    c_marks = 5.0
+                norm_crits.append({"name": c_name, "description": c_desc, "max_marks": c_marks})
+
+            order = len(normalized) + 1
+            if not norm_crits:
+                norm_crits = [{
+                    "name": "Core Concept Alignment",
+                    "description": f"Accurately addresses the core concepts: {q_text[:80]}...",
+                    "max_marks": 5.0
+                }]
+            normalized.append({
+                "question_order": order,
+                "question_text": q_text or f"Question {order}",
+                "model_answer": m_ans,
+                "max_marks": sum(c["max_marks"] for c in norm_crits),
+                "criteria": norm_crits
+            })
+        return normalized
+
     @classmethod
     def _call_ollama_parser(cls, text: str) -> Optional[Dict[str, Any]]:
         """
         Invokes Ollama (llama3.2) with a strict JSON format prompt to extract
         assessment structure. Returns parsed dict or None if unavailable.
         """
-        bounded_text = text[:8000] if len(text) > 8000 else text
+        bounded_text = text[:cls.LLM_TEXT_LIMIT] if len(text) > cls.LLM_TEXT_LIMIT else text
 
         prompt = f"""You are an educational assessment parser. Extract the structured assessment questions and grading rubric criteria from the text below into JSON.
 
@@ -616,51 +720,24 @@ Document text:
         if full_text:
             llm_result = cls._call_ollama_parser(full_text)
 
-        if llm_result and isinstance(llm_result.get("questions"), list) and len(llm_result["questions"]) > 0:
-            parsed_title = llm_result.get("title") or det_result.get("title")
-            normalized_questions: List[Dict[str, Any]] = []
+        normalized_questions: List[Dict[str, Any]] = []
+        if llm_result and isinstance(llm_result.get("questions"), list):
+            try:
+                normalized_questions = cls._normalize_llm_questions(llm_result["questions"])
+            except Exception as e:  # an unexpected reply shape must not turn a usable parse into HTTP 500
+                logger.warning(f"[Assessment Parser] Ignoring malformed LLM reply: {e}")
+                normalized_questions = []
 
-            for idx, q in enumerate(llm_result["questions"]):
-                q_text = (q.get("question_text") or "").strip()
-                m_ans = (q.get("model_answer") or "").strip() or q_text
-                raw_crits = q.get("criteria", [])
+        # The LLM saw at most LLM_TEXT_LIMIT characters; do not let a reply about that prefix replace a
+        # deterministic parse that found more questions in the full document.
+        if normalized_questions and len(full_text) > cls.LLM_TEXT_LIMIT and len(normalized_questions) < len(questions):
+            normalized_questions = []
 
-                norm_crits: List[Dict[str, Any]] = []
-                if isinstance(raw_crits, list) and raw_crits:
-                    for c_idx, c in enumerate(raw_crits):
-                        c_name = (c.get("name") or f"Criterion {c_idx + 1}").strip()
-                        c_desc = (c.get("description") or c_name).strip()
-                        try:
-                            c_marks = float(c.get("max_marks", 5.0))
-                            if c_marks <= 0:
-                                c_marks = 5.0
-                        except (ValueError, TypeError):
-                            c_marks = 5.0
-                        norm_crits.append({
-                            "name": c_name,
-                            "description": c_desc,
-                            "max_marks": c_marks
-                        })
-
-                if not norm_crits:
-                    norm_crits = [{
-                        "name": "Core Concept Alignment",
-                        "description": f"Accurately addresses the core concepts: {q_text[:80]}...",
-                        "max_marks": 5.0
-                    }]
-
-                q_max = sum(c["max_marks"] for c in norm_crits)
-                normalized_questions.append({
-                    "question_order": idx + 1,
-                    "question_text": q_text or f"Question {idx + 1}",
-                    "model_answer": m_ans,
-                    "max_marks": q_max,
-                    "criteria": norm_crits
-                })
-
+        if normalized_questions:
+            parsed_title = llm_result.get("title") if isinstance(llm_result.get("title"), str) else None
             total_marks = sum(q["max_marks"] for q in normalized_questions)
             return {
-                "title": parsed_title,
+                "title": parsed_title or det_result.get("title"),
                 "total_marks": total_marks,
                 "doc_scope": "ALL",
                 "questions": normalized_questions

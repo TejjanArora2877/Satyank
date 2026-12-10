@@ -358,7 +358,16 @@ class BatchManager:
         if not batch:
             raise ValueError(f"Batch job {batch_id} not found.")
 
-        criteria_names = [c.name for c in assessment.criteria]
+        # Columns are keyed by (question, criterion name): names repeat across questions in
+        # multi-question assessments, so a name-only key would show one question's marks for all of them.
+        question_order: Dict[Optional[str], int] = {}
+        for c in assessment.criteria:
+            question_order.setdefault(c.question_id, len(question_order) + 1)
+        multi_question = len(question_order) > 1
+        columns = [
+            (c.question_id, c.name, f"Q{question_order[c.question_id]} {c.name}" if multi_question else c.name)
+            for c in assessment.criteria
+        ]
         output = io.StringIO()
         writer = csv.writer(output)
 
@@ -371,9 +380,9 @@ class BatchManager:
             "Percentage (%)",
             "Requires Teacher Review"
         ]
-        for name in criteria_names:
-            headers.append(f"{name} (Awarded)")
-            headers.append(f"{name} (Max)")
+        for _, _, label in columns:
+            headers.append(f"{label} (Awarded)")
+            headers.append(f"{label} (Max)")
         headers.append("Duration (s)")
         headers.append("Error Details")
 
@@ -391,12 +400,18 @@ class BatchManager:
             ]
 
             crit_map = {}
-            if item.criterion_breakdown:
+            if item.question_results:
+                for qr in item.question_results:
+                    for cb in qr.criterion_breakdown:
+                        crit_map[(qr.question_id, cb.criterion_name)] = cb
+            elif item.criterion_breakdown:
                 for cb in item.criterion_breakdown:
-                    crit_map[cb.criterion_name] = cb
+                    for qid, name, _ in columns:
+                        if name == cb.criterion_name:
+                            crit_map[(qid, name)] = cb
 
-            for name in criteria_names:
-                cb = crit_map.get(name)
+            for qid, name, _ in columns:
+                cb = crit_map.get((qid, name))
                 if cb:
                     row.append(f"{cb.awarded_marks:.2f}")
                     row.append(f"{cb.max_marks:.2f}")

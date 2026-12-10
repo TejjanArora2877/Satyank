@@ -132,7 +132,9 @@ class GradingEngine:
             r'(?i)\b(maximum|max)\s+marks?\b',
             r'(?i)\bmarks?\s+distribution\b',
             r'(?i)\bgrading\s+(criteria|rubric|guidelines?)\b',
-            r'(?i)\bthe\s+answer\s+must\s+(include|contain|mention)\b',
+            # Only count/format requirements are marking instructions; "The answer must include the role of X"
+            # states required content and is kept (its prefix is stripped by _clean_proposition).
+            r'(?i)\bthe\s+answer\s+must\s+(include|contain|mention)\s+(?:at\s+least|a\s+minimum\s+of|no\s+more\s+than|\d+|one|two|three|four|five)\b',
         ]
         return any(re.search(p, text) for p in patterns)
 
@@ -158,7 +160,7 @@ class GradingEngine:
         # 2. Strip teacher meta-framing prefixes
         s = re.sub(
             r'(?i)^(?:the\s+)?(?:answer|student|response|submission)\s+(?:should|must|needs to|ought to|has to)\s+'
-            r'(?:explain|describe|state|identify|demonstrate|show|mention|discuss|include|distinguish|differentiate|provide|cover)\s+(?:that|how|between)?\s*',
+            r'(?:explain|describe|state|identify|demonstrate|show|mention|discuss|include|contain|distinguish|differentiate|provide|cover)\s+(?:that|how|between)?\s*',
             '',
             s
         )
@@ -477,6 +479,58 @@ class GradingEngine:
         return ratio, matched, missing
 
     @classmethod
+    def _apply_batch_feedback(cls, question_results: List[Any], batch_fb_map: Dict[str, str]) -> None:
+        """Applies batched feedback by "<question_id>:<criterion name>" only. Criterion names repeat across
+        questions (e.g. the default "Core Concept Alignment"), so a bare-name lookup would hand one
+        question's feedback to a criterion in another question that was never batched."""
+        for qr in question_results:
+            for cb in qr.criterion_breakdown:
+                cid = f"{qr.question_id}:{cb.criterion_name}"
+                if cid in batch_fb_map:
+                    cb.feedback = batch_fb_map[cid]
+
+    @classmethod
+    def _similarity_band_credit(cls, ent_score: float, best_sim: float, distinctive_ratio: float,
+                                has_citation_verification: bool) -> float:
+        """Credit for moderate entailment backed by similarity (the 0.20-0.55 band)."""
+        if best_sim >= 0.80 or (best_sim >= 0.50 and distinctive_ratio >= 0.45):
+            if has_citation_verification:
+                return 1.0
+            fuzzy = cls._fuzzy_similarity_multiplier(best_sim, 0.50, 0.85)
+            return min(1.0, 0.50 + 0.50 * max(ent_score, fuzzy, distinctive_ratio))
+        return 0.0
+
+    @classmethod
+    def _proposition_credit(
+        cls,
+        ent_score: float,
+        best_sim: float,
+        distinctive_ratio: float,
+        has_citation_verification: bool,
+        paraphrase_eligible: bool,
+        is_concept_grounded: bool = True,
+    ) -> float:
+        """
+        Credit multiplier for a non-contradicted proposition. For fixed similarity evidence it never
+        decreases as entailment rises: the 0.55-0.65 band gets at least the similarity-band credit, and the
+        low-entailment paraphrase credit is capped at what an entailment of 0.20 would earn.
+        """
+        if not is_concept_grounded:
+            return 0.0
+        if ent_score >= 0.55:
+            if ent_score >= 0.65 or has_citation_verification:
+                return 1.0
+            return max(ent_score, cls._similarity_band_credit(ent_score, best_sim, distinctive_ratio, False))
+        if ent_score >= 0.20:
+            return cls._similarity_band_credit(ent_score, best_sim, distinctive_ratio, has_citation_verification)
+        if paraphrase_eligible:
+            cap = cls._similarity_band_credit(0.20, best_sim, distinctive_ratio, has_citation_verification)
+            return min(max(0.65, cls._fuzzy_similarity_multiplier(best_sim, 0.45, 0.80)), cap)
+        if best_sim >= 0.85 and distinctive_ratio >= 0.75:
+            return 0.50 if has_citation_verification else 0.25
+        return 0.0
+
+    @classmethod
     def _fuzzy_similarity_multiplier(cls, sim: float, lower_bound: float = 0.35, upper_bound: float = 0.65) -> float:
         """Continuous fuzzy mapping of cosine similarity."""
         if sim >= upper_bound:
@@ -577,6 +631,10 @@ class GradingEngine:
         words = h0_v0.split()
         if len(words) < 2:
             return None
+        # "For this reason, ...", "For most applications, ...", "For large inputs, ..." are prose, not rows.
+        # The linearizer always writes "For <column header> <entity>, ...".
+        if words[0].lower() in cls.PROSE_FOR_LEADS:
+            return None
 
         # 1. Check known headers first if available
         if known_headers:
@@ -618,6 +676,13 @@ class GradingEngine:
                 return (h, e)
 
         return None
+
+    PROSE_FOR_LEADS = {
+        "this", "that", "these", "those", "the", "a", "an", "most", "many", "some", "all", "each", "every",
+        "any", "both", "such", "large", "small", "larger", "smaller", "long", "short", "our", "my", "your",
+        "their", "its", "his", "her", "one", "two", "several", "certain", "other", "various", "more", "less",
+        "example", "instance", "now", "simplicity", "convenience", "comparison",
+    }
 
     NEG_MARKER_PATTERN = re.compile(
         r'(?i)\b(?:not|never|no|none|neither|nor|cannot|can\'t|won\'t|don\'t|doesn\'t|didn\'t|'
@@ -2585,38 +2650,27 @@ class GradingEngine:
 
             if is_contradiction:
                 p_mult = 0.0
-            elif ent_score >= 0.55 and is_concept_grounded:
-                if ent_score >= 0.65 or has_citation_verification:
-                    p_mult = 1.0
-                else:
-                    p_mult = ent_score
-            elif ent_score >= 0.20 and is_concept_grounded:
-                if best_sim >= 0.80 or (best_sim >= 0.50 and distinctive_ratio >= 0.45):
-                    fuzzy = cls._fuzzy_similarity_multiplier(best_sim, 0.50, 0.85)
-                    base_mult = min(1.0, 0.50 + 0.50 * max(ent_score, fuzzy, distinctive_ratio))
-                    p_mult = 1.0 if has_citation_verification else base_mult
-                else:
-                    p_mult = 0.0
             else:
-                best_cand_subj = cls._extract_linearized_subject(best_cand, known_table_headers) if best_cand else None
-                if (
-                    is_concept_grounded
-                    and prop_subj is None
-                    and best_cand_subj is None
-                    and best_sim >= 0.70
-                    and distinctive_ratio >= 0.55
-                    and best_cand
-                    and cls._is_same_polarity_paraphrase(
-                        best_cand, prop, best_sim,
-                        cls._extract_content_tokens(best_cand),
-                        prop_tokens, distinctive_prop_tokens
+                paraphrase_eligible = False
+                if is_concept_grounded and ent_score < 0.20:
+                    best_cand_subj = cls._extract_linearized_subject(best_cand, known_table_headers) if best_cand else None
+                    paraphrase_eligible = bool(
+                        prop_subj is None
+                        and best_cand_subj is None
+                        and best_sim >= 0.70
+                        and distinctive_ratio >= 0.55
+                        and best_cand
+                        and cls._is_same_polarity_paraphrase(
+                            best_cand, prop, best_sim,
+                            cls._extract_content_tokens(best_cand),
+                            prop_tokens, distinctive_prop_tokens
+                        )
                     )
-                ):
-                    p_mult = max(0.65, cls._fuzzy_similarity_multiplier(best_sim, 0.45, 0.80))
-                elif is_concept_grounded and best_sim >= 0.85 and distinctive_ratio >= 0.75:
-                    p_mult = 0.50 if has_citation_verification else 0.25
-                else:
-                    p_mult = 0.0
+                p_mult = cls._proposition_credit(
+                    ent_score=ent_score, best_sim=best_sim, distinctive_ratio=distinctive_ratio,
+                    has_citation_verification=has_citation_verification,
+                    paraphrase_eligible=paraphrase_eligible, is_concept_grounded=is_concept_grounded,
+                )
 
             if is_contradiction:
                 missing_concepts.append(prop)
@@ -3336,13 +3390,7 @@ class GradingEngine:
             )
             batch_fb_duration_ms = (time.perf_counter() - t_batch0) * 1000
             batch_ollama_call_count = 1
-            for qr in question_grading_results:
-                for cb in qr.criterion_breakdown:
-                    cid = f"{qr.question_id}:{cb.criterion_name}"
-                    if cid in batch_fb_map:
-                        cb.feedback = batch_fb_map[cid]
-                    elif cb.criterion_name in batch_fb_map:
-                        cb.feedback = batch_fb_map[cb.criterion_name]
+            cls._apply_batch_feedback(question_grading_results, batch_fb_map)
 
         # Aggregate scores across questions
         total_awarded = sum(qr.awarded_marks for qr in question_grading_results)

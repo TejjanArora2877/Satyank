@@ -246,3 +246,216 @@ def test_wrong_big_o_table_cell_is_still_a_contradiction(offline_grading):
     )
 
     assert any("Binary Search" in c for c in crit.contradictions_detected)
+
+
+# 7. "The answer must include ..." states required content; it is not a marking instruction
+
+def test_answer_must_include_sentence_becomes_a_graded_proposition():
+    props = GradingEngine._extract_propositions(
+        "Photosynthesis converts light energy into chemical energy stored in glucose. "
+        "The answer must include the role of chlorophyll in absorbing light."
+    )
+
+    assert any("chlorophyll" in p.lower() for p in props)
+    assert not any(p.lower().startswith("the answer must") for p in props)
+
+
+def test_answer_must_include_a_count_is_still_a_marking_instruction():
+    props = GradingEngine._extract_propositions(
+        "Photosynthesis converts light energy into chemical energy stored in glucose. "
+        "The answer must include at least two examples."
+    )
+
+    assert not any("two examples" in p.lower() for p in props)
+
+
+# 8. Proposition credit never decreases as entailment increases
+
+@pytest.mark.parametrize("best_sim", [0.70, 0.75, 0.80, 0.85, 0.95])
+@pytest.mark.parametrize("distinctive_ratio", [0.55, 0.80, 1.0])
+def test_proposition_credit_is_monotonic_in_entailment(best_sim, distinctive_ratio):
+    credits = [
+        GradingEngine._proposition_credit(
+            ent_score=ent / 100, best_sim=best_sim, distinctive_ratio=distinctive_ratio,
+            has_citation_verification=False, paraphrase_eligible=True,
+        )
+        for ent in range(0, 101, 5)
+    ]
+
+    assert credits == sorted(credits), list(zip(range(0, 101, 5), credits))
+
+
+def test_proposition_credit_values_from_the_review():
+    def credit(ent):
+        return GradingEngine._proposition_credit(
+            ent_score=ent, best_sim=0.75, distinctive_ratio=0.80,
+            has_citation_verification=False, paraphrase_eligible=True,
+        )
+
+    assert credit(0.60) >= credit(0.30) >= credit(0.10)
+    assert credit(0.65) == 1.0
+
+
+# 9. Prose starting "For this reason, ..." is not a linearized table row
+
+@pytest.mark.parametrize("sentence", [
+    "For this reason, TCP is an unreliable protocol.",
+    "For most applications, UDP never guarantees delivery.",
+    "For large inputs, merge sort is slower than insertion sort.",
+])
+def test_prose_for_clause_is_not_a_table_row(sentence):
+    assert GradingEngine._extract_linearized_subject(sentence) is None
+
+
+def test_linearized_table_row_still_has_a_subject():
+    assert GradingEngine._extract_linearized_subject(
+        "For Algorithm Binary Search, Time is O(log n), and Space is O(1)."
+    ) == ("algorithm", "binary search")
+
+
+# 12. Criteria with the same name in different questions keep their own feedback and CSV marks
+
+from backend.app.models import (BatchItemResult, BatchJobResponse, CriterionGradingResult,
+                                QuestionGradingResult)
+from backend.app.services.batch_manager import BatchManager
+
+
+def _crit(name, awarded, max_marks=5.0, feedback="template"):
+    return CriterionGradingResult(criterion_name=name, max_marks=max_marks, awarded_marks=awarded,
+                                  awarded_percentage=awarded / max_marks * 100, reason="r", feedback=feedback)
+
+
+def _question(qid, order, crit):
+    return QuestionGradingResult(question_id=qid, question_order=order, question_text=f"Q{order}",
+                                 awarded_marks=crit.awarded_marks, max_marks=crit.max_marks,
+                                 criterion_breakdown=[crit])
+
+
+def test_batch_feedback_does_not_leak_to_same_named_criterion_in_another_question():
+    q1 = _question("qid-1", 1, _crit("Core Concept Alignment", 5.0, feedback="Full marks for Q1."))
+    q2 = _question("qid-2", 2, _crit("Core Concept Alignment", 2.0))
+    batch_map = {"qid-2:Core Concept Alignment": "Q2 feedback about pushdown automata.",
+                 "Core Concept Alignment": "Q2 feedback about pushdown automata."}
+
+    GradingEngine._apply_batch_feedback([q1, q2], batch_map)
+
+    assert q1.criterion_breakdown[0].feedback == "Full marks for Q1."
+    assert q2.criterion_breakdown[0].feedback == "Q2 feedback about pushdown automata."
+
+
+def test_batch_csv_keeps_same_named_criteria_of_each_question_apart():
+    assessment = AssessmentResponse(
+        id="a", title="t", question="Q1", model_answer="", total_marks=10.0, doc_scope="ALL",
+        created_at="", updated_at="",
+        criteria=[RubricCriterionResponse(id="c1", order_index=1, name="Core Concept Alignment", description="d",
+                                          max_marks=5.0, question_id="qid-1"),
+                  RubricCriterionResponse(id="c2", order_index=2, name="Core Concept Alignment", description="d",
+                                          max_marks=5.0, question_id="qid-2")],
+    )
+    q1 = _question("qid-1", 1, _crit("Core Concept Alignment", 5.0))
+    q2 = _question("qid-2", 2, _crit("Core Concept Alignment", 1.0))
+    item = BatchItemResult(filename="s.txt", status="completed", total_score=6.0, max_score=10.0, percentage=60.0,
+                           requires_teacher_review=False,
+                           criterion_breakdown=q1.criterion_breakdown + q2.criterion_breakdown,
+                           question_results=[q1, q2])
+    BatchManager._batches["csv-test"] = BatchJobResponse(
+        batch_id="csv-test", assessment_id="a", assessment_title="t", total_files=1, completed=1,
+        status="completed", created_at="2026-12-04T00:00:00Z", results=[item])
+    try:
+        import csv as _csv, io as _io
+        rows = list(_csv.reader(_io.StringIO(BatchManager.generate_csv_report("csv-test", assessment))))
+    finally:
+        BatchManager._batches.pop("csv-test", None)
+
+    header, row = rows[0], rows[1]
+    cells = dict(zip(header, row))
+    assert cells["Q1 Core Concept Alignment (Awarded)"] == "5.00"
+    assert cells["Q2 Core Concept Alignment (Awarded)"] == "1.00"
+
+
+# 13-15. Rubric auto-fill
+
+from backend.app.services.assessment_parser import AssessmentDocumentParser
+
+
+def test_unnumbered_question_headings_start_new_questions():
+    doc = ("Networking Quiz\n"
+           "Question: Define TCP and explain how it delivers data reliably.\n"
+           "Model Answer: TCP is a connection-oriented protocol that uses acknowledgements and retransmission.\n"
+           "Rubric:\n"
+           "- Definition (2 marks): Defines TCP as connection-oriented.\n"
+           "- Reliability (3 marks): Explains acknowledgements and retransmission.\n"
+           "Question: Explain what a subnet mask is used for.\n"
+           "Model Answer: A subnet mask separates the network part of an IP address from the host part.\n"
+           "Rubric:\n"
+           "- Purpose (5 marks): Explains network and host separation.\n")
+
+    parsed = AssessmentDocumentParser.parse_document("quiz.txt", doc.encode())
+
+    assert [len(q["criteria"]) for q in parsed["questions"]] == [2, 1]
+    assert "subnet mask" in parsed["questions"][1]["question_text"]
+    assert "Question:" not in parsed["questions"][0]["criteria"][1]["description"]
+
+
+def test_bare_numbered_question_headings_start_new_questions():
+    doc = ("Networking Quiz\n"
+           "1. Define TCP.\n"
+           "Model Answer: TCP is a connection-oriented transport protocol.\n"
+           "Rubric:\n"
+           "- Definition (2 marks): Defines TCP.\n"
+           "2. Explain what a subnet mask is used for.\n"
+           "Model Answer: A subnet mask separates network and host bits.\n"
+           "Rubric:\n"
+           "- Purpose (3 marks): Explains network and host separation.\n")
+
+    parsed = AssessmentDocumentParser.parse_document("quiz.txt", doc.encode())
+
+    assert len(parsed["questions"]) == 2
+    assert parsed["questions"][1]["criteria"][0]["name"] == "Purpose"
+
+
+@pytest.mark.parametrize("headers,rows,expected", [
+    (["Criteria", "Marks"], [["Accuracy", "2"], ["Clarity", "3"]],
+     [("Accuracy", 2.0), ("Clarity", 3.0)]),
+    (["Criterion", "Description", "Points Possible", "Points Earned"],
+     [["Thesis", "Clear arguable thesis", "4", ""], ["Evidence", "Uses 3+ sources", "6", ""],
+      ["Mechanics", "Grammar and spelling", "2", ""]],
+     [("Thesis", 4.0), ("Evidence", 6.0), ("Mechanics", 2.0)]),
+    (["Criterion", "Description", "Max"],
+     [["Thesis", "Clear arguable thesis", "4"], ["Evidence", "Uses 3+ sources", "6"]],
+     [("Thesis", 4.0), ("Evidence", 6.0)]),
+])
+def test_rubric_table_columns_are_mapped_to_the_right_roles(headers, rows, expected):
+    criteria = AssessmentDocumentParser._parse_rubric_table(headers, rows)
+
+    assert [(c["name"], c["max_marks"]) for c in criteria] == expected
+    assert all(not c["description"].replace(".", "").isdigit() for c in criteria)
+
+
+@pytest.mark.parametrize("llm_questions", [
+    [{"question_text": "Define TCP.", "model_answer": "TCP is reliable.", "criteria": ["Accuracy", "Clarity"]}],
+    [{"question_text": 1, "criteria": [{"name": 2, "max_marks": "two"}]}],
+    [None, {"question_text": "Define TCP.", "criteria": []}],
+    ["Define TCP."],
+])
+def test_off_schema_llm_reply_does_not_crash_auto_fill(monkeypatch, llm_questions):
+    monkeypatch.setattr(AssessmentDocumentParser, "_call_ollama_parser",
+                        classmethod(lambda cls, text: {"title": "Quiz", "questions": llm_questions}))
+
+    parsed = AssessmentDocumentParser.parse_document("quiz.txt", b"Question 1: Define TCP.\nQuestion 2: Define UDP.\n")
+
+    assert parsed["questions"]
+    for q in parsed["questions"]:
+        assert isinstance(q["question_text"], str) and q["question_text"]
+        assert all(isinstance(c["name"], str) and c["max_marks"] > 0 for c in q["criteria"])
+
+
+def test_llm_reply_from_truncated_text_does_not_drop_later_questions(monkeypatch):
+    doc = "".join(f"Question {i}: Explain topic number {i} in detail. {'Background text. ' * 50}\n" for i in range(1, 11))
+    assert len(doc) > 8000
+    monkeypatch.setattr(AssessmentDocumentParser, "_call_ollama_parser", classmethod(
+        lambda cls, text: {"questions": [{"question_text": f"Explain topic number {i}.", "criteria": []} for i in range(1, 9)]}))
+
+    parsed = AssessmentDocumentParser.parse_document("long.txt", doc.encode())
+
+    assert len(parsed["questions"]) == 10
