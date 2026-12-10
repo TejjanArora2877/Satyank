@@ -198,12 +198,18 @@ class GradingEngine:
         # 'Explain that <clause>' -> '<clause>'
         s = re.sub(r'(?i)^(?:explain|describe|discuss|detail)\s+that\s+', '', s)
         # 'Explain the relationship between A and B' -> 'A and B are related concepts'
+        # Without an instruction verb, only a bare noun phrase is rewritten: "The relationship between V and I
+        # is linear." is a statement and is kept as it is.
         m_rel = re.match(r'(?i)^(?:explain|describe|discuss)?\s*(?:the\s+)?relationship\s+between\s+(.*?)(?:\.|$)', s)
+        if m_rel and not re.match(r'(?i)^(?:explain|describe|discuss)\b', s) and re.search(r'(?i)\b(?:is|are|was|were)\b', m_rel.group(1)):
+            m_rel = None
         if m_rel:
             s = f"{m_rel.group(1).strip()} are related concepts"
 
         # 'Explain the difference between A and B' -> 'A and B differ in scope and function'
         m_diff = re.match(r'(?i)^(?:explain|describe|discuss)?\s*(?:the\s+)?difference\s+between\s+(.*?)(?:\.|$)', s)
+        if m_diff and not re.match(r'(?i)^(?:explain|describe|discuss)\b', s) and re.search(r'(?i)\b(?:is|are|was|were)\b', m_diff.group(1)):
+            m_diff = None
         if m_diff:
             s = f"{m_diff.group(1).strip()} differ in scope and function"
 
@@ -211,8 +217,9 @@ class GradingEngine:
         s = re.sub(r'(?i)^(?:explain|describe|discuss|detail|state|outline|clarify|elaborate\s+on)\s+', '', s)
         s = re.sub(r'(?i)^(?:explains?|describes?|states?|discusses?)\s+(?:how|that)\s+', '', s)
         s = re.sub(r'(?i)^(?:defines?|definition\s+of)\s+', '', s)
-        s = re.sub(r'(?i)^(?:identifies|identify|list|lists|name|names|provide|provides)\s+valid\s+', 'Valid ', s)
-        s = re.sub(r'(?i)^(?:identifies|identify|list|lists|name|names|provide|provides)\s+(?:the\s+)?', 'The ', s)
+        # Only instructions ("List the ...", "Names valid ..."); "Lists are mutable ..." is a statement about lists
+        s = re.sub(r'(?i)^(?:identifies|identify|list|lists|name|names|provide|provides)\s+(?!(?:are|is|was|were|can|could|have|has|had|must|should|may|might|will|would|do|does|did|of|in|on)\b)valid\s+', 'Valid ', s)
+        s = re.sub(r'(?i)^(?:identifies|identify|list|lists|name|names|provide|provides)\s+(?!(?:are|is|was|were|can|could|have|has|had|must|should|may|might|will|would|do|does|did|of|in|on)\b)(?:the\s+)?', 'The ', s)
         s = re.sub(r'(?i)^(?:apply|applies)\s+these\s+concepts\s+to\s+', 'Applied to ', s)
         s = re.sub(r'(?i)^(?:propose|proposes)\s+a\s+', 'A ', s)
 
@@ -344,7 +351,9 @@ class GradingEngine:
                         expanded_sents.append(f"It functions as {p2}")
                     elif connector.startswith("provides"):
                         expanded_sents.append(f"It provides {p2}")
-                    elif re.match(r'(?i)^(an?|the)\s+', p2):
+                    elif re.match(r'(?i)^(an?|the)\s+', p2) and connector.startswith(("recognize", "consider")):
+                        # "... and recognizes it as a X" -> "It is a X"; "... and identifies the next
+                        # process" keeps its verb ("It identifies the next process")
                         expanded_sents.append(f"It is {p2}")
                     else:
                         expanded_sents.append(f"It {connector} {p2}")
@@ -477,6 +486,18 @@ class GradingEngine:
         target_benchmark = min(3, len(items))
         ratio = min(1.0, len(matched) / target_benchmark) if target_benchmark > 0 else 1.0
         return ratio, matched, missing
+
+    @classmethod
+    def _aggregate_review(cls, total_score: float, question_results: List[Any]) -> Tuple[bool, List[str]]:
+        """Review flag and reasons for a multi-question submission. Each question was graded with the
+        single-question zero-score guard, which already clears off-topic answers and keeps on-topic
+        contradictions flagged, so the per-question decisions are kept; a zero total with no flagged
+        question needs no review."""
+        requires_review = any(qr.requires_teacher_review for qr in question_results)
+        if total_score == 0.0 and not requires_review:
+            return False, []
+        reasons = list(dict.fromkeys(r for qr in question_results for r in qr.review_reasons))
+        return requires_review, reasons
 
     @classmethod
     def _apply_batch_feedback(cls, question_results: List[Any], batch_fb_map: Dict[str, str]) -> None:
@@ -725,7 +746,9 @@ class GradingEngine:
         return norm
 
     MATH_EXPR_PATTERN = re.compile(
-        r'(?i)(?:\b(?:O|Omega|Theta|[A-Z]*SPACE|[A-Z]*TIME)\s*\([^)]+\)|'
+        # Complexity classes need math inside the parentheses (a variable, digit, log, ^ or |), so ordinary
+        # words such as "space (an auxiliary array)" or "runtime (the JVM)" are not taken for math.
+        r'(?i)(?:\b(?:O|Omega|Theta|[A-Z]*SPACE|[A-Z]*TIME)\s*\((?=[^)]*(?:\b[nmkvegx]\b|\d|log|\^|\|))[^)]+\)|'
         r'\b[a-z0-9]+\s*\^\s*\{?[a-z0-9\(\)\+\-]+\}?|'
         r'\b\d+\s*[a-z]\s*[\+\-]\s*\d+\b)'
     )
@@ -3289,6 +3312,7 @@ class GradingEngine:
 
         question_grading_results: List[QuestionGradingResult] = []
         sub_responses: List[GradingResponse] = []
+        sub_assessments: List[AssessmentResponse] = []
 
         for idx, q in enumerate(questions):
             qid = getattr(q, "id", None) or str(getattr(q, "question_order", idx + 1))
@@ -3329,6 +3353,7 @@ class GradingEngine:
                 defer_llm_feedback=True
             )
             sub_responses.append(sub_res)
+            sub_assessments.append(sub_assessment)
 
             q_pct = round((sub_res.total_score / sub_res.max_score) * 100, 1) if sub_res.max_score > 0 else 0.0
             q_result = QuestionGradingResult(
@@ -3351,9 +3376,17 @@ class GradingEngine:
 
         # Consolidated single batch feedback generation across all questions
         all_criteria_to_batch: List[Dict[str, Any]] = []
-        for qr in question_grading_results:
+        for qr, sub_assessment in zip(question_grading_results, sub_assessments):
+            q_descriptions = {c.name: c.description for c in sub_assessment.criteria}
+            q_irrelevant = None
             for cb in qr.criterion_breakdown:
                 if getattr(cb, "_needs_llm_feedback", False):
+                    if q_irrelevant is None:
+                        q_irrelevant = LLMFeedbackService._is_submission_irrelevant(
+                            student_text=qr.student_answer_slice,
+                            question=qr.question_text,
+                            all_criteria_descriptions=q_descriptions
+                        )
                     desc = ""
                     for q in questions:
                         if getattr(q, "id", None) == qr.question_id or str(getattr(q, "question_order", None)) == qr.question_id:
@@ -3377,7 +3410,11 @@ class GradingEngine:
                         "contradictions": cb.contradictions_detected,
                         "missing_concepts": cb.missing_concepts,
                         "present_concepts": cb.present_concepts,
-                        "citations": cb.supporting_citations or []
+                        "citations": cb.supporting_citations or [],
+                        # Same checks as single-question feedback: drift into this question's other
+                        # criteria, and the irrelevant-answer template
+                        "all_criteria_descriptions": q_descriptions,
+                        "is_submission_irrelevant": q_irrelevant,
                     })
 
         batch_fb_duration_ms = 0.0
@@ -3391,6 +3428,9 @@ class GradingEngine:
             batch_fb_duration_ms = (time.perf_counter() - t_batch0) * 1000
             batch_ollama_call_count = 1
             cls._apply_batch_feedback(question_grading_results, batch_fb_map)
+            # Batched feedback replaced per-criterion text after each question was sanitized: check it again
+            for qr, sub_r, sub_assessment in zip(question_grading_results, sub_responses, sub_assessments):
+                cls.validate_and_sanitize_response(sub_r, sub_assessment, qr.student_answer_slice)
 
         # Aggregate scores across questions
         total_awarded = sum(qr.awarded_marks for qr in question_grading_results)
@@ -3433,16 +3473,7 @@ class GradingEngine:
                 seen_snippets.add(key)
                 unique_citations.append(c)
 
-        has_multi_contra = any(any(len(c.contradictions_detected) > 0 for c in qr.criterion_breakdown) for qr in question_grading_results)
-        all_multi_present_empty = all(len(c.present_concepts) == 0 for c in all_criteria)
-        has_positive_answer = any(qr.student_answer_slice.strip() and qr.awarded_marks > 0 for qr in question_grading_results)
-
-        # Guard C: Zero-Grounding Off-Topic Multi-Question Guard
-        if total_score == 0.0 and (not has_multi_contra or (all_multi_present_empty and not has_positive_answer)):
-            requires_teacher_review = False
-            all_review_reasons = []
-        else:
-            requires_teacher_review = any(qr.requires_teacher_review for qr in question_grading_results)
+        requires_teacher_review, all_review_reasons = cls._aggregate_review(total_score, question_grading_results)
 
         if effective_feedback_mode == "none":
             overall_feedback = ""

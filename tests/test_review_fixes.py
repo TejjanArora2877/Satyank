@@ -459,3 +459,286 @@ def test_llm_reply_from_truncated_text_does_not_drop_later_questions(monkeypatch
     parsed = AssessmentDocumentParser.parse_document("long.txt", doc.encode())
 
     assert len(parsed["questions"]) == 10
+
+
+# ---------------------------------------------------------------------------------------------
+# Moderate items
+# ---------------------------------------------------------------------------------------------
+
+# 17. A zero-score multi-question submission keeps a question's contradiction review flag
+
+def test_zero_total_keeps_question_contradiction_review_flag():
+    flagged = _question("qid-1", 1, _crit("Volatility", 0.0))
+    flagged.requires_teacher_review = True
+    flagged.review_reasons = ["Contradiction detected in Volatility"]
+    empty = _question("qid-2", 2, _crit("Acquisition", 0.0))
+
+    requires_review, reasons = GradingEngine._aggregate_review(0.0, [flagged, empty])
+
+    assert requires_review is True
+    assert reasons == ["Contradiction detected in Volatility"]
+
+
+def test_zero_total_without_flagged_questions_needs_no_review():
+    requires_review, reasons = GradingEngine._aggregate_review(
+        0.0, [_question("qid-1", 1, _crit("A", 0.0)), _question("qid-2", 2, _crit("B", 0.0))])
+
+    assert (requires_review, reasons) == (False, [])
+
+
+# 18. Words like "space (...)" or "time (...)" are not complexity expressions
+
+@pytest.mark.parametrize("a,b", [
+    ("extra space (an auxiliary array)", "extra space (a temporary buffer)"),
+    ("O(n log n) time (worst case)", "O(n log n) time (in the worst case)"),
+    ("runtime (the JVM)", "runtime (the CLR)"),
+])
+def test_parenthetical_words_are_not_conflicting_math(a, b):
+    assert GradingEngine._has_conflicting_math_expressions(a, b) is False
+
+
+@pytest.mark.parametrize("a,b", [("O(n)", "O(n^2)"), ("SPACE((log n)^2)", "SPACE(n)"), ("PSPACE(n)", "PSPACE(n^2)")])
+def test_different_complexity_expressions_still_conflict(a, b):
+    assert GradingEngine._has_conflicting_math_expressions(a, b) is True
+
+
+# 19. Rubric statements are not rewritten as if they were instructions
+
+def test_statement_starting_with_lists_is_not_rewritten():
+    props = GradingEngine._extract_propositions("Lists are mutable in Python, whereas tuples are immutable.")
+
+    assert any(p.startswith("Lists are mutable") for p in props)
+    assert not any(p.startswith("The are") for p in props)
+
+
+def test_relationship_statement_is_not_rewritten():
+    props = GradingEngine._extract_propositions(
+        "The relationship between voltage and current in a resistor is linear (Ohm's law).")
+
+    assert any("is linear" in p for p in props)
+    assert not any("related concepts" in p for p in props)
+
+
+def test_identifies_clause_is_not_rewritten_as_it_is():
+    props = GradingEngine._extract_propositions(
+        "The scheduler selects a ready process from the queue and identifies the next process to run.")
+
+    assert not any(p.startswith("It is the next process") for p in props)
+
+
+def test_explain_relationship_instruction_is_still_rewritten():
+    props = GradingEngine._extract_propositions("Explain the relationship between voltage and current.")
+
+    assert any("related concepts" in p for p in props)
+
+
+# 20. Batched LLM feedback fits its output budget and keeps every criterion's text
+
+def _batch_item(qid, name):
+    return {"criterion_id": f"{qid}:{name}", "criterion_name": name, "question": "Explain transport protocols.",
+            "criterion_description": f"Explains {name.lower()}.", "awarded_marks": 2.0, "max_marks": 5.0,
+            "student_excerpt": "TCP is reliable.", "contradictions": [], "missing_concepts": [f"{name} detail"],
+            "present_concepts": [f"{name} basics"], "citations": []}
+
+
+def test_batch_feedback_requests_use_short_keys_and_scaled_budgets():
+    items = [_batch_item("3f9c2a1e-7b4d-4e8a-9c1f-2d6b8a0e5f71", f"Criterion {i}") for i in range(7)]
+
+    requests = LLMFeedbackService._build_batch_feedback_requests(items)
+
+    assert sum(len(r["key_map"]) for r in requests) == 7
+    for r in requests:
+        assert len(r["key_map"]) <= 4
+        assert all(k.startswith("C") and len(k) <= 3 for k in r["key_map"])
+        assert "3f9c2a1e" not in r["prompt"]
+        assert r["options"]["num_predict"] >= 60 * len(r["key_map"])
+
+
+def test_batch_feedback_maps_short_keys_back_to_each_criterion(monkeypatch):
+    import json as _json, re as _re
+    items = [_batch_item(f"qid-{i}", "Core Concept Alignment") for i in range(5)]
+
+    class FakeResponse:
+        status_code = 200
+        def __init__(self, prompt):
+            keys = _re.findall(r'\[Criterion ID: "(C\d+)"\]', prompt)
+            self._body = {"response": _json.dumps({k: f"Clear point for {k}." for k in keys})}
+        def json(self):
+            return self._body
+
+    class FakeClient:
+        def post(self, url, json=None, timeout=None):
+            return FakeResponse(json["prompt"])
+
+    monkeypatch.setattr(LLMFeedbackService, "get_client", classmethod(lambda cls: FakeClient()))
+    monkeypatch.setattr(LLMFeedbackService, "_is_feedback_consistent", classmethod(lambda cls, *a, **k: True))
+
+    result = LLMFeedbackService.generate_batch_criteria_feedback(items, feedback_mode="llm")
+
+    texts = [result[f"qid-{i}:Core Concept Alignment"] for i in range(5)]
+    assert all(t.startswith("Clear point for C") for t in texts)
+    assert len(set(texts)) >= 4  # items in different requests can share a short key, but not all five
+
+
+# 21. Multi-question batch feedback gets the same checks as single-question feedback
+
+def test_multi_question_batch_items_carry_descriptions_and_feedback_is_sanitized(monkeypatch, offline_grading):
+    from backend.app.models import AssessmentQuestionResponse
+    captured, sanitized = [], []
+
+    def fake_batch(items, feedback_mode=None):
+        captured.extend(items)
+        return {it["criterion_id"]: "Feedback." for it in items}
+
+    original_sanitize = GradingEngine.validate_and_sanitize_response.__func__
+
+    def spy_sanitize(cls, response, assessment, student_text):
+        sanitized.append([c.criterion_name for c in response.criterion_breakdown])
+        return original_sanitize(cls, response, assessment, student_text)
+
+    monkeypatch.setattr(LLMFeedbackService, "generate_batch_criteria_feedback", staticmethod(fake_batch))
+    monkeypatch.setattr(GradingEngine, "validate_and_sanitize_response", classmethod(spy_sanitize))
+
+    def crit(cid, qid, name, desc):
+        return RubricCriterionResponse(id=cid, order_index=1, name=name, description=desc, max_marks=5.0, question_id=qid)
+
+    c1 = crit("c1", "q1", "TCP reliability", "TCP uses acknowledgements and retransmission to deliver data reliably.")
+    c2 = crit("c2", "q2", "Symmetric keys", "Symmetric encryption uses one shared secret key for encryption and decryption.")
+    assessment = AssessmentResponse(
+        id="mq", title="MQ", question="Explain TCP reliability.", model_answer="", total_marks=10.0, doc_scope="ALL",
+        created_at="", updated_at="", criteria=[c1, c2],
+        questions=[
+            AssessmentQuestionResponse(id="q1", assessment_id="mq", question_order=1, question_text="Explain TCP reliability.",
+                                       model_answer="TCP uses acknowledgements.", max_marks=5.0, criteria=[c1]),
+            AssessmentQuestionResponse(id="q2", assessment_id="mq", question_order=2, question_text="Explain symmetric encryption.",
+                                       model_answer="One shared key.", max_marks=5.0, criteria=[c2]),
+        ],
+    )
+
+    GradingEngine.grade_submission(
+        assessment=assessment,
+        student_text="Q1. TCP retransmits lost segments.\nQ2. Symmetric encryption uses a key.",
+        feedback_mode="llm")
+
+    assert captured, "expected at least one criterion to be batched"
+    for item in captured:
+        assert set(item["all_criteria_descriptions"]) == {item["criterion_name"]}
+        assert "is_submission_irrelevant" in item
+    assert ["TCP reliability"] in sanitized and ["Symmetric keys"] in sanitized
+
+
+# 22. Two separate tables with the same column count are not merged
+
+def _table(headers, rows, page=None):
+    block = {"type": "table", "headers": headers, "rows": rows}
+    if page is not None:
+        block["page"] = page
+    return block
+
+
+def test_adjacent_tables_with_different_headers_stay_separate():
+    blocks = [_table(["Feature", "TCP", "UDP"], [["Reliable", "Yes", "No"]]),
+              _table(["Criterion", "Description", "Marks"], [["Comparison", "Compares TCP and UDP", "4"]])]
+
+    assert len(TableLinearizer._stitch_continuation_tables(blocks)) == 2
+
+
+def test_table_continued_on_next_page_is_still_stitched():
+    blocks = [_table(["Feature", "TCP", "UDP"], [["Reliable", "Yes", "No"]], page=1),
+              _table(["Ordered", "Yes", "No"], [["Connection", "Yes", "No"]], page=2)]
+
+    stitched = TableLinearizer._stitch_continuation_tables(blocks)
+
+    assert len(stitched) == 1 and len(stitched[0]["rows"]) == 3
+
+
+# 23. A table without a header row keeps its first row as data
+
+def test_headerless_docx_table_keeps_first_row_as_data():
+    import io as _io
+    from docx import Document as _Docx
+    doc = _Docx()
+    table = doc.add_table(rows=3, cols=2)
+    for r, (k, v) in enumerate([("Volatile memory", "RAM and CPU cache; contents are lost on power-off."),
+                                ("Non-volatile memory", "SSD and hard disk; contents survive power-off."),
+                                ("Acquisition order", "Collect volatile memory first, then non-volatile.")]):
+        table.cell(r, 0).text, table.cell(r, 1).text = k, v
+    buf = _io.BytesIO()
+    doc.save(buf)
+
+    text = TableLinearizer.extract_linearized_text("answer.docx", buf.getvalue())
+
+    assert "Volatile memory: RAM and CPU cache" in text
+    assert "is SSD" not in text
+
+
+# 24. Compact markdown tables keep their cells; |G| inside math still survives
+
+def test_compact_markdown_table_cells_are_split():
+    blocks = TableLinearizer._parse_text_blocks("|Algorithm|Time|Space|\n|---|---|---|\n|Merge sort|nlogn|n|")
+
+    table = next(b for b in blocks if b["type"] == "table")
+    assert table["headers"] == ["Algorithm", "Time", "Space"]
+    assert table["rows"] == [["Merge sort", "nlogn", "n"]]
+
+
+def test_cardinality_bars_inside_math_are_kept():
+    blocks = TableLinearizer._parse_text_blocks("| Parser | Time |\n| --- | --- |\n| Earley | O(|G|+|N|log|N|) |")
+
+    table = next(b for b in blocks if b["type"] == "table")
+    assert table["rows"] == [["Earley", "O(|G|+|N|log|N|)"]]
+
+
+# 25-27. Auto-fill: bullets, table placement, ordinary wording
+
+def _parse(doc):
+    return AssessmentDocumentParser.parse_document("paper.txt", doc.encode())
+
+
+def test_bullet_criteria_keep_hyphenated_names_and_marks_after_colon():
+    parsed = _parse("Question 1: Explain model evaluation.\n"
+                    "Model Answer: Cross-validation estimates generalisation.\n"
+                    "Rubric:\n"
+                    "- Cross-validation (3 marks): explains k-fold\n"
+                    "- Accuracy: Correctly defines accuracy (2 marks)\n"
+                    "- Well-structured (1 mark)\n")
+
+    crits = [(c["name"], c["max_marks"]) for c in parsed["questions"][0]["criteria"]]
+    assert crits == [("Cross-validation", 3.0), ("Accuracy", 2.0), ("Well-structured", 1.0)]
+    assert parsed["questions"][0]["criteria"][1]["description"] == "Correctly defines accuracy"
+
+
+def test_rubric_table_under_one_question_is_not_spread_across_questions():
+    parsed = _parse("Question 1: Define stability in sorting.\n"
+                    "Model Answer: A stable sort keeps equal keys in order.\n"
+                    "Question 2: Explain merge sort.\n"
+                    "Model Answer: Merge sort splits and merges.\n"
+                    "| Criterion | Description | Marks |\n| --- | --- | --- |\n"
+                    "| Definition | Defines merge sort | 2 |\n| Example | Gives an example | 2 |\n"
+                    "| Complexity | States O(n log n) | 1 |\n"
+                    "Question 3: Explain quicksort.\n"
+                    "Model Answer: Quicksort partitions around a pivot.\n")
+
+    names = [[c["name"] for c in q["criteria"]] for q in parsed["questions"]]
+    assert names[1] == ["Definition", "Example", "Complexity"]
+    assert "Definition" not in names[0]
+
+
+def test_answer_the_following_instruction_stays_in_the_question():
+    parsed = _parse("Question 1:\n"
+                    "Answer the following in about 100 words: What is photosynthesis?\n"
+                    "Model Answer: Plants convert light energy into chemical energy.\n")
+
+    q = parsed["questions"][0]
+    assert "What is photosynthesis?" in q["question_text"]
+    assert "about 100 words" not in q["model_answer"]
+
+
+def test_question_containing_the_word_continued_is_not_merged():
+    parsed = _parse("Question 1: Define GDP.\nModel Answer: Market value of final goods.\n"
+                    "Question 2: Define inflation.\nModel Answer: A general rise in prices.\n"
+                    "Question 3: Why has inflation continued to rise since 2020?\n"
+                    "Model Answer: Supply shocks and demand.\n")
+
+    assert len(parsed["questions"]) == 3
+    assert "continued to rise" in parsed["questions"][2]["question_text"]

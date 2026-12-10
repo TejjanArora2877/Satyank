@@ -43,18 +43,47 @@ class AssessmentDocumentParser:
         r'illustrate|identify|calculate|derive|prove|show|summari[sz]e)\b.*)$'
     )
     MODEL_ANSWER_PATTERN = re.compile(
-        r'(?i)^\s*(?:model\s+answer|authoritative\s+answer|expected\s+answer|sample\s+answer|answer\s+key|solution|answer)\s*[:\-]?\s*(.*)$'
+        # A colon/dash or the end of the line must follow, so "Answer the following ..." or "Answers will
+        # vary." are not section headers
+        r'(?i)^\s*(?:model\s+answer|authoritative\s+answer|expected\s+answer|sample\s+answer|answer\s+key|solution|answer)\s*(?:[:\-]\s*(.*)|$)'
     )
     RUBRIC_HEADER_PATTERN = re.compile(
-        r'(?i)^\s*(?:rubric|grading\s+criteria|marking\s+criteria|evaluation\s+criteria|marking\s+scheme|criteria)\s*[:\-]?\s*(.*)$'
+        r'(?i)^\s*(?:rubric|grading\s+criteria|marking\s+criteria|evaluation\s+criteria|marking\s+scheme|criteria)\s*(?:[:\-]\s*(.*)|$)'
     )
+    # "- Name (2 marks): description". The separator is a colon or a dash with spaces around it, so a
+    # hyphenated name ("Cross-validation") stays whole; a marks-only bullet ("- Accuracy (2 marks)") needs none.
     BULLET_CRITERION_PATTERN = re.compile(
-        r'(?i)^\s*(?:[-*•]|\d+[\.)])\s*(.+?)(?:\s*[\(\[]\s*(\d+(?:\.\d+)?)\s*(?:marks?|pts?|points?)\s*[\)\]])?\s*[:\-]\s*(.*)$'
+        r'(?i)^\s*(?:[-*•]|\d+[\.)])\s*(.+?)(?:\s*[\(\[]\s*(\d+(?:\.\d+)?)\s*(?:marks?|pts?|points?)\s*[\)\]])?(?:\s*:\s*|\s+[-–—]\s+)(.*)$'
+    )
+    BULLET_MARKS_ONLY_PATTERN = re.compile(
+        r'(?i)^\s*(?:[-*•]|\d+[\.)])\s*(.+?)\s*[\(\[]\s*(\d+(?:\.\d+)?)\s*(?:marks?|pts?|points?)\s*[\)\]]\s*$'
+    )
+    TRAILING_MARKS_PATTERN = re.compile(
+        r'(?i)\s*[\(\[]\s*(\d+(?:\.\d+)?)\s*(?:marks?|pts?|points?)\s*[\)\]]\s*\.?\s*$'
     )
     TITLE_PREFIX_PATTERN = re.compile(
         r'^(?:assessment\s+title|exam\s+title|course\s+title|title|subject|paper)\s*[:\-]\s*(.*)$',
         re.IGNORECASE
     )
+
+    @classmethod
+    def _parse_bullet_criterion(cls, line: str) -> Optional[Dict[str, Any]]:
+        """A criterion from a rubric bullet line, or None. Marks can be given after the name or at the end
+        of the description; without any, the criterion is worth 5 marks."""
+        m = cls.BULLET_CRITERION_PATTERN.match(line)
+        if m:
+            name, marks, desc = m.group(1).strip(), m.group(2), (m.group(3) or "").strip()
+        else:
+            m = cls.BULLET_MARKS_ONLY_PATTERN.match(line)
+            if not m:
+                return None
+            name, marks, desc = m.group(1).strip(), m.group(2), ""
+        if marks is None:
+            m_tail = cls.TRAILING_MARKS_PATTERN.search(desc)
+            if m_tail:
+                marks = m_tail.group(1)
+                desc = desc[:m_tail.start()].strip()
+        return {"name": name, "description": desc or name, "max_marks": float(marks) if marks else 5.0}
 
     @classmethod
     def _match_question_header(
@@ -79,7 +108,7 @@ class AssessmentDocumentParser:
         m_nq = cls.NUMBERED_QUESTION_PATTERN.match(line)
         if m_nq and int(m_nq.group(1)) == next_num:
             in_rubric = curr_q is not None and curr_q.get("active_section") == "rubric"
-            if not (in_rubric and cls.BULLET_CRITERION_PATTERN.match(line)):
+            if not (in_rubric and cls._parse_bullet_criterion(line)):
                 return (m_nq.group(1), m_nq.group(2).strip(), "question")
         return None
 
@@ -236,6 +265,7 @@ class AssessmentDocumentParser:
         questions: List[Dict[str, Any]] = []
         curr_q: Optional[Dict[str, Any]] = None
         unassigned_rubric_tables: List[List[Dict[str, Any]]] = []
+        master_candidate: Optional[Dict[str, Any]] = None
         title_found = False
 
         for block in blocks:
@@ -248,20 +278,12 @@ class AssessmentDocumentParser:
                 if TableLinearizer.is_rubric_table(headers):
                     tbl_criteria = cls._parse_rubric_table(headers, rows)
                     all_empty = all(not q.get("has_real_criteria", False) for q in questions)
-                    if all_empty and len(questions) > 1 and len(tbl_criteria) >= len(questions):
-                        # Consolidated master rubric table at document end when no prior question had criteria
-                        if len(tbl_criteria) == len(questions):
-                            for target_q, crit in zip(questions, tbl_criteria):
-                                target_q["criteria"].append(crit)
-                                target_q["has_real_criteria"] = True
-                        else:
-                            for idx, crit in enumerate(tbl_criteria):
-                                target_q = questions[idx % len(questions)]
-                                target_q["criteria"].append(crit)
-                                target_q["has_real_criteria"] = True
-                        if curr_q:
-                            curr_q["active_section"] = "rubric"
-                    elif curr_q:
+                    if curr_q:
+                        # The table belongs to the question it appears under. If it has exactly one row per
+                        # question and no earlier question has criteria, it may be a master rubric for the
+                        # whole paper: that is decided at the end, once it is known no question follows it.
+                        if all_empty and len(questions) > 1 and len(tbl_criteria) == len(questions):
+                            master_candidate = {"criteria": tbl_criteria, "owner": curr_q, "n_questions": len(questions)}
                         curr_q["criteria"].extend(tbl_criteria)
                         curr_q["has_real_criteria"] = True
                         curr_q["active_section"] = "rubric"
@@ -306,7 +328,13 @@ class AssessmentDocumentParser:
                         continue
 
                     # Check for explicit continuation markers (e.g. "Question 2 (Continued)", "Model Answer (cont.)")
-                    is_continuation = bool(re.search(r'\b(?:continued|cont\.?)\b', stripped, re.IGNORECASE))
+                    # "(continued)" / "(cont.)", a trailing "... continued", or a header followed by it
+                    # ("Question 2 continued"); "Why has inflation continued to rise?" is a question
+                    is_continuation = bool(
+                        re.search(r'(?i)\(\s*(?:continued|cont\.?|contd\.?)\s*\)', stripped)
+                        or re.search(r'(?i)\b(?:continued|cont\.|contd\.?)\s*[:.\-)]*\s*$', stripped)
+                        or re.match(r'(?i)^\s*(?:question|ques|q|problem|part|model\s+answer|answer|rubric)\b[\s\d.:\-)]*(?:continued|cont\.?|contd\.?)\b', stripped)
+                    )
                     if is_continuation:
                         if curr_q:
                             if re.search(r'\b(?:model\s+answer|answer)\b', stripped, re.IGNORECASE):
@@ -443,16 +471,9 @@ class AssessmentDocumentParser:
                             curr_q["active_section"] = "rubric"
                             trailing = m_rub.group(1).strip() if m_rub.group(1) else ""
                             if trailing:
-                                b_m = cls.BULLET_CRITERION_PATTERN.match(trailing)
-                                if b_m:
-                                    c_name = b_m.group(1).strip()
-                                    c_marks = float(b_m.group(2)) if b_m.group(2) else 5.0
-                                    c_desc = b_m.group(3).strip() if b_m.group(3) else c_name
-                                    curr_q["criteria"].append({
-                                        "name": c_name,
-                                        "description": c_desc,
-                                        "max_marks": c_marks
-                                    })
+                                criterion = cls._parse_bullet_criterion(trailing)
+                                if criterion:
+                                    curr_q["criteria"].append(criterion)
                                     curr_q["has_real_criteria"] = True
                         continue
 
@@ -467,16 +488,9 @@ class AssessmentDocumentParser:
                         curr_q = cls._start_new_question(questions)
 
                     if curr_q["active_section"] == "rubric":
-                        b_m = cls.BULLET_CRITERION_PATTERN.match(stripped)
-                        if b_m:
-                            c_name = b_m.group(1).strip()
-                            c_marks = float(b_m.group(2)) if b_m.group(2) else 5.0
-                            c_desc = b_m.group(3).strip() if b_m.group(3) else c_name
-                            curr_q["criteria"].append({
-                                "name": c_name,
-                                "description": c_desc,
-                                "max_marks": c_marks
-                            })
+                        criterion = cls._parse_bullet_criterion(stripped)
+                        if criterion:
+                            curr_q["criteria"].append(criterion)
                             curr_q["has_real_criteria"] = True
                         elif curr_q["criteria"]:
                             curr_q["criteria"][-1]["description"] += " " + stripped
@@ -485,19 +499,29 @@ class AssessmentDocumentParser:
                     else:
                         curr_q["question_text_parts"].append(stripped)
 
-        # 3. Post-process unassigned rubric tables
+        # 3. Master rubric at the end of the paper: one row per question, after the last question, and no other
+        # question has criteria of its own -> one criterion per question, in order
+        if master_candidate and len(questions) == master_candidate["n_questions"]:
+            owner = master_candidate["owner"]
+            others_empty = all(not q["has_real_criteria"] for q in questions if q is not owner)
+            if others_empty and owner["criteria"] == master_candidate["criteria"]:
+                owner["criteria"] = []
+                for target_q, crit in zip(questions, master_candidate["criteria"]):
+                    target_q["criteria"].append(crit)
+                    target_q["has_real_criteria"] = True
+
+        # Rubric tables before the first question: one row per question without criteria is shared out in
+        # order; any other table goes to the first such question rather than being spread round-robin
         if unassigned_rubric_tables and questions:
             for tbl_criteria in unassigned_rubric_tables:
-                empty_questions = [q for q in questions if not q["has_real_criteria"]]
-                if empty_questions:
-                    for idx, crit in enumerate(tbl_criteria):
-                        target_q = empty_questions[idx % len(empty_questions)]
+                empty_questions = [q for q in questions if not q["has_real_criteria"]] or questions[:1]
+                if len(tbl_criteria) == len(empty_questions):
+                    for target_q, crit in zip(empty_questions, tbl_criteria):
                         target_q["criteria"].append(crit)
                         target_q["has_real_criteria"] = True
                 else:
-                    for idx, crit in enumerate(tbl_criteria):
-                        target_q = questions[idx % len(questions)]
-                        target_q["criteria"].append(crit)
+                    empty_questions[0]["criteria"].extend(tbl_criteria)
+                    empty_questions[0]["has_real_criteria"] = True
 
         # 4. Finalize question fields and criteria fallbacks
         final_questions: List[Dict[str, Any]] = []
