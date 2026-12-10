@@ -52,3 +52,9 @@ reference_legacy/
 *.crt
 
 Documents/
+
+
+.agents/
+.claude/
+
+skills-lock.json

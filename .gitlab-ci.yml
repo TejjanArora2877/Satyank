@@ -1,35 +1,25 @@
-# GitLab CI for Satyank.
+# GitLab CI for Satyank: runs only when started by hand.
 #
-# The free tier gives the 3cs3 group 400 compute minutes per month, so tests run
-# automatically only where they matter most:
-#   - merge requests
-#   - the default branch (main)
-#   - "Run pipeline" from the GitLab web UI
-# On every other push the jobs are created as manual (a play button in the pipeline),
-# which uses no minutes unless clicked.
+# GitHub Actions (.github/workflows) is the project's CI and runs on every push.
+# GitLab's free instance runners need credit card validation for this account, and
+# without it GitLab rejects every pipeline at creation (a red "Failed" with an
+# "error" badge). So GitLab creates a pipeline only from Build -> Pipelines ->
+# "Run pipeline" in the web UI; pushes and merge requests create none.
+#
+# To run it on pushes again (after validating the account, or with a project runner
+# registered under Settings -> CI/CD -> Runners), add to workflow:rules:
+#     - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+#     - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
 
 workflow:
   rules:
-    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
-    # A branch with an open merge request already gets the MR pipeline: avoid a duplicate
-    - if: $CI_COMMIT_BRANCH && $CI_OPEN_MERGE_REQUESTS
-      when: never
-    - if: $CI_COMMIT_BRANCH
-
-.when_it_matters:
-  rules:
-    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
-    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
     - if: $CI_PIPELINE_SOURCE == "web"
-    - when: manual
-      allow_failure: true
 
 stages:
   - test
 
 backend:
   stage: test
-  extends: .when_it_matters
   image: python:3.13-slim
   timeout: 45m
   variables:
@@ -54,7 +44,6 @@ backend:
 
 frontend:
   stage: test
-  extends: .when_it_matters
   image: node:22-alpine
   timeout: 15m
   cache:

@@ -200,9 +200,9 @@ The SQLite schema is versioned. Each change is a numbered migration in `backend/
 
 ### Continuous integration
 
-The same lint, tests and frontend build run on both hosts:
+GitHub Actions is the project's CI; GitLab CI has the same jobs but runs only on demand:
 
 - **GitHub Actions** (`.github/workflows/tests.yml`): on every push and pull request. Free with no minute limit while the repository is public.
-- **GitLab CI** (`.gitlab-ci.yml`): automatically on merge requests, on the default branch and when started with "Run pipeline". On other pushes the jobs wait as manual jobs (play button), so they use none of the free tier's 400 compute minutes a month unless started.
+- **GitLab CI** (`.gitlab-ci.yml`): only when started with "Run pipeline" in the GitLab web UI. GitLab's free instance runners need credit card validation for this account, and without it every pipeline is rejected at creation, so pushes and merge requests create no pipeline. The file's header says how to turn push pipelines back on.
 
 CI installs CPU-only PyTorch and caches the Hugging Face models between runs.
