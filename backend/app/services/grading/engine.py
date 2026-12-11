@@ -369,6 +369,7 @@ class GradingEngine(
         Main grading pipeline for both pasted text and file uploads.
         """
         student_text = TableLinearizer.linearize_markdown_tables(student_text or "")
+        student_text = cls._collapse_doubled_math(student_text)
 
         # Multi-question assessment check: auto-delegate if multiple questions exist
         if hasattr(assessment, "questions") and assessment.questions and len(assessment.questions) > 1:
@@ -693,6 +694,7 @@ class GradingEngine(
         scoping evidence retrieval.
         """
         student_text = TableLinearizer.linearize_markdown_tables(student_text or "")
+        student_text = cls._collapse_doubled_math(student_text)
         t_overall_start = time.perf_counter()
 
         effective_feedback_mode = (feedback_mode or settings.FEEDBACK_MODE).lower()

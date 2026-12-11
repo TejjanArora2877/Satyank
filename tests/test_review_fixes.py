@@ -887,3 +887,64 @@ def test_nlp_question_paper_keeps_every_rubric_criterion(monkeypatch):
     assert parsed["total_marks"] == 60
     assert [(q["max_marks"], len(q["criteria"])) for q in parsed["questions"]] == [(20, 3), (20, 3), (20, 3)]
     assert "Column 1" not in " ".join(q["question_text"] for q in parsed["questions"])
+
+
+# Math pasted from a rendered page appears twice: the visible rendering (superscripts flattened, "∣" bars)
+# followed by its TeX source. Student F's correct comparison-table rows were flagged as contradictions.
+
+@pytest.mark.parametrize("doubled, single", [
+    ("O(∣G∣+∣N∣log ∣N∣) O(|G| + |N|\\log |N|)", "O(|G| + |N|log |N|)"),
+    ("O(∣VD∣2n3) O(|V_D|^2n^ 3)", "O(|V_D|^2n^ 3)"),
+    ("O(n3)O(n^3)", "O(n^3)"),
+    ("tree extraction in O(n)O(n) from parse forest", "tree extraction in O(n) from parse forest"),
+    ("SPACE((log n)2)SPACE((\\l og n)^2)", "SPACE((log n)^2)"),
+    ("SPACE((log⁡n)2)SPACE((\\log n)^2)", "SPACE((log n)^2)"),
+])
+def test_doubled_math_rendering_is_collapsed(doubled, single):
+    assert GradingEngine._collapse_doubled_math(doubled) == single
+
+
+@pytest.mark.parametrize("text", ["between O(n) O(n^2) steps", "f(x)g(x) is a product", "O(n log n)"])
+def test_different_adjacent_formulas_are_kept(text):
+    assert GradingEngine._collapse_doubled_math(text) == text
+
+
+STUDENT_F_PARSING_ROWS = "\n".join([
+    "For Parsing Algorithm CKY Algorithm, Grammar Input Requirement is Chomsky Normal Form CFG, Time Complexity is "
+    "O(∣G∣n3)O(|G|n^3 ), Space Complexity is O(∣G∣n2)O(| G|n^2), and Disambiguation or Forest Extraction is "
+    "Bottom-up chart; tree extraction in O(n)O(n) from parse forest.",
+    "For Parsing Algorithm Earley Algorithm, Grammar Input Requirement is Arbitrary Context-Free Grammar, Time "
+    "Complexity is O(∣G∣n3)O(|G|n^3 ), Space Complexity is O(∣G∣n2)O(| G|n^2), and Disambiguation or Forest "
+    "Extraction is Dotted rules with Initializer, Predictor, Scanner, Completer.",
+    "For Parsing Algorithm Knuth PCFG Search, Grammar Input Requirement is Weighted Parse Forest PCFG, Time "
+    "Complexity is O(∣G∣+∣N∣log ∣N∣) O(|G| + |N|\\log |N|), Space Complexity is O(∣G∣)O(|G| ), and "
+    "Disambiguation or Forest Extraction is Generalizes Dijkstra's shortest-path algorithm to find the most probable parse.",
+    "For Parsing Algorithm Bilexical 2-LCFG Parser, Grammar Input Requirement is Lexicalized Binary CFG, Time "
+    "Complexity is O(∣VD∣3n4)O(|V_ D|^3n^4), Space Complexity is O(∣VD∣2n3) O(|V_D|^2n^ 3), and Disambiguation "
+    "or Forest Extraction is Hook items temporarily omit boundary index to save an O(n)O(n) factor.",
+    "For Parsing Algorithm Projective Dependency PPDG, Grammar Input Requirement is Edge-Factored Dependency Model, "
+    "Time Complexity is O(n3)O(n^3), Space Complexity is O(n2)O(n^2), and Disambiguation or Forest Extraction is "
+    "Split-head left and right dependents; independent of grammar size.",
+])
+
+NLP_Q3_TABLE_CRITERION = (
+    "CKY Algorithm: Chomsky Normal Form CFG; Time: O(|G| n³); Space: O(|G| n²); Bottom-up chart; tree extraction in "
+    "O(n) from parse forest. Earley Algorithm: Arbitrary Context-Free Grammar; Time: O(|G| n³); Space: O(|G| n²); "
+    "Dotted rules with Initializer, Predictor, Scanner, Completer. Knuth PCFG Search: Weighted Parse Forest PCFG; "
+    "Time: O(|G| + |N| log |N|); Space: O(|G|); Generalizes Dijkstra's shortest-path algorithm to find the most "
+    "probable parse. Bilexical 2-LCFG Parser: Lexicalized Binary CFG; Time: O(|V_D|³ n⁴); Space: O(|V_D|² n³); Hook "
+    "items temporarily omit boundary index to save an O(n) factor. Projective Dependency PPDG: Edge-Factored "
+    "Dependency Model; Time: O(n³); Space: O(n²); Split-head left and right dependents; independent of grammar size."
+)
+
+
+def test_correct_table_rows_with_doubled_math_are_not_contradictions(offline_grading):
+    crit = _grade_single_criterion(
+        question="Compare the tabular and lexicalized parsing algorithms.",
+        model_answer=NLP_Q3_TABLE_CRITERION,
+        description=NLP_Q3_TABLE_CRITERION,
+        student_text=STUDENT_F_PARSING_ROWS,
+    )
+
+    assert crit.contradictions_detected == []
+    assert crit.awarded_marks == crit.max_marks
