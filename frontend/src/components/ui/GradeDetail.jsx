@@ -123,22 +123,60 @@ export function feedbackAsText(result) {
   return lines.join('\n').trim();
 }
 
-export function CopyFeedbackButton({ result }) {
-  const [copied, setCopied] = useState(false);
-  const copy = async () => {
+/**
+ * Copy text to the clipboard. navigator.clipboard exists only on secure pages (HTTPS or
+ * localhost); a school server opened as http://10.0.0.5:5173 is not one, so there the text
+ * is copied from a hidden textarea instead. Resolves true when the text was copied.
+ */
+async function copyText(text) {
+  if (window.isSecureContext && navigator.clipboard?.writeText) {
     try {
-      await navigator.clipboard.writeText(feedbackAsText(result));
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1800);
+      await navigator.clipboard.writeText(text);
+      return true;
     } catch {
-      setCopied(false);
+      // fall through to the textarea, e.g. when the browser denies clipboard access
     }
+  }
+  const area = document.createElement('textarea');
+  area.value = text;
+  area.setAttribute('readonly', '');
+  area.style.position = 'fixed';
+  area.style.top = '-1000px';
+  area.style.opacity = '0';
+  document.body.appendChild(area);
+  area.select();
+  let ok = false;
+  try {
+    ok = document.execCommand('copy');
+  } catch {
+    ok = false;
+  }
+  document.body.removeChild(area);
+  return ok;
+}
+
+export function CopyFeedbackButton({ result }) {
+  const [state, setState] = useState('idle'); // idle | copied | failed
+  const copy = async () => {
+    const ok = await copyText(feedbackAsText(result));
+    setState(ok ? 'copied' : 'failed');
+    setTimeout(() => setState('idle'), ok ? 1800 : 4000);
   };
   return (
-    <button type="button" className="btn btn-secondary btn-sm" onClick={copy}>
-      {copied ? <Check size={15} aria-hidden="true" /> : <Copy size={15} aria-hidden="true" />}
-      {copied ? 'Copied' : 'Copy feedback'}
-    </button>
+    <>
+      <button
+        type="button"
+        className="btn btn-secondary btn-sm"
+        onClick={copy}
+        title={state === 'failed' ? 'This browser blocked copying. Select the feedback and press Ctrl+C.' : undefined}
+      >
+        {state === 'copied' ? <Check size={15} aria-hidden="true" /> : <Copy size={15} aria-hidden="true" />}
+        {state === 'copied' ? 'Copied' : state === 'failed' ? 'Could not copy' : 'Copy feedback'}
+      </button>
+      <span className="sr-only" role="status">
+        {state === 'copied' ? 'Feedback copied' : state === 'failed' ? 'Could not copy the feedback. Select it and press Ctrl+C.' : ''}
+      </span>
+    </>
   );
 }
 

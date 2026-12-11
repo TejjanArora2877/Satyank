@@ -56,6 +56,9 @@ export default function ResultsReview({ assessments, result, onNewEvaluation }) 
   const [query, setQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState('all'); // all | review | verified
   const [showAnswer, setShowAnswer] = useState(false);
+  // The page whose records are on screen, and where Previous/Next waits to land after a page change
+  const [loadedPage, setLoadedPage] = useState(null);
+  const pendingEdge = useRef(null); // { page, which: 'first' | 'last' }
 
   // Set for O(1) "is this row selected" checks while rendering the list
   const selectedIdSet = useMemo(() => new Set(selectedRecordIds), [selectedRecordIds]);
@@ -86,6 +89,7 @@ export default function ResultsReview({ assessments, result, onNewEvaluation }) 
       }
       setRecords(data.items);
       setTotalRecords(data.total);
+      setLoadedPage(pageIndex);
     } catch (err) {
       if (isAbortError(err)) return;
       console.error('Failed to fetch grading records:', err);
@@ -188,8 +192,21 @@ export default function ResultsReview({ assessments, result, onNewEvaluation }) 
     });
   }, [records, query, statusFilter]);
 
+  const filterActive = query.trim() !== '' || statusFilter !== 'all';
+  const allVisibleSelected = visibleRecords.length > 0 && visibleRecords.every((r) => selectedIdSet.has(r.id));
+
+  // A row hidden by the search box or status filter is never kept selected, so
+  // "Delete selected" only ever deletes rows the teacher can see.
+  useEffect(() => {
+    const visibleIds = new Set(visibleRecords.map((r) => r.id));
+    setSelectedRecordIds((prev) => {
+      const kept = prev.filter((id) => visibleIds.has(id));
+      return kept.length === prev.length ? prev : kept;
+    });
+  }, [visibleRecords]);
+
   const handleToggleSelectAll = () => {
-    if (selectedRecordIds.length === visibleRecords.length && visibleRecords.length > 0) {
+    if (allVisibleSelected) {
       setSelectedRecordIds([]);
     } else {
       setSelectedRecordIds(visibleRecords.map((r) => r.id));
@@ -202,14 +219,41 @@ export default function ResultsReview({ assessments, result, onNewEvaluation }) 
     );
   };
 
-  // Previous / next move through the rows in the list as filtered
+  // Previous / next move through the rows in the list as filtered. Without a client-side
+  // filter they also cross into the newer or older page at either end.
   const position = activeResult ? visibleRecords.findIndex((r) => r.id === activeResult.id) : -1;
+  const canCrossPages = !filterActive;
+  const hasPrev = position > 0 || (canCrossPages && position === 0 && page > 0);
+  const hasNext =
+    (position >= 0 && position < visibleRecords.length - 1) ||
+    (canCrossPages && position >= 0 && position === visibleRecords.length - 1 && page < pageCount - 1);
   const openAt = (i) => {
-    if (i >= 0 && i < visibleRecords.length) handleOpenRecord(visibleRecords[i]);
+    if (i >= 0 && i < visibleRecords.length) {
+      handleOpenRecord(visibleRecords[i]);
+    } else if (canCrossPages && i < 0 && page > 0) {
+      pendingEdge.current = { page: page - 1, which: 'last' };
+      setPage(page - 1);
+    } else if (canCrossPages && i >= visibleRecords.length && page < pageCount - 1) {
+      pendingEdge.current = { page: page + 1, which: 'first' };
+      setPage(page + 1);
+    }
   };
 
+  // Once the page Previous/Next moved to has loaded, open its first or last answer
+  useEffect(() => {
+    const target = pendingEdge.current;
+    if (!target || loadingRecords || loadedPage !== target.page) return;
+    pendingEdge.current = null;
+    if (visibleRecords.length > 0) {
+      handleOpenRecord(target.which === 'first' ? visibleRecords[0] : visibleRecords[visibleRecords.length - 1]);
+    }
+  }, [loadedPage, loadingRecords, visibleRecords]);
+
+  const pagerLabel = canCrossPages
+    ? `${page * PAGE_SIZE + position + 1} of ${totalRecords}`
+    : `${position + 1} of ${visibleRecords.length} shown`;
+
   const reviewCount = records.filter((r) => r.requires_teacher_review).length;
-  const allVisibleSelected = visibleRecords.length > 0 && selectedRecordIds.length === visibleRecords.length;
 
   const renderList = () => (
     <aside className="card list-card" aria-label="Graded answers">
@@ -275,7 +319,7 @@ export default function ResultsReview({ assessments, result, onNewEvaluation }) 
                   <Trash2 size={15} aria-hidden="true" />
                   Delete selected
                 </button>
-              ) : (
+              ) : filterActive ? null : (
                 <button
                   type="button"
                   className="btn btn-ghost danger btn-sm"
@@ -413,17 +457,17 @@ export default function ResultsReview({ assessments, result, onNewEvaluation }) 
                   type="button"
                   className="btn btn-secondary btn-sm btn-icon"
                   onClick={() => openAt(position - 1)}
-                  disabled={position <= 0 || !!openingRecordId}
+                  disabled={!hasPrev || !!openingRecordId || loadingRecords}
                   aria-label="Previous answer"
                 >
                   <ChevronLeft size={16} aria-hidden="true" />
                 </button>
-                <span>{position + 1} of {visibleRecords.length}</span>
+                <span>{pagerLabel}</span>
                 <button
                   type="button"
                   className="btn btn-secondary btn-sm btn-icon"
                   onClick={() => openAt(position + 1)}
-                  disabled={position >= visibleRecords.length - 1 || !!openingRecordId}
+                  disabled={!hasNext || !!openingRecordId || loadingRecords}
                   aria-label="Next answer"
                 >
                   <ChevronRight size={16} aria-hidden="true" />
