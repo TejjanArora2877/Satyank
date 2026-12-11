@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { Trash2 } from 'lucide-react';
 
 /**
  * Confirmation dialog for destructive actions. With `confirmText`, the confirm button
@@ -45,6 +46,9 @@ export default function ConfirmModal({
         onClick={(e) => e.stopPropagation()}
         onSubmit={handleSubmit}
       >
+        <div className="confirm-modal-icon" aria-hidden="true">
+          <Trash2 size={20} />
+        </div>
         <h3 id="confirm-modal-title" className="confirm-modal-title">{title}</h3>
         <div className="confirm-modal-body">{children}</div>
 
@@ -70,8 +74,8 @@ export default function ConfirmModal({
           <button ref={cancelRef} type="button" className="btn btn-secondary" onClick={onCancel} disabled={busy}>
             Cancel
           </button>
-          <button type="submit" className="btn btn-danger" disabled={!canConfirm}>
-            {busy ? 'Deleting...' : confirmLabel}
+          <button type="submit" className="btn btn-danger-solid" disabled={!canConfirm}>
+            {busy ? 'Deleting…' : confirmLabel}
           </button>
         </div>
       </form>

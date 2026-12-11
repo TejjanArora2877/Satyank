@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
-import Navbar from './components/Navbar';
+import Sidebar, { TopBar } from './components/Sidebar';
 import ReferenceMaterials from './components/ReferenceMaterials';
 import AssessmentsRubrics from './components/AssessmentsRubrics';
 import GradeSubmissions from './components/GradeSubmissions';
@@ -12,6 +12,8 @@ const OFFLINE_STATUS = { status: 'offline', ollama_ready: false };
 
 export default function App() {
   const [activeSection, setActiveSection] = useState('materials');
+  const [sidebarOpen, setSidebarOpen] = useState(false);
+  const closeSidebar = useCallback(() => setSidebarOpen(false), []);
   const [healthStatus, setHealthStatus] = useState(null);
   const [selectedAssessmentId, setSelectedAssessmentId] = useState('');
   const [gradingResult, setGradingResult] = useState(null);
@@ -115,11 +117,20 @@ export default function App() {
   };
 
   return (
-    <div className="app-container">
-      <Navbar
+    <div className="app-shell">
+      <Sidebar
         activeSection={activeSection}
         onSelectSection={setActiveSection}
         healthStatus={healthStatus}
+        open={sidebarOpen}
+        onClose={closeSidebar}
+      />
+
+      <div className="main-col">
+      <TopBar
+        activeSection={activeSection}
+        sidebarOpen={sidebarOpen}
+        onToggleSidebar={() => setSidebarOpen((o) => !o)}
       />
 
       <main className="main-content">
@@ -137,6 +148,7 @@ export default function App() {
             selectedAssessmentId={selectedAssessmentId}
             onSelectAssessment={setSelectedAssessmentId}
             onGradingSuccess={handleGradingSuccess}
+            onGoTo={setActiveSection}
           />
         )}
         {activeSection === 'results' && (
@@ -147,9 +159,11 @@ export default function App() {
               setGradingResult(null);
               setActiveSection('grade');
             }}
+            onGoTo={setActiveSection}
           />
         )}
       </main>
+      </div>
     </div>
   );
 }

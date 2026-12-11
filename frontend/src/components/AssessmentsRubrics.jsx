@@ -1,5 +1,27 @@
 import React, { useState, useEffect, useRef } from 'react';
+import {
+  CircleCheck,
+  ClipboardList,
+  FileUp,
+  Pencil,
+  Plus,
+  Trash2,
+  TriangleAlert,
+  X,
+} from 'lucide-react';
 import { api, isAbortError } from '../api';
+import ConfirmModal from './ConfirmModal';
+import {
+  Alert,
+  CardHeader,
+  EmptyState,
+  FileDropzone,
+  LoadingRow,
+  PageHeader,
+  SearchInput,
+  StageText,
+  formatMark,
+} from './ui';
 
 // Stable React keys for questions and criteria being edited (removed before saving)
 let nextRowKey = 0;
@@ -47,6 +69,10 @@ export default function AssessmentsRubrics({
   const [assessmentToDelete, setAssessmentToDelete] = useState(null);
   const [deleting, setDeleting] = useState(false);
 
+  // List / detail: which saved assessment is shown on the right, and the list filter
+  const [viewId, setViewId] = useState(selectedAssessmentId || '');
+  const [query, setQuery] = useState('');
+
   // Documents for the "evidence scope" selector; cancelled if the section closes first
   useEffect(() => {
     const controller = new AbortController();
@@ -71,8 +97,7 @@ export default function AssessmentsRubrics({
     setAutofillLoading(false);
   };
 
-  const handleAutoFillUpload = async (e) => {
-    const file = e.target.files?.[0];
+  const handleAutoFillUpload = async (file) => {
     if (!file) return;
 
     try {
@@ -107,7 +132,7 @@ export default function AssessmentsRubrics({
       }
 
       setAutofillSuccess(
-        `Form auto-filled from "${file.name}". Review questions, linearized tables, and mark allocations before saving.`
+        `Filled in from "${file.name}". Check the questions, tables and marks before saving.`
       );
     } catch (err) {
       setError(err.message || 'Failed to auto-fill from document.');
@@ -288,11 +313,12 @@ export default function AssessmentsRubrics({
       setLoading(true);
       if (formMode === 'create') {
         const created = await api.createAssessment(payload);
-        setSuccessMsg(`Assessment "${created.title}" saved successfully with ${questions.length} question(s).`);
+        setSuccessMsg(`"${created.title}" saved with ${questions.length} ${questions.length === 1 ? 'question' : 'questions'}.`);
         onSelectAssessment(created.id);
+        setViewId(created.id);
       } else {
         const updated = await api.updateAssessment(editingId, payload);
-        setSuccessMsg(`Assessment "${updated.title}" updated successfully.`);
+        setSuccessMsg(`"${updated.title}" updated.`);
       }
       setFormMode(null);
       await refreshAssessments();
@@ -308,7 +334,7 @@ export default function AssessmentsRubrics({
     try {
       setDeleting(true);
       await api.deleteAssessment(assessmentToDelete.id);
-      setSuccessMsg(`Assessment "${assessmentToDelete.title}" deleted.`);
+      setSuccessMsg(`"${assessmentToDelete.title}" deleted.`);
       if (selectedAssessmentId === assessmentToDelete.id) {
         onSelectAssessment('');
       }
@@ -321,548 +347,396 @@ export default function AssessmentsRubrics({
     }
   };
 
-  return (
-    <div>
-      {/* Top action bar */}
-      <div className="card">
-        <div className="flex-between">
-          <div>
-            <h2 className="card-title">Assessments & Rubrics</h2>
-            <p className="card-description" style={{ marginBottom: 0 }}>
-              Define single or multi-question assessments with authoritative model answers and explicit rubric criteria.
-            </p>
-          </div>
-          {formMode === null ? (
-            <button className="btn btn-primary" onClick={openCreateForm}>
-              + Create Assessment
-            </button>
-          ) : (
-            <button className="btn btn-secondary" onClick={() => setFormMode(null)}>
-              Cancel Form
-            </button>
-          )}
+  const q = query.trim().toLowerCase();
+  const visible = q ? assessments.filter((a) => a.title.toLowerCase().includes(q)) : assessments;
+  const viewed = assessments.find((a) => a.id === viewId) || assessments.find((a) => a.id === selectedAssessmentId) || assessments[0];
+
+  const renderEditor = () => (
+    <section className="card detail-card">
+      <div className="detail-head">
+        <div>
+          <h2 className="detail-title">{formMode === 'create' ? 'New assessment' : 'Edit assessment'}</h2>
+          <p className="detail-sub">Questions, model answers and the rubric each answer is marked against.</p>
         </div>
+        <button type="button" className="btn btn-ghost btn-sm" onClick={() => setFormMode(null)}>
+          <X size={16} aria-hidden="true" />
+          Close
+        </button>
       </div>
 
-      {error && <div className="alert alert-danger">{error}</div>}
-      {successMsg && <div className="alert alert-success">{successMsg}</div>}
+      <div className="detail-body">
+        {formMode === 'create' && (
+          <div className="form-group" style={{ marginBottom: 22 }}>
+            <span className="form-label">Fill in from a question paper (optional)</span>
+            <FileDropzone
+              accept=".pdf,.docx,.txt,.md"
+              onFile={handleAutoFillUpload}
+              disabled={autofillLoading}
+              inputRef={fileInputRef}
+              icon={FileUp}
+              title={autofillLoading ? 'Reading the document…' : 'Drop a question paper or marking scheme'}
+              hint="Satyank pulls out the title, questions, tables and rubric criteria. PDF, DOCX or TXT."
+            />
+            {autofillLoading && <div style={{ marginTop: 10 }}><StageText>Extracting questions, tables and rubric…</StageText></div>}
+            {autofillSuccess && <div style={{ marginTop: 12 }}><Alert tone="success">{autofillSuccess}</Alert></div>}
+          </div>
+        )}
 
-      {/* Create / Edit Form */}
-      {formMode !== null && (
-        <div className="card">
-          <h3 className="card-title" style={{ marginBottom: '1.25rem' }}>
-            {formMode === 'create' ? 'Define New Assessment & Rubric' : 'Edit Assessment & Rubric'}
-          </h3>
+        <form onSubmit={handleSubmit}>
+          <div className="form-group">
+            <label className="form-label" htmlFor="assessment-title">Title</label>
+            <input
+              id="assessment-title"
+              type="text"
+              className="form-input"
+              placeholder="e.g. Operating systems final exam"
+              value={title}
+              onChange={(e) => setTitle(e.target.value)}
+              required
+            />
+          </div>
 
-          {formMode === 'create' && (
-            <div style={{
-              background: '#f8fafc',
-              border: '1px dashed #94a3b8',
-              borderRadius: '8px',
-              padding: '1.25rem',
-              marginBottom: '1.5rem',
-              textAlign: 'center'
-            }}>
-              <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '0.5rem' }}>
-                <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', fontWeight: 600, color: '#334155' }}>
-                  <span>📄 Auto-Fill from Question Paper / Rubric Document</span>
-                  <span style={{ fontSize: '0.75rem', background: '#e2e8f0', color: '#475569', padding: '2px 8px', borderRadius: '4px' }}>
-                    PDF, DOCX, TXT
-                  </span>
-                </div>
-                <p style={{ margin: 0, fontSize: '0.875rem', color: '#64748b', maxWidth: '600px' }}>
-                  Upload a question paper or marking scheme to automatically extract the assessment title, questions, linearized comparison tables, and rubric criteria.
-                </p>
-                <div style={{ marginTop: '0.5rem' }}>
-                  <input
-                    ref={fileInputRef}
-                    type="file"
-                    accept=".pdf,.docx,.txt,.md"
-                    onChange={handleAutoFillUpload}
-                    style={{ display: 'none' }}
-                    id="autofill-file-input"
-                    disabled={autofillLoading}
-                  />
-                  <label
-                    htmlFor="autofill-file-input"
-                    className="btn btn-secondary"
-                    style={{ cursor: autofillLoading ? 'wait' : 'pointer', display: 'inline-flex', alignItems: 'center', gap: '0.5rem' }}
-                  >
-                    {autofillLoading ? (
-                      <>
-                        <span className="spinner" style={{ width: '14px', height: '14px', borderWidth: '2px' }}></span>
-                        Extracting questions, tables, and rubrics...
-                      </>
-                    ) : (
-                      'Choose PDF / DOCX / TXT File'
-                    )}
-                  </label>
-                </div>
-                {autofillSuccess && (
-                  <div className="alert alert-success" style={{ marginTop: '0.75rem', width: '100%', textAlign: 'left', marginBottom: 0 }}>
-                    {autofillSuccess}
-                  </div>
-                )}
-              </div>
-            </div>
-          )}
-
-          <form onSubmit={handleSubmit}>
+          <div className="grid-2">
             <div className="form-group">
-              <label className="form-label" htmlFor="assessment-title">
-                Assessment Title *
-              </label>
-              <input
-                id="assessment-title"
-                type="text"
-                className="form-input"
-                placeholder="e.g. Operating Systems Final Exam / Security Concepts Assessment"
-                value={title}
-                onChange={(e) => setTitle(e.target.value)}
-                required
-              />
-            </div>
-
-            <div className="grid-2">
-              <div className="form-group">
-                <label className="form-label" htmlFor="assessment-total-marks">
-                  Total Maximum Marks *
-                </label>
-                <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center' }}>
-                  <input
-                    id="assessment-total-marks"
-                    type="number"
-                    step="0.5"
-                    min="0.5"
-                    className="form-input"
-                    value={totalMarks}
-                    onChange={(e) => setTotalMarks(e.target.value)}
-                    required
-                  />
-                  <button
-                    type="button"
-                    className="btn btn-secondary btn-sm"
-                    title="Auto-set total marks from criteria sum"
-                    onClick={() => setTotalMarks(totalCriteriaSum)}
-                    style={{ whiteSpace: 'nowrap' }}
-                  >
-                    Auto-Sum ({totalCriteriaSum.toFixed(1)})
-                  </button>
-                </div>
-              </div>
-
-              <div className="form-group">
-                <label className="form-label" htmlFor="assessment-doc-scope">
-                  Reference Evidence Scope
-                </label>
-                <select
-                  id="assessment-doc-scope"
-                  className="form-select"
-                  value={docScope}
-                  onChange={(e) => setDocScope(e.target.value)}
-                >
-                  <option value="ALL">All Indexed Knowledge Base Documents</option>
-                  {documents.map((d) => (
-                    <option key={d.id} value={d.id}>
-                      Only: {d.title} ({d.filename})
-                    </option>
-                  ))}
-                </select>
-              </div>
-            </div>
-
-            {/* Questions Container */}
-            <div style={{ marginTop: '1.5rem', marginBottom: '1.5rem' }}>
-              <div className="flex-between" style={{ marginBottom: '1rem' }}>
-                <div>
-                  <h4 style={{ fontWeight: 700, color: 'var(--text-primary)', fontSize: '1.1rem' }}>
-                    Assessment Questions ({questions.length})
-                  </h4>
-                  <div style={{ fontSize: '0.85rem', color: marksMatch ? 'var(--success)' : 'var(--danger)', marginTop: '0.2rem' }}>
-                    Criteria Sum: <strong>{totalCriteriaSum.toFixed(2)}</strong> / {parseFloat(totalMarks || 0).toFixed(2)} total marks
-                    {marksMatch ? ' ✓ (Balanced)' : ' ⚠️ (Sum must equal total marks)'}
-                  </div>
-                </div>
+              <label className="form-label" htmlFor="assessment-total-marks">Total marks</label>
+              <div className="row" style={{ flexWrap: 'nowrap' }}>
+                <input
+                  id="assessment-total-marks"
+                  type="number"
+                  step="0.5"
+                  min="0.5"
+                  className="form-input"
+                  value={totalMarks}
+                  onChange={(e) => setTotalMarks(e.target.value)}
+                  required
+                />
                 <button
                   type="button"
-                  className="btn btn-secondary btn-sm"
-                  onClick={handleAddQuestion}
+                  className="btn btn-secondary"
+                  title="Set the total to the sum of the criteria"
+                  onClick={() => setTotalMarks(totalCriteriaSum)}
                 >
-                  + Add Question
+                  Use sum ({formatMark(totalCriteriaSum)})
                 </button>
               </div>
-
-              {questions.map((q, qIdx) => {
-                const qSubtotal = q.criteria.reduce((s, c) => s + (parseFloat(c.max_marks) || 0), 0);
-
-                return (
-                  <div
-                    key={q._key}
-                    style={{
-                      border: '2px solid var(--border)',
-                      borderRadius: '8px',
-                      padding: '1.25rem',
-                      marginBottom: '1.25rem',
-                      backgroundColor: '#fbfbfb'
-                    }}
-                  >
-                    <div className="flex-between" style={{ marginBottom: '0.75rem', borderBottom: '1px solid var(--border)', paddingBottom: '0.5rem' }}>
-                      <span style={{ fontWeight: 700, fontSize: '0.95rem', color: 'var(--primary)' }}>
-                        Question {qIdx + 1}
-                        <span className="badge badge-neutral" style={{ marginLeft: '0.5rem', fontWeight: 500 }}>
-                          Subtotal: {qSubtotal.toFixed(2)} Marks
-                        </span>
-                      </span>
-                      {questions.length > 1 && (
-                        <button
-                          type="button"
-                          className="btn btn-sm"
-                          style={{ color: 'var(--danger)', background: 'none', border: 'none', cursor: 'pointer', fontWeight: 600 }}
-                          onClick={() => handleRemoveQuestion(qIdx)}
-                        >
-                          Remove Question
-                        </button>
-                      )}
-                    </div>
-
-                    <div className="form-group">
-                      <label className="form-label" style={{ fontSize: '0.85rem' }}>
-                        Question / Assignment Prompt *
-                      </label>
-                      <textarea
-                        className="form-textarea"
-                        rows="2"
-                        placeholder="State the exact question given to students (e.g. Distinguish passive vs active attacks)..."
-                        value={q.question_text}
-                        onChange={(e) => handleQuestionChange(qIdx, 'question_text', e.target.value)}
-                        required
-                      />
-                    </div>
-
-                    <div className="form-group">
-                      <label className="form-label" style={{ fontSize: '0.85rem' }}>
-                        Authoritative Model Answer (Expected Concepts) *
-                      </label>
-                      <textarea
-                        className="form-textarea"
-                        rows="4"
-                        placeholder="Provide the complete teacher's model answer containing all core concepts for this question..."
-                        value={q.model_answer}
-                        onChange={(e) => handleQuestionChange(qIdx, 'model_answer', e.target.value)}
-                        required
-                      />
-                    </div>
-
-                    {/* Criteria Sub-section for this question */}
-                    <div style={{ marginTop: '1rem', borderTop: '1px dashed var(--border)', paddingTop: '0.75rem' }}>
-                      <div className="flex-between" style={{ marginBottom: '0.5rem' }}>
-                        <span style={{ fontSize: '0.85rem', fontWeight: 600, color: 'var(--text-secondary)' }}>
-                          Rubric Criteria for Question {qIdx + 1} ({q.criteria.length})
-                        </span>
-                        <button
-                          type="button"
-                          className="btn btn-secondary btn-sm"
-                          style={{ fontSize: '0.75rem', padding: '0.2rem 0.5rem' }}
-                          onClick={() => handleAddCriterion(qIdx)}
-                        >
-                          + Add Criterion
-                        </button>
-                      </div>
-
-                      {q.criteria.map((crit, cIdx) => (
-                        <div
-                          key={crit._key}
-                          style={{
-                            border: '1px solid var(--border)',
-                            borderRadius: '6px',
-                            padding: '0.75rem',
-                            marginBottom: '0.5rem',
-                            backgroundColor: '#ffffff'
-                          }}
-                        >
-                          <div className="flex-between" style={{ marginBottom: '0.35rem' }}>
-                            <span style={{ fontWeight: 600, fontSize: '0.8rem', color: 'var(--text-muted)' }}>
-                              Criterion #{cIdx + 1}
-                            </span>
-                            {q.criteria.length > 1 && (
-                              <button
-                                type="button"
-                                className="btn btn-sm"
-                                style={{ color: 'var(--danger)', background: 'none', border: 'none', cursor: 'pointer', fontSize: '0.75rem' }}
-                                onClick={() => handleRemoveCriterion(qIdx, cIdx)}
-                              >
-                                Remove
-                              </button>
-                            )}
-                          </div>
-
-                          <div className="grid-2">
-                            <div className="form-group" style={{ marginBottom: '0.35rem' }}>
-                              <label className="form-label" style={{ fontSize: '0.75rem' }}>Criterion Name *</label>
-                              <input
-                                type="text"
-                                className="form-input"
-                                placeholder="e.g. Definition of Cybersecurity"
-                                value={crit.name}
-                                onChange={(e) => handleCriterionChange(qIdx, cIdx, 'name', e.target.value)}
-                                required
-                              />
-                            </div>
-                            <div className="form-group" style={{ marginBottom: '0.35rem' }}>
-                              <label className="form-label" style={{ fontSize: '0.75rem' }}>Max Marks *</label>
-                              <input
-                                type="number"
-                                step="0.5"
-                                min="0.5"
-                                className="form-input"
-                                value={crit.max_marks}
-                                onChange={(e) => handleCriterionChange(qIdx, cIdx, 'max_marks', e.target.value)}
-                                required
-                              />
-                            </div>
-                          </div>
-
-                          <div className="form-group" style={{ marginBottom: 0 }}>
-                            <label className="form-label" style={{ fontSize: '0.75rem' }}>
-                              Description (Required Propositions & Concepts) *
-                            </label>
-                            <textarea
-                              className="form-textarea"
-                              rows="2"
-                              placeholder="Describe the exact technical facts the student must demonstrate..."
-                              value={crit.description}
-                              onChange={(e) => handleCriterionChange(qIdx, cIdx, 'description', e.target.value)}
-                              required
-                            />
-                          </div>
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                );
-              })}
             </div>
 
-            <div style={{ display: 'flex', gap: '0.75rem', justifyContent: 'flex-end', marginTop: '1.5rem' }}>
-              <button
-                type="button"
-                className="btn btn-secondary"
-                onClick={() => setFormMode(null)}
+            <div className="form-group">
+              <label className="form-label" htmlFor="assessment-doc-scope">Reference material to check against</label>
+              <select
+                id="assessment-doc-scope"
+                className="form-select"
+                value={docScope}
+                onChange={(e) => setDocScope(e.target.value)}
               >
-                Cancel
-              </button>
-              <button
-                type="submit"
-                className="btn btn-primary"
-                disabled={loading || !marksMatch}
-              >
-                {loading ? 'Saving...' : formMode === 'create' ? 'Save Assessment' : 'Update Assessment'}
-              </button>
+                <option value="ALL">All indexed documents</option>
+                {documents.map((d) => (
+                  <option key={d.id} value={d.id}>Only {d.title}</option>
+                ))}
+              </select>
             </div>
-          </form>
-        </div>
-      )}
+          </div>
 
-      {/* List of Existing Assessments */}
-      <div className="card">
-        <h3 className="card-title" style={{ marginBottom: '1.25rem' }}>
-          Saved Assessments ({assessments.length})
-        </h3>
-
-        {assessmentsError && (
-          <div className="alert alert-danger">
-            {assessmentsError}{' '}
-            <button type="button" className="btn btn-secondary btn-sm" onClick={refreshAssessments}>
-              Retry
+          <div className="flex-between" style={{ margin: '8px 0 12px', gap: 12, flexWrap: 'wrap' }}>
+            <div>
+              <h3 className="section-title" style={{ marginBottom: 2 }}>Questions ({questions.length})</h3>
+              <span className={`balance ${marksMatch ? 'ok' : 'off'}`}>
+                {marksMatch ? <CircleCheck size={15} aria-hidden="true" /> : <TriangleAlert size={15} aria-hidden="true" />}
+                Criteria add up to {formatMark(totalCriteriaSum)} of {formatMark(parseFloat(totalMarks || 0))} marks
+                {marksMatch ? '' : ': they must match the total'}
+              </span>
+            </div>
+            <button type="button" className="btn btn-secondary btn-sm" onClick={handleAddQuestion}>
+              <Plus size={15} aria-hidden="true" />
+              Add question
             </button>
           </div>
-        )}
 
-        {assessments.length === 0 && assessmentsLoading ? (
-          <div style={{ textAlign: 'center', padding: '1.5rem', color: 'var(--text-muted)' }}>
-            Loading assessments...
-          </div>
-        ) : assessments.length === 0 ? (
-          <div className="empty-state">
-            <div className="empty-state-icon">📝</div>
-            <h3 className="empty-state-title">No assessments created yet</h3>
-            <p className="empty-state-text">
-              Create your first assessment with a model answer and explicit rubric to evaluate student responses.
-            </p>
-          </div>
-        ) : (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
-            {assessments.map((a) => {
-              const isSelected = selectedAssessmentId === a.id;
-              const hasMultipleQuestions = a.questions && a.questions.length > 1;
-
-              return (
-                <div
-                  key={a.id}
-                  style={{
-                    border: `2px solid ${isSelected ? 'var(--primary)' : 'var(--border)'}`,
-                    borderRadius: '8px',
-                    padding: '1.25rem',
-                    backgroundColor: isSelected ? 'var(--primary-light)' : '#ffffff',
-                    transition: 'border-color 0.2s ease',
-                  }}
-                >
-                  <div className="flex-between" style={{ marginBottom: '0.5rem' }}>
-                    <div>
-                      <h4 style={{ fontSize: '1.1rem', fontWeight: 600, color: 'var(--text-primary)' }}>
-                        {a.title}
-                      </h4>
-                      <div style={{ display: 'flex', gap: '0.4rem', marginTop: '0.25rem', flexWrap: 'wrap' }}>
-                        <span className="badge badge-neutral">
-                          Total: {a.total_marks} Marks
-                        </span>
-                        {hasMultipleQuestions ? (
-                          <span className="badge badge-neutral">
-                            {a.questions.length} Questions ({a.criteria?.length || 0} Total Criteria)
-                          </span>
-                        ) : (
-                          <span className="badge badge-neutral">
-                            1 Question ({a.criteria?.length || 0} Criteria)
-                          </span>
-                        )}
-                      </div>
-                    </div>
-                    <div style={{ display: 'flex', gap: '0.5rem' }}>
-                      <button
-                        className={`btn btn-sm ${isSelected ? 'btn-primary' : 'btn-secondary'}`}
-                        onClick={() => onSelectAssessment(a.id)}
-                      >
-                        {isSelected ? '✓ Selected for Grading' : 'Select for Grading'}
-                      </button>
-                      <button
-                        className="btn btn-secondary btn-sm"
-                        onClick={() => openEditForm(a)}
-                      >
-                        Edit
-                      </button>
-                      <button
-                        className="btn btn-danger btn-sm"
-                        onClick={() => setAssessmentToDelete(a)}
-                      >
-                        Delete
-                      </button>
-                    </div>
-                  </div>
-
-                  {hasMultipleQuestions ? (
-                    <div style={{ marginTop: '0.75rem' }}>
-                      <div style={{ fontSize: '0.85rem', fontWeight: 600, color: 'var(--text-secondary)', marginBottom: '0.35rem' }}>
-                        Questions & Rubric Breakdown:
-                      </div>
-                      <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
-                        {a.questions.map((q, qIdx) => (
-                          <div
-                            key={q.id || qIdx}
-                            style={{
-                              backgroundColor: isSelected ? '#ffffff' : 'var(--bg-main)',
-                              padding: '0.65rem 0.85rem',
-                              borderRadius: '6px',
-                              fontSize: '0.8rem'
-                            }}
-                          >
-                            <div className="flex-between" style={{ marginBottom: '0.25rem' }}>
-                              <strong style={{ color: 'var(--text-primary)' }}>
-                                Q{q.question_order || qIdx + 1}: {q.question_text}
-                              </strong>
-                              <span style={{ fontWeight: 600, color: 'var(--text-muted)' }}>
-                                {q.max_marks} marks
-                              </span>
-                            </div>
-                            <ul style={{ paddingLeft: '1.25rem', margin: 0, color: 'var(--text-secondary)' }}>
-                              {(q.criteria || []).map((c) => (
-                                <li key={c.id || c.name}>
-                                  <strong>{c.name}</strong> ({c.max_marks} marks): {c.description}
-                                </li>
-                              ))}
-                            </ul>
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-                  ) : (
-                    <>
-                      <p style={{ fontSize: '0.875rem', color: 'var(--text-secondary)', marginBottom: '0.75rem' }}>
-                        <strong>Question:</strong> {a.question}
-                      </p>
-
-                      <div style={{
-                        backgroundColor: isSelected ? '#ffffff' : 'var(--bg-main)',
-                        padding: '0.75rem',
-                        borderRadius: '6px',
-                        fontSize: '0.8rem',
-                      }}>
-                        <strong style={{ display: 'block', marginBottom: '0.25rem', color: 'var(--text-primary)' }}>
-                          Rubric Breakdown:
-                        </strong>
-                        <ul style={{ paddingLeft: '1.25rem', color: 'var(--text-secondary)' }}>
-                          {(a.criteria || []).map((c) => (
-                            <li key={c.id || c.name}>
-                              <strong>{c.name}</strong> ({c.max_marks} marks): {c.description}
-                            </li>
-                          ))}
-                        </ul>
-                      </div>
-                    </>
+          {questions.map((question, qIdx) => {
+            const qSubtotal = question.criteria.reduce((s2, c) => s2 + (parseFloat(c.max_marks) || 0), 0);
+            return (
+              <div key={question._key} className="editor-question">
+                <div className="editor-question-head">
+                  <h4>
+                    Question {qIdx + 1}
+                    <span className="badge badge-neutral">{formatMark(qSubtotal)} marks</span>
+                  </h4>
+                  {questions.length > 1 && (
+                    <button type="button" className="btn btn-ghost danger btn-sm" onClick={() => handleRemoveQuestion(qIdx)}>
+                      <Trash2 size={15} aria-hidden="true" />
+                      Remove question
+                    </button>
                   )}
                 </div>
-              );
-            })}
+
+                <div className="form-group">
+                  <label className="form-label" htmlFor={`q-${question._key}-text`}>Question as given to students</label>
+                  <textarea
+                    id={`q-${question._key}-text`}
+                    className="form-textarea"
+                    rows="2"
+                    placeholder="e.g. Distinguish passive and active attacks."
+                    value={question.question_text}
+                    onChange={(e) => handleQuestionChange(qIdx, 'question_text', e.target.value)}
+                    required
+                  />
+                </div>
+
+                <div className="form-group">
+                  <label className="form-label" htmlFor={`q-${question._key}-model`}>Model answer</label>
+                  <textarea
+                    id={`q-${question._key}-model`}
+                    className="form-textarea"
+                    rows="4"
+                    placeholder="The full answer you expect, with every concept a student should cover."
+                    value={question.model_answer}
+                    onChange={(e) => handleQuestionChange(qIdx, 'model_answer', e.target.value)}
+                    required
+                  />
+                </div>
+
+                <div className="flex-between" style={{ margin: '4px 0 8px' }}>
+                  <span className="form-label" style={{ margin: 0 }}>Rubric criteria ({question.criteria.length})</span>
+                  <button type="button" className="btn btn-ghost btn-sm" onClick={() => handleAddCriterion(qIdx)}>
+                    <Plus size={15} aria-hidden="true" />
+                    Add criterion
+                  </button>
+                </div>
+
+                {question.criteria.map((crit, cIdx) => (
+                  <div key={crit._key} className="editor-criterion">
+                    <div className="editor-criterion-grid">
+                      <div className="form-group" style={{ marginBottom: 10 }}>
+                        <label className="form-label" htmlFor={`c-${crit._key}-name`}>Criterion {cIdx + 1}</label>
+                        <input
+                          id={`c-${crit._key}-name`}
+                          type="text"
+                          className="form-input"
+                          placeholder="e.g. Definition of cybersecurity"
+                          value={crit.name}
+                          onChange={(e) => handleCriterionChange(qIdx, cIdx, 'name', e.target.value)}
+                          required
+                        />
+                      </div>
+                      <div className="form-group" style={{ marginBottom: 10 }}>
+                        <label className="form-label" htmlFor={`c-${crit._key}-marks`}>Marks</label>
+                        <input
+                          id={`c-${crit._key}-marks`}
+                          type="number"
+                          step="0.5"
+                          min="0.5"
+                          className="form-input"
+                          value={crit.max_marks}
+                          onChange={(e) => handleCriterionChange(qIdx, cIdx, 'max_marks', e.target.value)}
+                          required
+                        />
+                      </div>
+                    </div>
+                    <div className="form-group" style={{ marginBottom: 0 }}>
+                      <label className="form-label" htmlFor={`c-${crit._key}-desc`}>What the answer must show</label>
+                      <textarea
+                        id={`c-${crit._key}-desc`}
+                        className="form-textarea"
+                        rows="2"
+                        placeholder="The facts or steps a student must state to earn these marks."
+                        value={crit.description}
+                        onChange={(e) => handleCriterionChange(qIdx, cIdx, 'description', e.target.value)}
+                        required
+                      />
+                    </div>
+                    {question.criteria.length > 1 && (
+                      <div style={{ textAlign: 'right', marginTop: 6 }}>
+                        <button type="button" className="btn btn-ghost danger btn-sm" onClick={() => handleRemoveCriterion(qIdx, cIdx)}>
+                          Remove criterion
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                ))}
+              </div>
+            );
+          })}
+
+          <div className="submit-row" style={{ justifyContent: 'flex-end' }}>
+            <button type="button" className="btn btn-secondary" onClick={() => setFormMode(null)}>Cancel</button>
+            <button type="submit" className="btn btn-primary" disabled={loading || !marksMatch}>
+              {loading ? 'Saving…' : formMode === 'create' ? 'Save assessment' : 'Save changes'}
+            </button>
           </div>
+        </form>
+      </div>
+    </section>
+  );
+
+  const renderRubric = (a) => {
+    const isSelected = selectedAssessmentId === a.id;
+    const qs = a.questions && a.questions.length > 0
+      ? a.questions
+      : [{ question_order: 1, question_text: a.question, max_marks: a.total_marks, criteria: a.criteria || [] }];
+    return (
+      <section className="card detail-card">
+        <div className="detail-head">
+          <div style={{ minWidth: 0 }}>
+            <h2 className="detail-title">{a.title}</h2>
+            <p className="detail-sub">
+              {formatMark(a.total_marks)} marks, {qs.length} {qs.length === 1 ? 'question' : 'questions'},{' '}
+              {a.criteria?.length || 0} criteria
+            </p>
+          </div>
+          <div className="row">
+            {isSelected ? (
+              <span className="badge badge-primary"><CircleCheck size={13} aria-hidden="true" />Used for grading</span>
+            ) : (
+              <button type="button" className="btn btn-secondary btn-sm" onClick={() => onSelectAssessment(a.id)}>
+                Use for grading
+              </button>
+            )}
+            <button type="button" className="btn btn-secondary btn-sm" onClick={() => openEditForm(a)}>
+              <Pencil size={15} aria-hidden="true" />
+              Edit
+            </button>
+            <button
+              type="button"
+              className="btn btn-ghost danger btn-sm btn-icon"
+              onClick={() => setAssessmentToDelete(a)}
+              aria-label={`Delete ${a.title}`}
+              title="Delete"
+            >
+              <Trash2 size={16} aria-hidden="true" />
+            </button>
+          </div>
+        </div>
+        <div className="detail-body">
+          {qs.map((question, qIdx) => (
+            <div key={question.id || qIdx} className="detail-section">
+              <div className="flex-between" style={{ alignItems: 'flex-start', gap: 12 }}>
+                <h3 className="section-title" style={{ marginBottom: 6 }}>
+                  {qs.length > 1 ? `Question ${question.question_order || qIdx + 1}` : 'Question'}
+                </h3>
+                <span className="badge badge-neutral">{formatMark(question.max_marks)} marks</span>
+              </div>
+              <p className="prose" style={{ marginBottom: 12 }}>{question.question_text}</p>
+              <ul className="rubric-list">
+                {(question.criteria || []).map((c) => (
+                  <li key={c.id || c.name}>
+                    <div>
+                      <strong>{c.name}</strong>
+                      <div className="rubric-desc">{c.description}</div>
+                    </div>
+                    <span className="rubric-marks">{formatMark(c.max_marks)} marks</span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          ))}
+        </div>
+      </section>
+    );
+  };
+
+  return (
+    <div>
+      <PageHeader
+        title="Assessments & rubrics"
+        subtitle="Each assessment holds the questions, a model answer and the rubric criteria that answers are marked against."
+        actions={
+          <button type="button" className="btn btn-primary" onClick={openCreateForm}>
+            <Plus size={16} aria-hidden="true" />
+            New assessment
+          </button>
+        }
+      />
+
+      {error && <Alert tone="danger">{error}</Alert>}
+      {successMsg && <Alert tone="success">{successMsg}</Alert>}
+
+      <div className="split">
+        <aside className="card list-card" aria-label="Saved assessments">
+          <div className="list-card-head">
+            <h2 className="card-title">Saved assessments</h2>
+            <p className="card-description">{assessments.length} in total</p>
+            {assessments.length > 3 && (
+              <div className="list-tools">
+                <SearchInput value={query} onChange={setQuery} placeholder="Search assessments" />
+              </div>
+            )}
+          </div>
+          <div className="list-scroll">
+            {assessmentsError ? (
+              <div style={{ padding: 8 }}>
+                <Alert
+                  tone="danger"
+                  action={<button type="button" className="btn btn-secondary btn-sm" onClick={refreshAssessments}>Retry</button>}
+                >
+                  {assessmentsError}
+                </Alert>
+              </div>
+            ) : assessments.length === 0 && assessmentsLoading ? (
+              <LoadingRow>Loading assessments…</LoadingRow>
+            ) : assessments.length === 0 ? (
+              <EmptyState icon={ClipboardList} title="No assessments yet">
+                Create one with a question, a model answer and a rubric.
+              </EmptyState>
+            ) : visible.length === 0 ? (
+              <p className="muted" style={{ padding: 14, fontSize: 14 }}>No assessment matches “{query}”.</p>
+            ) : (
+              visible.map((a) => {
+                const isViewed = !formMode && viewed?.id === a.id;
+                const qCount = a.questions?.length || 1;
+                return (
+                  <div key={a.id} className={`record-row${isViewed ? ' selected' : ''}`}>
+                    <button
+                      type="button"
+                      className="record-open"
+                      onClick={() => {
+                        setViewId(a.id);
+                        setFormMode(null);
+                      }}
+                      aria-current={isViewed ? 'true' : undefined}
+                    >
+                      <span className="record-status idle"><ClipboardList size={17} aria-hidden="true" /></span>
+                      <span className="record-text">
+                        <span className="record-name">{a.title}</span>
+                        <span className="record-meta">
+                          {qCount} {qCount === 1 ? 'question' : 'questions'}, {a.criteria?.length || 0} criteria
+                          {selectedAssessmentId === a.id ? ', used for grading' : ''}
+                        </span>
+                      </span>
+                      <span className="record-score muted">{formatMark(a.total_marks)}</span>
+                    </button>
+                  </div>
+                );
+              })
+            )}
+          </div>
+        </aside>
+
+        {formMode !== null ? renderEditor() : viewed ? renderRubric(viewed) : (
+          <section className="card">
+            <EmptyState
+              icon={ClipboardList}
+              title="Set up your first assessment"
+            >
+              Write the question and model answer, then split the marks into rubric criteria. You can also fill
+              it in from a question paper.
+            </EmptyState>
+          </section>
         )}
       </div>
 
-      {/* Delete Confirmation Modal */}
       {assessmentToDelete && (
-        <div style={{
-          position: 'fixed',
-          top: 0,
-          left: 0,
-          right: 0,
-          bottom: 0,
-          backgroundColor: 'rgba(0, 0, 0, 0.5)',
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'center',
-          zIndex: 100,
-        }}>
-          <div style={{
-            background: '#ffffff',
-            borderRadius: '8px',
-            padding: '1.75rem',
-            maxWidth: '480px',
-            width: '90%',
-            boxShadow: 'var(--shadow-md)'
-          }}>
-            <h3 style={{ marginBottom: '0.75rem', color: 'var(--danger)' }}>
-              Confirm Assessment Deletion
-            </h3>
-            <p style={{ fontSize: '0.9rem', color: 'var(--text-secondary)', marginBottom: '1.25rem' }}>
-              Are you sure you want to delete <strong>"{assessmentToDelete.title}"</strong>?
-              This will permanently remove the questions, model answers, and rubric criteria.
-            </p>
-            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.75rem' }}>
-              <button
-                className="btn btn-secondary"
-                onClick={() => setAssessmentToDelete(null)}
-                disabled={deleting}
-              >
-                Cancel
-              </button>
-              <button
-                className="btn btn-danger"
-                onClick={confirmDelete}
-                disabled={deleting}
-              >
-                {deleting ? 'Deleting...' : 'Delete Permanently'}
-              </button>
-            </div>
-          </div>
-        </div>
+        <ConfirmModal
+          title="Delete this assessment?"
+          confirmLabel="Delete assessment"
+          busy={deleting}
+          onConfirm={confirmDelete}
+          onCancel={() => setAssessmentToDelete(null)}
+        >
+          <p>
+            <strong>{assessmentToDelete.title}</strong>: its questions, model answers and rubric will be removed.
+            Answers already graded against it stay in Results.
+          </p>
+        </ConfirmModal>
       )}
     </div>
   );

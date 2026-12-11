@@ -1,5 +1,29 @@
 import React, { useState, useEffect, useRef } from 'react';
+import { BookCopy, FileText, RefreshCw, Trash2, Upload } from 'lucide-react';
 import { api, isAbortError } from '../api';
+import ConfirmModal from './ConfirmModal';
+import {
+  Alert,
+  CardHeader,
+  EmptyState,
+  FileDropzone,
+  LoadingRow,
+  PageHeader,
+  StageText,
+  StatusBadge,
+  formatDateTime,
+  formatFileSize,
+} from './ui';
+
+const DOC_TYPES = [
+  ['textbook', 'Textbook'],
+  ['lecture_notes', 'Lecture notes'],
+  ['reference_book', 'Reference book'],
+  ['research_paper', 'Research paper'],
+  ['syllabus', 'Syllabus'],
+  ['other', 'Other material'],
+];
+const DOC_TYPE_LABEL = Object.fromEntries(DOC_TYPES);
 
 export default function ReferenceMaterials() {
   const [documents, setDocuments] = useState([]);
@@ -46,9 +70,8 @@ export default function ReferenceMaterials() {
     return () => documentsRequest.current?.abort();
   }, []);
 
-  const handleFileChange = (e) => {
-    if (e.target.files && e.target.files[0]) {
-      const selected = e.target.files[0];
+  const handleFileChange = (selected) => {
+    if (selected) {
       setFile(selected);
       if (!title) {
         // Auto-suggest title from filename without extension
@@ -61,11 +84,11 @@ export default function ReferenceMaterials() {
   const handleUpload = async (e) => {
     e.preventDefault();
     if (!file) {
-      setError('Please select a file to upload.');
+      setError('Choose a file to upload.');
       return;
     }
     if (!title.trim()) {
-      setError('Please provide a descriptive document title.');
+      setError('Give the document a title.');
       return;
     }
 
@@ -73,14 +96,14 @@ export default function ReferenceMaterials() {
       setUploading(true);
       setError(null);
       setSuccessMsg(null);
-      setUploadStage('Uploading document to server...');
+      setUploadStage('Uploading…');
 
       // Trigger upload & indexing pipeline
-      setUploadStage('Extracting text, scrubbing PII, chunking & generating embeddings...');
+      setUploadStage('Reading the text, removing personal details and indexing it…');
       const result = await api.uploadDocument(file, title.trim(), docType);
 
-      setUploadStage('Indexing complete.');
-      setSuccessMsg(`Document "${result.title}" indexed successfully (${result.total_chunks} chunks ready for retrieval).`);
+      setUploadStage('Indexed.');
+      setSuccessMsg(`"${result.title}" is indexed: ${result.total_chunks} passages are ready to use in grading.`);
 
       // Reset form
       setFile(null);
@@ -105,7 +128,7 @@ export default function ReferenceMaterials() {
     try {
       setDeleting(true);
       await api.deleteDocument(docToDelete.id);
-      setSuccessMsg(`Document "${docToDelete.title}" and its indexed vector chunks have been deleted.`);
+      setSuccessMsg(`"${docToDelete.title}" and its indexed passages were deleted.`);
       setDocToDelete(null);
       await fetchDocuments();
     } catch (err) {
@@ -115,190 +138,138 @@ export default function ReferenceMaterials() {
     }
   };
 
-  const formatFileSize = (bytes) => {
-    if (!bytes) return '0 B';
-    const k = 1024;
-    const sizes = ['B', 'KB', 'MB', 'GB'];
-    const i = Math.floor(Math.log(bytes) / Math.log(k));
-    return `${(bytes / Math.pow(k, i)).toFixed(1)} ${sizes[i]}`;
-  };
-
-  const formatDate = (isoStr) => {
-    if (!isoStr) return '—';
-    try {
-      return new Date(isoStr).toLocaleString();
-    } catch {
-      return isoStr;
-    }
-  };
+  const readyCount = documents.filter((d) => d.status === 'ready').length;
 
   return (
     <div>
-      {/* Upload Form Card */}
-      <div className="card">
-        <h2 className="card-title">Upload Reference Material</h2>
-        <p className="card-description">
-          Add authoritative textbooks, lecture notes, or syllabi to the institutional knowledge base.
-        </p>
+      <PageHeader
+        title="Reference materials"
+        subtitle="Textbooks, lecture notes and syllabi that grading checks answers against. Each mark cites the passages it used."
+        actions={
+          <button type="button" className="btn btn-secondary" onClick={fetchDocuments} disabled={loading}>
+            <RefreshCw size={16} className={loading ? 'spin' : undefined} aria-hidden="true" />
+            {loading ? 'Refreshing…' : 'Refresh'}
+          </button>
+        }
+      />
 
-        {error && <div className="alert alert-danger">{error}</div>}
-        {successMsg && <div className="alert alert-success">{successMsg}</div>}
+      {error && <Alert tone="danger">{error}</Alert>}
+      {successMsg && <Alert tone="success">{successMsg}</Alert>}
 
+      <section className="card">
+        <CardHeader
+          title="Upload material"
+          description="PDF, Word or text files. Personal details such as emails and phone numbers are removed before indexing."
+        />
         <form onSubmit={handleUpload}>
-          <div className="grid-2">
-            <div className="form-group">
-              <label className="form-label" htmlFor="doc-file-input">
-                Select File (PDF, DOCX, TXT) *
-              </label>
-              <input
-                id="doc-file-input"
-                type="file"
-                className="form-input"
-                accept=".pdf,.docx,.txt,.md"
-                onChange={handleFileChange}
-                disabled={uploading}
-              />
-              {file && (
-                <div style={{ marginTop: '0.25rem', fontSize: '0.8rem', color: 'var(--text-secondary)' }}>
-                  Selected: {file.name} ({formatFileSize(file.size)})
-                </div>
-              )}
-            </div>
-
-            <div className="form-group">
-              <label className="form-label" htmlFor="doc-type-select">
-                Document Type *
-              </label>
-              <select
-                id="doc-type-select"
-                className="form-select"
-                value={docType}
-                onChange={(e) => setDocType(e.target.value)}
-                disabled={uploading}
-              >
-                <option value="textbook">Textbook</option>
-                <option value="lecture_notes">Lecture Notes</option>
-                <option value="reference_book">Reference Book</option>
-                <option value="research_paper">Research Paper</option>
-                <option value="syllabus">Syllabus</option>
-                <option value="other">Other Institutional Material</option>
-              </select>
-            </div>
-          </div>
-
-          <div className="form-group">
-            <label className="form-label" htmlFor="doc-title-input">
-              Document Title *
-            </label>
-            <input
-              id="doc-title-input"
-              type="text"
-              className="form-input"
-              placeholder="e.g. Speech and Language Processing (Jurafsky & Martin)"
-              value={title}
-              onChange={(e) => setTitle(e.target.value)}
+          <div className="grid-2" style={{ alignItems: 'start' }}>
+            <FileDropzone
+              id="doc-file-input"
+              accept=".pdf,.docx,.txt,.md"
+              file={file}
+              onFile={handleFileChange}
               disabled={uploading}
+              title="Drop a file here or browse"
+              hint="PDF, DOCX, TXT or Markdown"
             />
+
+            <div>
+              <div className="form-group">
+                <label className="form-label" htmlFor="doc-title-input">Title</label>
+                <input
+                  id="doc-title-input"
+                  type="text"
+                  className="form-input"
+                  placeholder="e.g. Speech and Language Processing (Jurafsky & Martin)"
+                  value={title}
+                  onChange={(e) => setTitle(e.target.value)}
+                  disabled={uploading}
+                />
+              </div>
+              <div className="form-group" style={{ marginBottom: 0 }}>
+                <label className="form-label" htmlFor="doc-type-select">Type</label>
+                <select
+                  id="doc-type-select"
+                  className="form-select"
+                  value={docType}
+                  onChange={(e) => setDocType(e.target.value)}
+                  disabled={uploading}
+                >
+                  {DOC_TYPES.map(([value, label]) => (
+                    <option key={value} value={value}>{label}</option>
+                  ))}
+                </select>
+              </div>
+            </div>
           </div>
 
-          <div className="flex-between">
-            <button
-              type="submit"
-              className="btn btn-primary"
-              disabled={uploading || !file || !title.trim()}
-            >
-              {uploading ? (
-                <>
-                  <span className="spinner" />
-                  <span>Processing & Indexing...</span>
-                </>
-              ) : (
-                'Upload & Index Material'
-              )}
+          <div className="submit-row">
+            <button type="submit" className="btn btn-primary" disabled={uploading || !file || !title.trim()}>
+              {uploading ? <span className="spinner" aria-hidden="true" /> : <Upload size={16} aria-hidden="true" />}
+              {uploading ? 'Uploading…' : 'Upload and index'}
             </button>
-
-            {uploadStage && (
-              <span style={{ fontSize: '0.85rem', color: 'var(--text-secondary)' }}>
-                {uploadStage}
-              </span>
-            )}
+            <StageText>{uploadStage}</StageText>
           </div>
         </form>
-      </div>
+      </section>
 
-      {/* Document Knowledge Base Table */}
-      <div className="card">
-        <div className="flex-between" style={{ marginBottom: '1rem' }}>
-          <div>
-            <h2 className="card-title">Institutional Documents ({documents.length})</h2>
-            <p className="card-description" style={{ marginBottom: 0 }}>
-              Documents currently indexed in ChromaDB and BM25 for grounding evaluations.
-            </p>
-          </div>
-          <button
-            className="btn btn-secondary btn-sm"
-            onClick={fetchDocuments}
-            disabled={loading}
-          >
-            {loading ? 'Refreshing...' : 'Refresh'}
-          </button>
-        </div>
+      <section className="card">
+        <CardHeader
+          title={`Indexed documents (${documents.length})`}
+          description={documents.length > 0 ? `${readyCount} ready to use in grading.` : undefined}
+        />
 
-        {documents.length === 0 ? (
-          <div className="empty-state">
-            <div className="empty-state-icon">📚</div>
-            <h3 className="empty-state-title">No reference documents indexed yet</h3>
-            <p className="empty-state-text">
-              The institutional knowledge base is empty. Upload a reference document above to make evidence available during grading.
-            </p>
-          </div>
+        {documents.length === 0 && loading ? (
+          <LoadingRow>Loading documents…</LoadingRow>
+        ) : documents.length === 0 ? (
+          <EmptyState icon={BookCopy} title="No reference material yet">
+            Upload a textbook or lecture notes above. Grading uses them to check answers and to cite passages.
+          </EmptyState>
         ) : (
           <div className="table-container">
             <table className="data-table">
               <thead>
                 <tr>
-                  <th>Title</th>
+                  <th>Document</th>
                   <th>Type</th>
                   <th>Pages</th>
-                  <th>Indexed Chunks</th>
+                  <th>Passages</th>
                   <th>Status</th>
-                  <th>Date Added</th>
-                  <th style={{ textAlign: 'right' }}>Actions</th>
+                  <th>Added</th>
+                  <th><span className="visually-hidden">Actions</span></th>
                 </tr>
               </thead>
               <tbody>
                 {documents.map((doc) => (
                   <tr key={doc.id}>
                     <td>
-                      <strong>{doc.title}</strong>
-                      <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>
-                        {doc.filename} ({formatFileSize(doc.file_size)})
+                      <div className="cell-title">
+                        <span className="file-icon" aria-hidden="true"><FileText size={18} /></span>
+                        <div style={{ minWidth: 0 }}>
+                          <strong>{doc.title}</strong>
+                          <div className="cell-sub">{doc.filename}, {formatFileSize(doc.file_size)}</div>
+                        </div>
                       </div>
                     </td>
-                    <td>
-                      <span className="badge badge-neutral">
-                        {doc.doc_type.replace('_', ' ')}
-                      </span>
-                    </td>
-                    <td>{doc.total_pages !== null ? doc.total_pages : 'N/A (text)'}</td>
+                    <td>{DOC_TYPE_LABEL[doc.doc_type] || doc.doc_type.replace(/_/g, ' ')}</td>
+                    <td>{doc.total_pages !== null ? doc.total_pages : '–'}</td>
                     <td>{doc.total_chunks}</td>
                     <td>
-                      <span className={`badge badge-${doc.status}`}>
-                        {doc.status}
-                      </span>
+                      <StatusBadge status={doc.status} />
                       {doc.error_message && (
-                        <div style={{ fontSize: '0.75rem', color: 'var(--danger)', marginTop: '0.25rem' }}>
-                          {doc.error_message}
-                        </div>
+                        <div className="cell-sub" style={{ color: 'var(--fail)', marginTop: 4 }}>{doc.error_message}</div>
                       )}
                     </td>
-                    <td>{formatDate(doc.created_at)}</td>
+                    <td className="cell-sub" style={{ whiteSpace: 'nowrap' }}>{formatDateTime(doc.created_at)}</td>
                     <td style={{ textAlign: 'right' }}>
                       <button
-                        className="btn btn-danger btn-sm"
+                        type="button"
+                        className="btn btn-ghost danger btn-sm btn-icon"
                         onClick={() => setDocToDelete(doc)}
+                        aria-label={`Delete ${doc.title}`}
+                        title="Delete"
                       >
-                        Delete
+                        <Trash2 size={16} aria-hidden="true" />
                       </button>
                     </td>
                   </tr>
@@ -307,55 +278,21 @@ export default function ReferenceMaterials() {
             </table>
           </div>
         )}
-      </div>
+      </section>
 
-      {/* Delete Confirmation Modal */}
       {docToDelete && (
-        <div style={{
-          position: 'fixed',
-          top: 0,
-          left: 0,
-          right: 0,
-          bottom: 0,
-          backgroundColor: 'rgba(0, 0, 0, 0.5)',
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'center',
-          zIndex: 100,
-        }}>
-          <div style={{
-            background: '#ffffff',
-            borderRadius: '8px',
-            padding: '1.75rem',
-            maxWidth: '480px',
-            width: '90%',
-            boxShadow: 'var(--shadow-md)'
-          }}>
-            <h3 style={{ marginBottom: '0.75rem', color: 'var(--danger)' }}>
-              Confirm Document Deletion
-            </h3>
-            <p style={{ fontSize: '0.9rem', color: 'var(--text-secondary)', marginBottom: '1.25rem' }}>
-              Are you sure you want to delete <strong>"{docToDelete.title}"</strong>?
-              This will permanently remove the source file, all its {docToDelete.total_chunks} indexed chunks from ChromaDB, and its BM25 lexical entries.
-            </p>
-            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.75rem' }}>
-              <button
-                className="btn btn-secondary"
-                onClick={() => setDocToDelete(null)}
-                disabled={deleting}
-              >
-                Cancel
-              </button>
-              <button
-                className="btn btn-danger"
-                onClick={confirmDelete}
-                disabled={deleting}
-              >
-                {deleting ? 'Deleting...' : 'Delete Permanently'}
-              </button>
-            </div>
-          </div>
-        </div>
+        <ConfirmModal
+          title="Delete this document?"
+          confirmLabel="Delete document"
+          busy={deleting}
+          onConfirm={confirmDelete}
+          onCancel={() => setDocToDelete(null)}
+        >
+          <p>
+            <strong>{docToDelete.title}</strong> and its {docToDelete.total_chunks} indexed passages will be removed.
+            Grading will no longer cite it.
+          </p>
+        </ConfirmModal>
       )}
     </div>
   );

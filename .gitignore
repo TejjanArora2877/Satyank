@@ -55,3 +55,11 @@ reference_legacy/
 .claude/
 
 skills-lock.json
+
+# design-taste-frontend checker state and screenshots (landing page)
+.taste-skill/
+landing/.taste-skill/
+landing/shots/
+
+# UI screenshot tool output (tools/ui-snapshots)
+tools/ui-snapshots/.out/

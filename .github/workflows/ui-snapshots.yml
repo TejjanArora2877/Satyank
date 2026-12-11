@@ -1,0 +1,156 @@
+# Screenshots the app and the landing page, finds the screens that changed since the
+# last update and posts them, before and after, to a Microsoft Teams channel.
+#
+# Runs only when started by hand: Actions -> ui-snapshots -> Run workflow, on the
+# branch whose UI you want to share. Setup and details: tools/ui-snapshots/README.md
+#
+# The last screenshots sent, and every run's before/after/diff images, are kept on the
+# ui-snapshots branch. Teams shows the images from there, which works because this
+# repository is public.
+name: ui-snapshots
+
+on:
+  workflow_dispatch:
+    inputs:
+      note:
+        description: "Note for the team, shown on the Teams card (optional)"
+        required: false
+        default: ""
+
+permissions:
+  contents: write # push the screenshots to the ui-snapshots branch
+
+# Two runs at once would both compare with the same baseline and race to push it
+concurrency:
+  group: ui-snapshots
+  cancel-in-progress: false
+
+env:
+  STORE_BRANCH: ui-snapshots
+
+jobs:
+  snapshots:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      # Fail before anything is pushed: a baseline updated without a message sent
+      # would hide those changes from the next update
+      - name: Check the Teams webhook secret
+        env:
+          TEAMS_WEBHOOK_URL: ${{ secrets.TEAMS_WEBHOOK_URL }}
+        run: |
+          if [ -z "$TEAMS_WEBHOOK_URL" ]; then
+            echo "::error::Add the Teams webhook URL as the repository secret TEAMS_WEBHOOK_URL (see tools/ui-snapshots/README.md)."
+            exit 1
+          fi
+
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: |
+            frontend/package-lock.json
+            tools/ui-snapshots/package-lock.json
+
+      - name: Build the frontend
+        working-directory: frontend
+        run: |
+          npm ci
+          npm run build
+
+      - name: Install the screenshot tool
+        working-directory: tools/ui-snapshots
+        run: |
+          npm ci
+          npx playwright install --with-deps chromium
+
+      - name: Fetch the last screenshots sent
+        run: |
+          if git ls-remote --exit-code --heads origin "$STORE_BRANCH" > /dev/null; then
+            git fetch --depth=1 origin "$STORE_BRANCH"
+            git worktree add --detach store FETCH_HEAD
+          else
+            echo "No $STORE_BRANCH branch yet: this run records the starting point."
+            git worktree add --orphan -b "$STORE_BRANCH" store
+          fi
+
+      - name: Take screenshots
+        run: node tools/ui-snapshots/capture.mjs --out shots
+
+      - name: Compare with the last screenshots sent
+        id: compare
+        run: |
+          run_dir="runs/$(date -u +%Y-%m-%d)-run${GITHUB_RUN_NUMBER}"
+          node tools/ui-snapshots/compare.mjs --baseline store/latest --current shots --out "store/$run_dir"
+          node -e '
+            const c = require(process.argv[1]);
+            const any = c.firstRun || c.changed.length + c.added.length + c.removed.length > 0;
+            console.log(`changed=${any}`);
+          ' "$PWD/store/$run_dir/changes.json" >> "$GITHUB_OUTPUT"
+          echo "run_dir=$run_dir" >> "$GITHUB_OUTPUT"
+
+      - name: Save the screenshots to the ${{ env.STORE_BRANCH }} branch
+        id: store
+        if: steps.compare.outputs.changed == 'true'
+        working-directory: store
+        env:
+          RUN_DIR: ${{ steps.compare.outputs.run_dir }}
+        run: |
+          rm -rf latest
+          cp -r ../shots latest
+          git add -A latest "$RUN_DIR"
+          git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+            commit -q -m "UI snapshots for ${GITHUB_SHA::7} (run ${GITHUB_RUN_NUMBER})"
+          git push -q origin "HEAD:refs/heads/$STORE_BRANCH"
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+      - name: Post to Teams
+        if: steps.compare.outputs.changed == 'true'
+        env:
+          TEAMS_WEBHOOK_URL: ${{ secrets.TEAMS_WEBHOOK_URL }}
+          RUN_DIR: ${{ steps.compare.outputs.run_dir }}
+          STORE_SHA: ${{ steps.store.outputs.sha }}
+          SNAPSHOT_NOTE: ${{ inputs.note }}
+          SNAPSHOT_BRANCH: ${{ github.ref_name }}
+          SNAPSHOT_COMMIT: ${{ github.sha }}
+          SNAPSHOT_COMMIT_URL: ${{ github.server_url }}/${{ github.repository }}/commit/${{ github.sha }}
+          SNAPSHOT_ACTOR: ${{ github.actor }}
+          SNAPSHOT_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          export SNAPSHOT_SUBJECT="$(git log -1 --format=%s)"
+          export SNAPSHOT_BROWSE_URL="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/tree/$STORE_SHA/$RUN_DIR"
+          # Pinned to the commit just pushed, so the card keeps showing these images
+          # after later runs change the branch
+          node tools/ui-snapshots/notify-teams.mjs \
+            --report "store/$RUN_DIR" \
+            --image-base "https://raw.githubusercontent.com/$GITHUB_REPOSITORY/$STORE_SHA/$RUN_DIR"
+
+      - name: Summary
+        if: always()
+        env:
+          RUN_DIR: ${{ steps.compare.outputs.run_dir }}
+        run: |
+          report="store/$RUN_DIR/changes.json"
+          [ -f "$report" ] || exit 0
+          node -e '
+            const c = require(process.argv[1]);
+            const lines = ["## UI snapshots", ""];
+            if (c.firstRun) lines.push(`Starting point recorded: ${c.added.length} screens.`);
+            else if (!c.changed.length && !c.added.length && !c.removed.length) lines.push("No UI changes since the last update: nothing sent to Teams.");
+            for (const x of c.changed) lines.push(`- changed: ${x.label} (${x.changedPixels} px)`);
+            for (const x of c.added) if (!c.firstRun) lines.push(`- new: ${x.label}`);
+            for (const x of c.removed) lines.push(`- removed: ${x.label}`);
+            console.log(lines.join("\n"));
+          ' "$PWD/$report" >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: ui-snapshots
+          path: |
+            shots
+            store/${{ steps.compare.outputs.run_dir }}
+          if-no-files-found: ignore
+          retention-days: 14

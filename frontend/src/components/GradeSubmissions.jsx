@@ -1,5 +1,45 @@
 import React, { useState, useEffect } from 'react';
+import {
+  ChevronRight,
+  CircleCheck,
+  CircleMinus,
+  CircleX,
+  ClipboardList,
+  Download,
+  FileArchive,
+  FileText,
+  FileUp,
+  PenLine,
+  RotateCcw,
+  Sparkles,
+  TriangleAlert,
+  Type,
+} from 'lucide-react';
 import { api, isAbortError } from '../api';
+import GradeDetail from './ui/GradeDetail';
+import {
+  Alert,
+  CardHeader,
+  EmptyState,
+  FileDropzone,
+  LoadingRow,
+  PageHeader,
+  ProgressBar,
+  SegmentedControl,
+  StageText,
+  StatTile,
+  StatusBadge,
+  Switch,
+  formatMark,
+  percentOf,
+  scoreBand,
+} from './ui';
+
+const MODES = [
+  { value: 'text', label: 'Paste text', icon: Type },
+  { value: 'file', label: 'Upload a file', icon: FileText },
+  { value: 'batch', label: 'ZIP batch', icon: FileArchive },
+];
 
 // Remembers the batch being watched, so switching tabs or reloading the page doesn't lose it
 const ACTIVE_BATCH_KEY = 'satyank.activeBatchId';
@@ -11,7 +51,8 @@ export default function GradeSubmissions({
   assessmentsError,
   selectedAssessmentId,
   onSelectAssessment,
-  onGradingSuccess
+  onGradingSuccess,
+  onGoTo,
 }) {
   const [inputMode, setInputMode] = useState('text'); // 'text' | 'file' | 'batch'
 
@@ -25,7 +66,7 @@ export default function GradeSubmissions({
   const [batchZipFile, setBatchZipFile] = useState(null);
   const [batchJob, setBatchJob] = useState(null);
   const [batchPolling, setBatchPolling] = useState(false);
-  const [selectedBatchItem, setSelectedBatchItem] = useState(null);
+  const [selectedBatchFile, setSelectedBatchFile] = useState(null);
 
   // Common submission state
   const [generateFeedback, setGenerateFeedback] = useState(true);
@@ -109,16 +150,12 @@ export default function GradeSubmissions({
 
   const selectedAssessment = assessments.find((a) => a.id === selectedAssessmentId);
 
-  const handleSingleFileChange = (e) => {
-    if (e.target.files && e.target.files[0]) {
-      setStudentFile(e.target.files[0]);
-    }
+  const handleSingleFileChange = (file) => {
+    if (file) setStudentFile(file);
   };
 
-  const handleZipFileChange = (e) => {
-    if (e.target.files && e.target.files[0]) {
-      setBatchZipFile(e.target.files[0]);
-    }
+  const handleZipFileChange = (file) => {
+    if (file) setBatchZipFile(file);
   };
 
   const handleSingleGrade = async (e) => {
@@ -126,41 +163,41 @@ export default function GradeSubmissions({
     setError(null);
 
     if (!selectedAssessmentId) {
-      setError('Validation Error: Please select an active assessment before submitting.');
+      setError('Choose an assessment first.');
       return;
     }
 
     if (inputMode === 'text') {
       if (!studentText || !studentText.trim()) {
-        setError('Validation Error: Student answer text cannot be empty or whitespace only.');
+        setError('Paste the student’s answer before grading.');
         return;
       }
     } else if (inputMode === 'file') {
       if (!studentFile) {
-        setError('Validation Error: Please select a student answer document (PDF, DOCX, TXT) to upload.');
+        setError('Choose the student’s answer file (PDF, DOCX or TXT).');
         return;
       }
     }
 
     try {
       setGrading(true);
-      setGradingStage('Analyzing semantics, checking contradictions, and retrieving institutional evidence...');
+      setGradingStage('Checking the answer against the rubric and reference material…');
 
       const feedbackMode = generateFeedback ? 'hybrid' : 'none';
       let result;
       if (inputMode === 'text') {
         result = await api.gradePastedText(selectedAssessmentId, studentText.trim(), feedbackMode);
       } else {
-        setGradingStage('Extracting document text and routing to grading engine...');
+        setGradingStage('Reading the file and grading it…');
         result = await api.gradeUploadedFile(selectedAssessmentId, studentFile, feedbackMode);
       }
 
       if (generateFeedback) {
-        setGradingStage('Generating constructive feedback from local LLM...');
+        setGradingStage('Writing feedback…');
       }
       onGradingSuccess(result);
     } catch (err) {
-      setError(err.message || 'Evaluation failed.');
+      setError(err.message || 'Grading failed. Try again, or check that the grading engine is running.');
     } finally {
       setGrading(false);
       setGradingStage('');
@@ -172,30 +209,30 @@ export default function GradeSubmissions({
     setError(null);
 
     if (!selectedAssessmentId) {
-      setError('Validation Error: Please select an active assessment before submitting.');
+      setError('Choose an assessment first.');
       return;
     }
 
     if (!batchZipFile) {
-      setError('Validation Error: Please select a ZIP archive containing student answers (.pdf, .docx, .txt).');
+      setError('Choose a ZIP file of student answers.');
       return;
     }
 
     if (!batchZipFile.name.toLowerCase().endsWith('.zip')) {
-      setError('Validation Error: The selected file must be a .zip archive.');
+      setError('That file is not a ZIP archive. Choose a .zip file.');
       return;
     }
 
     try {
       setGrading(true);
-      setGradingStage('Uploading archive and validating documents...');
+      setGradingStage('Uploading the archive and checking its files…');
       const feedbackMode = generateFeedback ? 'hybrid' : 'none';
       const initialJob = await api.gradeBatchZip(selectedAssessmentId, batchZipFile, feedbackMode);
       localStorage.setItem(ACTIVE_BATCH_KEY, initialJob.batch_id);
       setBatchJob(initialJob);
       setBatchPolling(true);
     } catch (err) {
-      setError(err.message || 'Failed to start batch grading.');
+      setError(err.message || 'The batch could not start. Try again.');
     } finally {
       setGrading(false);
       setGradingStage('');
@@ -207,353 +244,211 @@ export default function GradeSubmissions({
   const processedCount = batchJob ? (batchJob.completed + batchJob.failed + batchJob.skipped) : 0;
   const progressPercent = totalCount > 0 ? Math.min(100, Math.round((processedCount / totalCount) * 100)) : 0;
 
-  return (
-    <div>
-      <div className="card">
-        <h2 className="card-title">Grade Student Submissions</h2>
-        <p className="card-description">
-          Evaluate student answers using the deterministic Satyank RAG pipeline. Select an assessment and choose single-answer or batch ZIP mode.
-        </p>
+  const locked = grading || batchPolling;
+  const results = batchJob ? batchJob.results : [];
+  const selectedBatchItem =
+    results.find((r) => r.filename === selectedBatchFile && r.status === 'completed') ||
+    results.find((r) => r.status === 'completed') ||
+    null;
 
-        {error && <div className="alert alert-danger" style={{ marginBottom: '1.25rem' }}>{error}</div>}
-
-        {/* Assessment Selector */}
+  const renderAssessmentPicker = () => {
+    if (assessmentsError) {
+      return <Alert tone="danger">Could not load assessments: {assessmentsError}</Alert>;
+    }
+    if (assessments.length === 0 && assessmentsLoading) {
+      return <LoadingRow>Loading assessments…</LoadingRow>;
+    }
+    if (assessments.length === 0) {
+      return (
+        <EmptyState
+          icon={ClipboardList}
+          title="Create an assessment first"
+          action={
+            <button type="button" className="btn btn-primary" onClick={() => onGoTo?.('assessments')}>
+              Create an assessment
+            </button>
+          }
+        >
+          Answers are graded against an assessment’s model answer and rubric.
+        </EmptyState>
+      );
+    }
+    return (
+      <>
         <div className="form-group">
-          <label className="form-label" htmlFor="select-assessment">
-            Select Active Assessment *
-          </label>
-          {assessmentsError ? (
-            <div className="alert alert-danger" style={{ marginTop: '0.5rem' }}>
-              Could not load assessments: {assessmentsError}
-            </div>
-          ) : assessments.length === 0 && assessmentsLoading ? (
-            <div style={{ marginTop: '0.5rem', color: 'var(--text-muted)' }}>Loading assessments...</div>
-          ) : assessments.length === 0 ? (
-            <div className="alert alert-warning" style={{ marginTop: '0.5rem' }}>
-              No assessments found in the system. Please create an assessment in Section 2 first.
-            </div>
-          ) : (
-            <select
-              id="select-assessment"
-              className="form-select"
-              value={selectedAssessmentId}
-              onChange={(e) => onSelectAssessment(e.target.value)}
-              disabled={grading || batchPolling}
-            >
-              {assessments.map((a) => (
-                <option key={a.id} value={a.id}>
-                  {a.title} ({a.total_marks} Marks, {a.criteria.length} Criteria)
-                </option>
-              ))}
-            </select>
-          )}
+          <label className="form-label" htmlFor="select-assessment">Assessment</label>
+          <select
+            id="select-assessment"
+            className="form-select"
+            value={selectedAssessmentId}
+            onChange={(e) => onSelectAssessment(e.target.value)}
+            disabled={locked}
+          >
+            {assessments.map((a) => (
+              <option key={a.id} value={a.id}>
+                {a.title} ({formatMark(a.total_marks)} marks, {a.criteria.length} criteria)
+              </option>
+            ))}
+          </select>
         </div>
-
         {selectedAssessment && (
-          <div style={{
-            backgroundColor: 'var(--bg-main)',
-            border: '1px solid var(--border)',
-            borderRadius: '6px',
-            padding: '1rem',
-            marginBottom: '1.5rem',
-            fontSize: '0.85rem'
-          }}>
-            <div style={{ marginBottom: '0.5rem' }}>
-              <strong>Question Prompt:</strong> {selectedAssessment.question}
-            </div>
-            <div style={{ marginBottom: '0.5rem' }}>
-              <strong>Model Answer:</strong> {selectedAssessment.model_answer}
-            </div>
-            <div>
-              <strong>Rubric Criteria ({selectedAssessment.total_marks} marks total):</strong>
-              <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap', marginTop: '0.35rem' }}>
+          <details className="disclosure" style={{ marginBottom: 20 }}>
+            <summary>
+              <ChevronRight size={15} aria-hidden="true" />
+              Question, model answer and rubric
+            </summary>
+            <div className="disclosure-body stack" style={{ gap: 10 }}>
+              <div><strong>Question:</strong> {selectedAssessment.question}</div>
+              <div><strong>Model answer:</strong> {selectedAssessment.model_answer}</div>
+              <div className="row" style={{ gap: 6 }}>
                 {selectedAssessment.criteria.map((c) => (
-                  <span key={c.id} className="badge badge-neutral">
-                    {c.name}: {c.max_marks} marks
-                  </span>
+                  <span key={c.id} className="badge badge-neutral">{c.name}: {formatMark(c.max_marks)}</span>
                 ))}
               </div>
             </div>
-          </div>
+          </details>
         )}
+      </>
+    );
+  };
 
-        {/* Input Mode Selector Tabs */}
-        <div style={{ display: 'flex', gap: '0.75rem', marginBottom: '1.25rem', flexWrap: 'wrap' }}>
-          <button
-            type="button"
-            className={`btn ${inputMode === 'text' ? 'btn-primary' : 'btn-secondary'}`}
-            onClick={() => setInputMode('text')}
-            disabled={grading || batchPolling}
-          >
-            ✏️ Single: Paste Text
-          </button>
-          <button
-            type="button"
-            className={`btn ${inputMode === 'file' ? 'btn-primary' : 'btn-secondary'}`}
-            onClick={() => setInputMode('file')}
-            disabled={grading || batchPolling}
-          >
-            📄 Single: Upload Document
-          </button>
-          <button
-            type="button"
-            className={`btn ${inputMode === 'batch' ? 'btn-primary' : 'btn-secondary'}`}
-            onClick={() => setInputMode('batch')}
-            disabled={grading || batchPolling}
-          >
-            📦 Batch: Upload ZIP Archive
-          </button>
-        </div>
+  const renderBatchStatus = () => {
+    if (batchJob.status === 'processing' && batchJob.queue_position > 0) {
+      return <StatusBadge status="queued">Waiting: {batchJob.queue_position} {batchJob.queue_position === 1 ? 'batch' : 'batches'} ahead</StatusBadge>;
+    }
+    if (batchJob.status === 'processing') {
+      return <StatusBadge status="processing">Grading {processedCount} of {totalCount}</StatusBadge>;
+    }
+    if (batchJob.status === 'completed') {
+      return <StatusBadge status="ready">Finished: {batchJob.completed} graded</StatusBadge>;
+    }
+    return <StatusBadge status="failed">Batch failed</StatusBadge>;
+  };
 
-        {/* Feedback Mode Toggle */}
-        <div style={{
-          display: 'flex',
-          alignItems: 'center',
-          gap: '0.65rem',
-          padding: '0.6rem 0.85rem',
-          backgroundColor: 'var(--bg-secondary)',
-          borderRadius: 'var(--radius)',
-          border: '1px solid var(--border)',
-          marginBottom: '1.5rem'
-        }}>
-          <input
-            id="feedback-mode-toggle"
-            type="checkbox"
-            checked={generateFeedback}
-            onChange={(e) => setGenerateFeedback(e.target.checked)}
-            disabled={grading || batchPolling}
-            style={{ width: '1.1rem', height: '1.1rem', cursor: 'pointer' }}
-          />
-          <label htmlFor="feedback-mode-toggle" style={{ cursor: 'pointer', margin: 0, fontSize: '0.85rem' }}>
-            <span style={{ fontWeight: 600 }}>Generate Feedback</span>{' '}
-            <span style={{ color: 'var(--text-secondary)' }}>
-              ({generateFeedback ? 'Active: LLM / hybrid feedback enabled' : 'Off: Score-only benchmarking mode; skips Ollama/feedback calls'})
-            </span>
-          </label>
-        </div>
+  return (
+    <div>
+      <PageHeader
+        title="Grade answers"
+        subtitle="Grade one answer, or a ZIP of up to 50 answers, against an assessment’s rubric."
+      />
 
-        {/* Single Submission Form */}
-        {inputMode !== 'batch' && (
-          <form onSubmit={handleSingleGrade}>
-            {inputMode === 'text' ? (
-              <div className="form-group">
-                <label className="form-label" htmlFor="student-answer-text">
-                  Student Answer Text *
-                </label>
-                <textarea
-                  id="student-answer-text"
-                  className="form-textarea"
-                  rows="8"
-                  placeholder="Paste the student's free-text response here. (Empty submissions are rejected with a validation error)..."
-                  value={studentText}
-                  onChange={(e) => setStudentText(e.target.value)}
-                  disabled={grading}
+      {error && <Alert tone="danger">{error}</Alert>}
+
+      {(
+        <section className="card">
+          {renderAssessmentPicker()}
+
+          {assessments.length > 0 && (
+            <>
+              <div className="row" style={{ justifyContent: 'space-between', gap: 16, marginBottom: 18 }}>
+                <SegmentedControl
+                  label="What to grade"
+                  options={MODES}
+                  value={inputMode}
+                  onChange={setInputMode}
+                  disabled={locked}
+                />
+                <Switch
+                  id="feedback-mode-toggle"
+                  checked={generateFeedback}
+                  onChange={setGenerateFeedback}
+                  disabled={locked}
+                  title="Write feedback"
+                  description={generateFeedback ? 'Marks plus written feedback for the student' : 'Marks only, faster'}
                 />
               </div>
-            ) : (
-              <div className="form-group">
-                <label className="form-label" htmlFor="student-file-input">
-                  Upload Student Document (PDF, DOCX, TXT) *
-                </label>
-                <input
-                  id="student-file-input"
-                  type="file"
-                  className="form-input"
-                  accept=".pdf,.docx,.txt"
-                  onChange={handleSingleFileChange}
-                  disabled={grading}
-                />
-                {studentFile && (
-                  <div style={{ marginTop: '0.35rem', fontSize: '0.8rem', color: 'var(--text-secondary)' }}>
-                    Selected: {studentFile.name} ({(studentFile.size / 1024).toFixed(1)} KB)
+
+              {inputMode !== 'batch' && (
+                <form onSubmit={handleSingleGrade}>
+                  {inputMode === 'text' ? (
+                    <div className="form-group">
+                      <label className="form-label" htmlFor="student-answer-text">Student’s answer</label>
+                      <textarea
+                        id="student-answer-text"
+                        className="form-textarea"
+                        rows="10"
+                        placeholder="Paste the answer here."
+                        value={studentText}
+                        onChange={(e) => setStudentText(e.target.value)}
+                        disabled={grading}
+                      />
+                      <p className="form-hint">
+                        Personal details such as emails and student IDs are removed from what is stored.
+                      </p>
+                    </div>
+                  ) : (
+                    <div className="form-group">
+                      <span className="form-label">Student’s answer file</span>
+                      <FileDropzone
+                        id="student-file-input"
+                        accept=".pdf,.docx,.txt"
+                        file={studentFile}
+                        onFile={handleSingleFileChange}
+                        disabled={grading}
+                        icon={FileUp}
+                        hint="PDF, DOCX or TXT"
+                      />
+                    </div>
+                  )}
+
+                  <div className="submit-row">
+                    <button type="submit" className="btn btn-primary" disabled={grading || !selectedAssessmentId}>
+                      {grading ? <span className="spinner" aria-hidden="true" /> : <PenLine size={16} aria-hidden="true" />}
+                      {grading ? 'Grading…' : 'Grade answer'}
+                    </button>
+                    <StageText>{gradingStage}</StageText>
                   </div>
-                )}
-              </div>
-            )}
-
-            <div className="flex-between" style={{ marginTop: '1.5rem' }}>
-              <button
-                type="submit"
-                className="btn btn-primary"
-                disabled={grading || !selectedAssessmentId}
-                style={{ minWidth: '180px' }}
-              >
-                {grading ? (
-                  <>
-                    <span className="spinner" />
-                    <span>Grading Submission...</span>
-                  </>
-                ) : (
-                  '🚀 Evaluate & Grade Answer'
-                )}
-              </button>
-
-              {gradingStage && (
-                <span style={{ fontSize: '0.85rem', color: 'var(--text-secondary)' }}>
-                  {gradingStage}
-                </span>
+                </form>
               )}
-            </div>
-          </form>
-        )}
 
-        {/* Batch ZIP Submission Mode */}
-        {inputMode === 'batch' && (
-          <div>
-            {!batchJob && (
-              <form onSubmit={handleBatchSubmit}>
-                <div className="form-group">
-                  <label className="form-label" htmlFor="batch-zip-input">
-                    Select ZIP Archive of Student Submissions (.zip) *
-                  </label>
-                  <input
-                    id="batch-zip-input"
-                    type="file"
-                    className="form-input"
-                    accept=".zip"
-                    onChange={handleZipFileChange}
-                    disabled={grading}
-                  />
-                  <div style={{ marginTop: '0.4rem', fontSize: '0.8rem', color: 'var(--text-secondary)' }}>
-                    Archive safety bounds: Max 50 files, 50MB total uncompressed. Supported extensions: <code>.pdf</code>, <code>.docx</code>, <code>.txt</code>. Hidden metadata files (e.g. <code>__MACOSX</code>) are filtered automatically.
+              {inputMode === 'batch' && !batchJob && (
+                <form onSubmit={handleBatchSubmit}>
+                  <div className="form-group">
+                    <span className="form-label">ZIP of student answers</span>
+                    <FileDropzone
+                      id="batch-zip-input"
+                      accept=".zip"
+                      file={batchZipFile}
+                      onFile={handleZipFileChange}
+                      disabled={grading}
+                      icon={FileArchive}
+                      title="Drop a ZIP file here or browse"
+                      hint="Up to 50 files and 50 MB unpacked. PDF, DOCX and TXT inside; system files such as __MACOSX are ignored."
+                    />
                   </div>
-                  {batchZipFile && (
-                    <div style={{ marginTop: '0.35rem', fontSize: '0.8rem', color: 'var(--primary)', fontWeight: 500 }}>
-                      Selected archive: {batchZipFile.name} ({(batchZipFile.size / 1024).toFixed(1)} KB)
-                    </div>
-                  )}
-                </div>
-
-                <div className="flex-between" style={{ marginTop: '1.5rem' }}>
-                  <button
-                    type="submit"
-                    className="btn btn-primary"
-                    disabled={grading || !batchZipFile || !selectedAssessmentId}
-                    style={{ minWidth: '200px' }}
-                  >
-                    {grading ? (
-                      <>
-                        <span className="spinner" />
-                        <span>Starting Batch Job...</span>
-                      </>
-                    ) : (
-                      '⚡ Start ZIP Batch Grading'
-                    )}
-                  </button>
-                  {gradingStage && (
-                    <span style={{ fontSize: '0.85rem', color: 'var(--text-secondary)' }}>
-                      {gradingStage}
-                    </span>
-                  )}
-                </div>
-              </form>
-            )}
-
-            {/* Batch Job Live Monitor */}
-            {batchJob && (
-              <div style={{ marginTop: '1rem' }}>
-                <div style={{
-                  backgroundColor: 'var(--bg-main)',
-                  border: '1px solid var(--border)',
-                  borderRadius: '8px',
-                  padding: '1.25rem',
-                  marginBottom: '1.5rem'
-                }}>
-                  <div className="flex-between" style={{ marginBottom: '1rem' }}>
-                    <div>
-                      <h3 style={{ fontSize: '1.1rem', fontWeight: 600, color: 'var(--text-primary)' }}>
-                        Batch Evaluation Monitor
-                      </h3>
-                      <div style={{ fontSize: '0.8rem', color: 'var(--text-secondary)' }}>
-                        Assessment: <strong>{batchJob.assessment_title}</strong> (ID: {batchJob.batch_id.slice(0, 8)})
-                      </div>
-                    </div>
-                    <div>
-                      {batchJob.status === 'processing' && batchJob.queue_position > 0 && (
-                        <span className="badge badge-primary" style={{ backgroundColor: '#64748b', color: '#fff', padding: '0.4rem 0.8rem' }}>
-                          Waiting: {batchJob.queue_position} batch{batchJob.queue_position === 1 ? '' : 'es'} ahead
-                        </span>
-                      )}
-                      {batchJob.status === 'processing' && !(batchJob.queue_position > 0) && (
-                        <span className="badge badge-primary" style={{ backgroundColor: '#2563eb', color: '#fff', padding: '0.4rem 0.8rem' }}>
-                          <span className="spinner" style={{ width: '12px', height: '12px', marginRight: '6px', borderWidth: '2px' }} />
-                          Processing ({processedCount}/{totalCount})
-                        </span>
-                      )}
-                      {batchJob.status === 'completed' && (
-                        <span className="badge badge-success" style={{ backgroundColor: '#16a34a', color: '#fff', padding: '0.4rem 0.8rem' }}>
-                          ✓ Completed ({batchJob.completed} Graded)
-                        </span>
-                      )}
-                      {batchJob.status === 'failed' && (
-                        <span className="badge badge-danger" style={{ backgroundColor: '#dc2626', color: '#fff', padding: '0.4rem 0.8rem' }}>
-                          ✕ Failed
-                        </span>
-                      )}
-                    </div>
+                  <div className="submit-row">
+                    <button type="submit" className="btn btn-primary" disabled={grading || !batchZipFile || !selectedAssessmentId}>
+                      {grading ? <span className="spinner" aria-hidden="true" /> : <Sparkles size={16} aria-hidden="true" />}
+                      {grading ? 'Starting…' : 'Grade all answers'}
+                    </button>
+                    <StageText>{gradingStage}</StageText>
                   </div>
+                </form>
+              )}
+            </>
+          )}
+        </section>
+      )}
 
-                  {/* Progress bar */}
-                  <div style={{
-                    width: '100%',
-                    height: '10px',
-                    backgroundColor: 'var(--border)',
-                    borderRadius: '9999px',
-                    overflow: 'hidden',
-                    marginBottom: '1rem'
-                  }}>
-                    <div style={{
-                      width: `${progressPercent}%`,
-                      height: '100%',
-                      backgroundColor: batchJob.status === 'failed' ? 'var(--danger)' : 'var(--primary)',
-                      transition: 'width 0.4s ease'
-                    }} />
-                  </div>
-
-                  {/* Summary Metric Counters */}
-                  <div style={{
-                    display: 'grid',
-                    gridTemplateColumns: 'repeat(auto-fit, minmax(130px, 1fr))',
-                    gap: '0.75rem',
-                    marginBottom: '1.25rem'
-                  }}>
-                    <div style={{ padding: '0.75rem', backgroundColor: '#fff', border: '1px solid var(--border)', borderRadius: '6px', textAlign: 'center' }}>
-                      <div style={{ fontSize: '0.75rem', color: 'var(--text-secondary)', textTransform: 'uppercase' }}>Total Files</div>
-                      <div style={{ fontSize: '1.3rem', fontWeight: 700 }}>{batchJob.total_files}</div>
-                    </div>
-                    <div style={{ padding: '0.75rem', backgroundColor: '#fff', border: '1px solid var(--border)', borderRadius: '6px', textAlign: 'center' }}>
-                      <div style={{ fontSize: '0.75rem', color: 'var(--success)', textTransform: 'uppercase' }}>Completed</div>
-                      <div style={{ fontSize: '1.3rem', fontWeight: 700, color: 'var(--success)' }}>{batchJob.completed}</div>
-                    </div>
-                    <div style={{ padding: '0.75rem', backgroundColor: '#fff', border: '1px solid var(--border)', borderRadius: '6px', textAlign: 'center' }}>
-                      <div style={{ fontSize: '0.75rem', color: 'var(--warning)', textTransform: 'uppercase' }}>Skipped (Empty)</div>
-                      <div style={{ fontSize: '1.3rem', fontWeight: 700, color: 'var(--warning)' }}>{batchJob.skipped}</div>
-                    </div>
-                    <div style={{ padding: '0.75rem', backgroundColor: '#fff', border: '1px solid var(--border)', borderRadius: '6px', textAlign: 'center' }}>
-                      <div style={{ fontSize: '0.75rem', color: 'var(--danger)', textTransform: 'uppercase' }}>Failed</div>
-                      <div style={{ fontSize: '1.3rem', fontWeight: 700, color: 'var(--danger)' }}>{batchJob.failed}</div>
-                    </div>
-                    <div style={{ padding: '0.75rem', backgroundColor: '#fff', border: '1px solid var(--border)', borderRadius: '6px', textAlign: 'center' }}>
-                      <div style={{ fontSize: '0.75rem', color: 'var(--text-secondary)', textTransform: 'uppercase' }}>Elapsed Time</div>
-                      <div style={{ fontSize: '1.3rem', fontWeight: 700, color: 'var(--primary)' }}>
-                        {batchJob.total_duration_s != null ? `${batchJob.total_duration_s.toFixed(2)}s` : '-'}
-                      </div>
-                    </div>
-                  </div>
-
-                  {/* Action buttons */}
-                  <div style={{ display: 'flex', gap: '0.75rem', flexWrap: 'wrap' }}>
-                    {batchJob.status !== 'processing' && (
+      {inputMode === 'batch' && batchJob && (
+        <>
+          <section className="card">
+            <CardHeader
+              title={batchJob.assessment_title}
+              description={`Batch ${batchJob.batch_id.slice(0, 8)}`}
+              actions={
+                <>
+                  {renderBatchStatus()}
+                  {batchJob.status !== 'processing' && (
+                    <>
                       <a
                         href={api.getBatchCsvUrl(batchJob.batch_id)}
                         download={`satyank_batch_${batchJob.batch_id}_results.csv`}
                         className="btn btn-secondary btn-sm"
-                        style={{ textDecoration: 'none' }}
                       >
-                        📥 Download CSV Report
+                        <Download size={15} aria-hidden="true" />
+                        Download CSV
                       </a>
-                    )}
-                    {batchJob.status !== 'processing' && (
                       <button
                         type="button"
                         className="btn btn-secondary btn-sm"
@@ -561,261 +456,136 @@ export default function GradeSubmissions({
                           localStorage.removeItem(ACTIVE_BATCH_KEY);
                           setBatchJob(null);
                           setBatchZipFile(null);
+                          setSelectedBatchFile(null);
                         }}
                       >
-                        🔄 Upload Another Batch
+                        <RotateCcw size={15} aria-hidden="true" />
+                        Grade another batch
                       </button>
-                    )}
-                  </div>
-                </div>
+                    </>
+                  )}
+                </>
+              }
+            />
+            <div style={{ marginBottom: 14 }}>
+              <div className="score-bar-label">
+                <span>{processedCount} of {totalCount} files processed</span>
+                <span>{progressPercent}%</span>
+              </div>
+              <ProgressBar
+                value={progressPercent}
+                tone={batchJob.status === 'failed' ? 'fail' : undefined}
+                label="Batch progress"
+              />
+            </div>
+            <div className="stat-grid">
+              <StatTile label="Files" value={batchJob.total_files} />
+              <StatTile label="Graded" value={batchJob.completed} tone="pass" />
+              <StatTile label="Skipped (empty)" value={batchJob.skipped} tone={batchJob.skipped ? 'warn' : undefined} />
+              <StatTile label="Failed" value={batchJob.failed} tone={batchJob.failed ? 'fail' : undefined} />
+              <StatTile
+                label="Time taken"
+                value={batchJob.total_duration_s != null ? `${batchJob.total_duration_s.toFixed(1)} s` : '–'}
+              />
+            </div>
+          </section>
 
-                {/* Per-File Batch Results Table */}
-                <h3 style={{ fontSize: '1rem', fontWeight: 600, marginBottom: '0.75rem' }}>
-                  Extracted Submissions ({batchJob.results.length} of {batchJob.total_files})
-                </h3>
-
-                {batchJob.results.length === 0 ? (
-                  <div style={{ padding: '2rem', textAlign: 'center', color: 'var(--text-secondary)', border: '1px dashed var(--border)', borderRadius: '6px' }}>
+          <div className="split">
+            <aside className="card list-card" aria-label="Files in this batch">
+              <div className="list-card-head">
+                <h2 className="card-title">Answers</h2>
+                <p className="card-description">{results.length} of {batchJob.total_files} processed</p>
+              </div>
+              <div className="list-scroll">
+                {results.length === 0 ? (
+                  <LoadingRow>
                     {batchJob.status === 'processing'
-                      ? (batchJob.queue_position > 0 ? 'Waiting for the previous batch to finish...' : 'Processing files in sequential isolation...')
-                      : 'No files processed yet.'}
-                  </div>
+                      ? (batchJob.queue_position > 0 ? 'Waiting for the batch ahead to finish…' : 'Grading the first file…')
+                      : 'No files were processed.'}
+                  </LoadingRow>
                 ) : (
-                  <div style={{ overflowX: 'auto', border: '1px solid var(--border)', borderRadius: '6px' }}>
-                    <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.875rem' }}>
-                      <thead>
-                        <tr style={{ backgroundColor: 'var(--bg-main)', borderBottom: '1px solid var(--border)', textAlign: 'left' }}>
-                          <th style={{ padding: '0.75rem' }}>Submission File</th>
-                          <th style={{ padding: '0.75rem' }}>Status</th>
-                          <th style={{ padding: '0.75rem' }}>Score</th>
-                          <th style={{ padding: '0.75rem' }}>Percentage</th>
-                          <th style={{ padding: '0.75rem' }}>Duration</th>
-                          <th style={{ padding: '0.75rem' }}>Flags</th>
-                          <th style={{ padding: '0.75rem', textAlign: 'right' }}>Details</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {batchJob.results.map((item, idx) => (
-                          <tr key={idx} style={{ borderBottom: '1px solid var(--border)' }}>
-                            <td style={{ padding: '0.75rem', fontWeight: 500 }}>
-                              {item.filename}
-                              {item.student_text_preview && (
-                                <div style={{ fontSize: '0.75rem', color: 'var(--text-secondary)', marginTop: '2px' }}>
-                                  "{item.student_text_preview}..."
-                                </div>
-                              )}
-                            </td>
-                            <td style={{ padding: '0.75rem' }}>
-                              {item.status === 'completed' && (
-                                <span className="badge badge-success" style={{ backgroundColor: 'var(--success-bg)', color: 'var(--success)' }}>
-                                  Graded
-                                </span>
-                              )}
-                              {item.status === 'skipped' && (
-                                <span className="badge badge-warning" style={{ backgroundColor: 'var(--warning-bg)', color: 'var(--warning)' }}>
-                                  Skipped
-                                </span>
-                              )}
-                              {item.status === 'failed' && (
-                                <span className="badge badge-danger" style={{ backgroundColor: 'var(--danger-bg)', color: 'var(--danger)' }}>
-                                  Failed
-                                </span>
-                              )}
-                            </td>
-                            <td style={{ padding: '0.75rem' }}>
-                              {item.total_score != null ? `${item.total_score.toFixed(2)} / ${item.max_score.toFixed(2)}` : '-'}
-                            </td>
-                            <td style={{ padding: '0.75rem' }}>
-                              {item.percentage != null ? `${item.percentage.toFixed(1)}%` : '-'}
-                            </td>
-                            <td style={{ padding: '0.75rem', color: 'var(--text-secondary)' }}>
-                              {item.duration_s != null ? `${item.duration_s.toFixed(2)}s` : '-'}
-                            </td>
-                            <td style={{ padding: '0.75rem' }}>
-                              {item.requires_teacher_review && (
-                                <span className="badge badge-warning" style={{ backgroundColor: 'var(--warning-bg)', color: 'var(--warning)' }}>
-                                  ⚠️ Needs Review
-                                </span>
-                              )}
-                              {item.error_message && (
-                                <span style={{ fontSize: '0.75rem', color: 'var(--danger)' }}>
-                                  {item.error_message}
-                                </span>
-                              )}
-                            </td>
-                            <td style={{ padding: '0.75rem', textAlign: 'right' }}>
-                              {item.status === 'completed' && (
-                                <button
-                                  type="button"
-                                  className="btn btn-secondary btn-sm"
-                                  onClick={() => setSelectedBatchItem(item)}
-                                >
-                                  🔍 View Breakdown
-                                </button>
-                              )}
-                            </td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
+                  results.map((item, idx) => {
+                    const done = item.status === 'completed';
+                    const pct = done ? item.percentage ?? percentOf(item.total_score, item.max_score) : null;
+                    const band = done ? (item.requires_teacher_review ? 'warn' : 'pass') : item.status === 'failed' ? 'fail' : 'warn';
+                    const isSel = done && selectedBatchItem?.filename === item.filename;
+                    return (
+                      <div key={idx} className={`record-row${isSel ? ' selected' : ''}`}>
+                        <button
+                          type="button"
+                          className="record-open"
+                          disabled={!done}
+                          onClick={() => setSelectedBatchFile(item.filename)}
+                          aria-current={isSel ? 'true' : undefined}
+                          style={{ cursor: done ? 'pointer' : 'default' }}
+                        >
+                          <span className={`record-status ${band}`}>
+                            <StatusIcon item={item} />
+                          </span>
+                          <span className="record-text">
+                            <span className="record-name">{item.filename}</span>
+                            <span className="record-meta">
+                              {done
+                                ? item.requires_teacher_review ? 'Needs review' : 'Graded'
+                                : item.error_message || (item.status === 'skipped' ? 'Skipped: no answer found' : 'Failed')}
+                            </span>
+                          </span>
+                          {done && (
+                            <span className={`record-score score-${scoreBand(pct)}`}>
+                              {formatMark(item.total_score)}/{formatMark(item.max_score)}
+                            </span>
+                          )}
+                        </button>
+                      </div>
+                    );
+                  })
                 )}
               </div>
-            )}
-          </div>
-        )}
-      </div>
+            </aside>
 
-      {/* Modal Dialog for Viewing Batch Item Breakdown */}
-      {selectedBatchItem && (
-        <div
-          className="batch-breakdown-modal-backdrop"
-          onClick={() => setSelectedBatchItem(null)}
-          style={{ padding: '0.75rem' }}
-        >
-          <div
-            className="batch-breakdown-modal-dialog w-full max-w-none"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="flex-between" style={{ marginBottom: '1rem', borderBottom: '1px solid var(--border)', paddingBottom: '0.75rem' }}>
-              <div>
-                <h3 style={{ fontSize: '1.2rem', fontWeight: 600 }}>
-                  Submission Details: {selectedBatchItem.filename}
-                </h3>
-                <div style={{ fontSize: '0.9rem', color: 'var(--text-secondary)' }}>
-                  Total Score: <strong>{selectedBatchItem.total_score?.toFixed(2)} / {selectedBatchItem.max_score?.toFixed(2)}</strong> ({selectedBatchItem.percentage?.toFixed(1)}%)
-                </div>
-              </div>
-              <button
-                type="button"
-                className="btn btn-secondary btn-sm"
-                onClick={() => setSelectedBatchItem(null)}
-              >
-                ✕ Close
-              </button>
-            </div>
-
-            {selectedBatchItem.requires_teacher_review && (
-              <div className="alert alert-warning" style={{ marginBottom: '1rem' }}>
-                ⚠️ Flagged for teacher review: Contradictions or ungrounded assertions were flagged.
-              </div>
-            )}
-
-            <h4 style={{ fontSize: '0.95rem', fontWeight: 600, marginBottom: '0.5rem' }}>
-              Rubric Criterion Breakdown
-            </h4>
-
-            {selectedBatchItem.question_results && selectedBatchItem.question_results.length > 1 ? (
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
-                {selectedBatchItem.question_results.map((qRes, qIdx) => (
-                  <div key={qRes.question_id || qIdx} style={{
-                    border: '1px solid var(--border)',
-                    borderRadius: '8px',
-                    padding: '0.85rem 1rem',
-                    backgroundColor: '#ffffff'
-                  }}>
-                    <div className="flex-between" style={{ marginBottom: '0.5rem' }}>
-                      <strong style={{ fontSize: '0.95rem', color: 'var(--primary)' }}>
-                        Q{qRes.question_order}: {qRes.question_text}
-                      </strong>
-                      <span className="badge badge-neutral">
-                        {qRes.awarded_marks.toFixed(2)} / {qRes.max_marks.toFixed(2)} marks
-                      </span>
+            <section className="card detail-card" aria-live="polite">
+              {selectedBatchItem ? (
+                <>
+                  <div className="detail-head">
+                    <div style={{ minWidth: 0 }}>
+                      <h2 className="detail-title">{selectedBatchItem.filename}</h2>
+                      <p className="detail-sub">
+                        {batchJob.assessment_title}
+                        {selectedBatchItem.duration_s != null && `, graded in ${selectedBatchItem.duration_s.toFixed(1)} s`}
+                      </p>
                     </div>
-
-                    {qRes.student_answer_slice ? (
-                      <details style={{ marginBottom: '0.5rem', backgroundColor: 'var(--bg-main)', borderRadius: '4px', padding: '0.35rem 0.5rem' }}>
-                        <summary style={{ fontSize: '0.75rem', fontWeight: 600, color: 'var(--text-secondary)', cursor: 'pointer' }}>
-                          📄 Segmented Answer Slice
+                  </div>
+                  <div className="detail-body">
+                    {selectedBatchItem.student_text_preview && (
+                      <details className="disclosure" style={{ marginBottom: 18 }}>
+                        <summary>
+                          <ChevronRight size={15} aria-hidden="true" />
+                          Start of the answer
                         </summary>
-                        <p style={{ fontSize: '0.8rem', whiteSpace: 'pre-wrap', margin: '0.35rem 0 0 0' }}>
-                          {qRes.student_answer_slice}
-                        </p>
+                        <div className="disclosure-body answer-text">{selectedBatchItem.student_text_preview}…</div>
                       </details>
-                    ) : (
-                      <div style={{ fontSize: '0.75rem', color: 'var(--danger)', fontStyle: 'italic', marginBottom: '0.5rem' }}>
-                        ⚠️ Skipped / No answer submitted
-                      </div>
                     )}
-
-                    <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
-                      {qRes.criterion_breakdown && qRes.criterion_breakdown.map((crit, cIdx) => (
-                        <div key={cIdx} style={{
-                          border: '1px solid var(--border)',
-                          borderRadius: '6px',
-                          padding: '0.65rem 0.75rem',
-                          backgroundColor: 'var(--bg-main)'
-                        }}>
-                          <div className="flex-between" style={{ marginBottom: '0.25rem' }}>
-                            <strong style={{ fontSize: '0.85rem' }}>{crit.criterion_name}</strong>
-                            <span style={{ fontSize: '0.8rem', fontWeight: 600 }}>
-                              {crit.awarded_marks.toFixed(2)} / {crit.max_marks.toFixed(2)}
-                            </span>
-                          </div>
-                          <div style={{ fontSize: '0.8rem', color: 'var(--text-primary)' }}>
-                            <strong>Feedback:</strong> {crit.feedback ? crit.feedback : <em style={{ color: 'var(--text-muted)' }}>Feedback skipped (score-only mode).</em>}
-                          </div>
-                          {crit.contradictions_detected && crit.contradictions_detected.length > 0 && (
-                            <div style={{ fontSize: '0.75rem', color: 'var(--danger)', marginTop: '0.2rem' }}>
-                              ⚠️ <strong>Contradiction:</strong> {crit.contradictions_detected.join('; ')}
-                            </div>
-                          )}
-                          {crit.missing_concepts && crit.missing_concepts.length > 0 && (
-                            <div style={{ fontSize: '0.75rem', color: 'var(--text-secondary)', marginTop: '0.2rem' }}>
-                              <em>Missing:</em> {crit.missing_concepts.join('; ')}
-                            </div>
-                          )}
-                        </div>
-                      ))}
-                    </div>
+                    <GradeDetail result={selectedBatchItem} showOverall={false} />
                   </div>
-                ))}
-              </div>
-            ) : (
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
-                {selectedBatchItem.criterion_breakdown && selectedBatchItem.criterion_breakdown.map((crit, idx) => (
-                  <div key={idx} style={{
-                    border: '1px solid var(--border)',
-                    borderRadius: '6px',
-                    padding: '0.85rem',
-                    backgroundColor: 'var(--bg-main)'
-                  }}>
-                    <div className="flex-between" style={{ marginBottom: '0.35rem' }}>
-                      <strong style={{ fontSize: '0.9rem' }}>{crit.criterion_name}</strong>
-                      <span className="badge badge-neutral">
-                        {crit.awarded_marks.toFixed(2)} / {crit.max_marks.toFixed(2)} marks
-                      </span>
-                    </div>
-                    <div style={{ fontSize: '0.85rem', color: 'var(--text-primary)', marginTop: '0.35rem' }}>
-                      <strong>Feedback:</strong> {crit.feedback ? crit.feedback : <em style={{ color: 'var(--text-muted)' }}>Feedback skipped (score-only mode).</em>}
-                    </div>
-                    {crit.contradictions_detected && crit.contradictions_detected.length > 0 && (
-                      <div style={{ fontSize: '0.8rem', color: 'var(--danger)', marginTop: '0.25rem' }}>
-                        ⚠️ <strong>Contradiction:</strong> {crit.contradictions_detected.join('; ')}
-                      </div>
-                    )}
-                    {crit.missing_concepts && crit.missing_concepts.length > 0 && (
-                      <div style={{ fontSize: '0.8rem', color: 'var(--text-secondary)', marginTop: '0.25rem' }}>
-                        <em>Missing:</em> {crit.missing_concepts.join('; ')}
-                      </div>
-                    )}
-                  </div>
-                ))}
-              </div>
-            )}
-
-            <div style={{ textAlign: 'right', marginTop: '1.25rem' }}>
-              <button
-                type="button"
-                className="btn btn-primary btn-sm"
-                onClick={() => setSelectedBatchItem(null)}
-              >
-                Done
-              </button>
-            </div>
+                </>
+              ) : (
+                <EmptyState icon={FileText} title="No graded answer yet">
+                  Each answer appears here as soon as it is graded. Open one from the list to see its marks.
+                </EmptyState>
+              )}
+            </section>
           </div>
-        </div>
+        </>
       )}
     </div>
   );
+}
+
+function StatusIcon({ item }) {
+  const props = { size: 17, 'aria-hidden': true };
+  if (item.status === 'completed') {
+    return item.requires_teacher_review ? <TriangleAlert {...props} /> : <CircleCheck {...props} />;
+  }
+  if (item.status === 'failed') return <CircleX {...props} />;
+  return <CircleMinus {...props} />;
 }

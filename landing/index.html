@@ -1,0 +1,495 @@
+<!doctype html>
+<html lang="en" data-type="software" data-radius="soft" data-ground="sky" data-buttons="solid" data-motion>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Satyank: explainable grading software for teachers</title>
+<meta name="description" content="Satyank marks written answers against your rubric and course notes, cites the page behind each mark and runs offline on your own server.">
+<meta property="og:type" content="website">
+<meta property="og:title" content="Satyank: explainable grading software for teachers">
+<meta property="og:description" content="Marks by rubric criterion, with the page from your notes behind each one. Runs offline on your own server.">
+<meta property="og:image" content="share.jpg">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<meta name="theme-color" content="#ffffff">
+<!-- <link rel="canonical" href="https://[the client's domain]/"> -->
+<meta name="site-kind" content="software">
+<meta name="page-type" content="software">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Reddit+Sans:wght@400..700&family=JetBrains+Mono:wght@400..500&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="assets/system.css">
+<link rel="stylesheet" href="assets/ui/cards.css">
+<link rel="stylesheet" href="assets/motion/motion.css">
+<link rel="stylesheet" href="assets/backgrounds/backgrounds.css">
+<link rel="stylesheet" href="assets/layout/layout.css">
+<link rel="stylesheet" href="assets/icons/icon.css">
+<style>
+:root {
+  --p-bg: #ffffff; --p-surface: #f5f6f8; --p-ink: #111827; --p-muted: #4b5563;
+  --p-accent: #2b50d8; --p-accent-ink: #ffffff; --p-action: #2b50d8; --p-action-ink: #ffffff;
+  --p-inv-bg: #111827; --p-inv-surface: #1e2534; --p-inv-ink: #ffffff; --p-inv-muted: #9b9ea6;
+  --p-inv-accent: #ffffff; --p-inv-accent-ink: #111827; --p-inv-action: #ffffff; --p-inv-action-ink: #111827;
+  --font-display: "Reddit Sans", system-ui, sans-serif;
+  --font-text: "Reddit Sans", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+  --display-weight: 500;
+  --display-tracking: -0.03em;
+  --display-tracking-xl: -0.04em;
+}
+</style>
+<link rel="stylesheet" href="assets/ui/base.css">
+<link rel="stylesheet" href="assets/ui/window/fragment.css">
+<link rel="stylesheet" href="assets/ui/files/fragment.css">
+<link rel="stylesheet" href="assets/ui/checklist/fragment.css">
+<link rel="stylesheet" href="assets/ui/notify/fragment.css">
+<link rel="stylesheet" href="assets/ui/doc/fragment.css">
+<link rel="stylesheet" href="assets/ui/code/fragment.css">
+<link rel="stylesheet" href="assets/diagrams/diagram.css">
+<script>document.documentElement.classList.add('m-enter');setTimeout(()=>document.documentElement.classList.add('m-enter-done'),700)</script>
+<script src="assets/backgrounds/backgrounds.js"></script>
+<script>document.documentElement.classList.add('mo-js');setTimeout(()=>document.documentElement.classList.add('mo-safe'),2500)</script>
+<link rel="modulepreload" href="assets/moments/moments.js">
+<link rel="modulepreload" href="assets/moments/lib.js">
+<link rel="modulepreload" href="assets/moments/line-carries-colour/moment.js">
+<style>
+  /* the logo: Satyank's own mark from the app */
+  .brand-mark { width: 26px; height: 26px; flex: none; margin-right: var(--s-2); }
+  /* Reddit Sans rises above the kit's .86 line box: give the name its full height so nothing clips it */
+  .close__word { color: var(--ink); line-height: 1.08; flex-shrink: 0; }
+
+  /* hero window: the Grade screen of the app, light, on the mesh ground; CSS picture until the effect draws */
+  .hero__window { background:
+    radial-gradient(70% 90% at 18% 100%, #9fb4cc 0 30%, transparent 70%),
+    radial-gradient(60% 80% at 85% 10%, #d6e0e9 0 30%, transparent 70%),
+    linear-gradient(160deg, #c6d3df, #e3e9ef 60%, #c9d6e4); }
+  .sw { background: #fff; color: #111827; border-radius: 14px; box-shadow: 0 0 0 1px rgb(17 24 39 / .1), 0 24px 48px -24px rgb(17 24 39 / .35); overflow: hidden; font: 400 13px/1.45 var(--font-text); text-align: left; }
+  .sw__bar { display: flex; align-items: center; gap: 10px; height: 40px; padding: 0 14px; border-bottom: 1px solid #e6e8ec; color: #4b5563; }
+  .sw__bar b { color: #111827; font-weight: 500; }
+  .sw__bar .sp { flex: 1; }
+  .sw__dots { display: inline-flex; gap: 6px; } .sw__dots i { width: 9px; height: 9px; border-radius: 50%; background: #d1d5db; }
+  .sw__body { display: grid; grid-template-columns: 230px 1fr; min-height: 380px; }
+  .sw__list { border-right: 1px solid #e6e8ec; padding: 10px; display: grid; align-content: start; gap: 2px; background: #f9fafb; }
+  .sw__row { display: grid; grid-template-columns: 1fr auto; gap: 0 8px; padding: 8px 10px; border-radius: 8px; }
+  .sw__row.is-on { background: #eef2fd; box-shadow: inset 2px 0 0 #2b50d8; }
+  .sw__row b { font-weight: 500; } .sw__row span { color: #6b7280; grid-column: 1 / -1; }
+  .sw__row em { font-style: normal; font-weight: 500; font-variant-numeric: tabular-nums; }
+  .sw__main { padding: 16px 20px; display: grid; gap: 10px; align-content: start; }
+  .sw__q { margin: 0; padding: 10px 12px; border: 1px solid #e6e8ec; border-radius: 10px; color: #374151; }
+  .sw__q small { display: block; color: #6b7280; margin-bottom: 4px; font-size: 12px; }
+  .sw__tool { color: #4b5563; display: flex; align-items: center; gap: 8px; }
+  .sw__tool::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: #2b50d8; }
+  .sw__res { display: grid; gap: 6px; padding: 12px; border-radius: 10px; background: #f9fafb; border: 1px solid #e6e8ec; }
+  .sw__score { display: flex; align-items: baseline; gap: 10px; }
+  .sw__score strong { font-size: 20px; font-weight: 600; font-variant-numeric: tabular-nums; }
+  .sw__flag { font-size: 12px; font-weight: 500; color: #92400e; background: #fef3c7; border-radius: 99px; padding: 2px 8px; }
+  .sw__crit { display: flex; justify-content: space-between; gap: 12px; }
+  .sw__crit em { white-space: nowrap; font-style: normal; font-weight: 500; font-variant-numeric: tabular-nums; }
+  .sw__crit.is-off em { color: #b91c1c; }
+  .sw__fb { margin: 0; color: #374151; }
+  @media (max-width: 639px) { .sw__body { grid-template-columns: 1fr; } .sw__list, .sw__bar .sp ~ span, .sw__tool { display: none; } .sw__main { padding: 12px 14px; } }
+
+  /* app-frame (sections-library.md, the whole recipe) */
+  .app.ui { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); margin-top: var(--s-7); background: var(--u-bg); border: 1px solid var(--u-border); border-radius: var(--u-r); box-shadow: var(--u-shadow); }
+  .app > .app__pane { position: relative; min-width: 0; min-height: 0; overflow: hidden; }
+  .app > .app__pane + .app__pane { border-left: 1px solid var(--u-line); }
+  .app > .app__pane > .ui-panel { width: 100%; border: 0; border-radius: 0; box-shadow: none; }
+  .app > .app__pane::after { content: ""; position: absolute; inset: auto 0 0 0; height: 64px; background: linear-gradient(transparent, var(--u-bg)); pointer-events: none; }
+  @media (min-width: 1024px) and (max-width: 1279px) { .app.ui { grid-template-columns: minmax(0, 4fr) minmax(0, 8fr); } }
+  @media (max-width: 1023px) {
+    .app.ui { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
+    .app > .app__pane--list { max-height: 252px; }
+    .app > .app__pane--list::after { display: none; }
+    .app .ui-win__side { display: none; }
+    .app .ui-win__body { grid-template-columns: minmax(0, 1fr); }
+    .app > .app__pane + .app__pane { border-left: 0; border-top: 1px solid var(--u-line); }
+  }
+  @media (max-width: 639px) {
+    .app.ui { grid-template-rows: minmax(0, 1fr); }
+    .app > .app__pane--list { display: none; }
+    .app > .app__pane + .app__pane { border-top: 0; }
+  }
+  /* the open answer: Satyank's own detail pane, written from the app's screen */
+  .gd { padding: 18px 22px; display: grid; gap: 14px; align-content: start; font: 400 13px/1.5 var(--font-text); color: var(--u-ink); }
+  .gd__head { display: flex; align-items: center; gap: 12px; }
+  .gd__head b { font-weight: 500; } .gd__head span { color: var(--u-soft); }
+  .gd__head .ui-spacer { flex: 1; }
+  .gd__score { display: grid; gap: 6px; }
+  .gd__score strong { font-size: 26px; font-weight: 600; letter-spacing: -0.02em; font-variant-numeric: tabular-nums; }
+  .gd__bar { height: 6px; border-radius: 99px; background: var(--u-fill-2); overflow: hidden; } .gd__bar i { display: block; height: 100%; width: 70%; background: #b45309; }
+  .gd__flag { justify-self: start; font-size: 12px; font-weight: 500; color: #92400e; background: #fef3c7; border-radius: 99px; padding: 2px 9px; }
+  .gd__crit { display: grid; gap: 4px; padding-top: 12px; border-top: 1px solid var(--u-line); }
+  .gd__crit b { font-weight: 500; } .gd__crit b em { font-style: normal; font-variant-numeric: tabular-nums; color: #15803d; }
+  .gd__crit.is-off b em { color: #b91c1c; }
+  .gd__crit p { margin: 0; color: var(--u-soft); }
+  .gd__crit .gd__note { margin: 2px 0 0; padding: 8px 10px; border-radius: 8px; background: #fef2f2; color: #991b1b; }
+  .gd__cite { color: var(--u-soft); font-size: 12px; }
+
+  /* steps: one panel height for the four */
+  #how .panel { --p-h: 300px; }
+  @media (max-width: 639px) { #how .panel { --p-h: 168px; } }
+  #how .card h3 { display: flex; align-items: center; gap: var(--s-3); }
+  @media (min-width: 1024px) { #evidence .frame, #install .frame { aspect-ratio: auto; height: min(660px, calc(100svh - var(--nav) - var(--padt) - var(--padb))); } }
+  .facts { list-style: none; margin-bottom: 0; padding: 0; display: grid; gap: var(--s-3); }
+  .q-files { display: flex; flex-wrap: wrap; gap: var(--s-3); margin-top: var(--s-5); }
+  #how .panel.is-dg { --ground-bg: #d6e0e9; }
+  @media (max-width: 1023px) { #evidence .frame, #install .frame { margin-top: var(--s-7); } }
+  @media (max-width: 639px) { #how .panel.is-dg { --p-h: 252px; } }
+  /* a phone wraps a long command under its line number instead of cutting it */
+  @media (max-width: 639px) { #install .ui-code__ln { white-space: pre-wrap; overflow-wrap: anywhere; } }
+</style>
+</head>
+<body>
+<!-- type: software
+     deal: hero centred, nav nav-centre (dealt nav-cards; no photographs for its cards, dealt again as nav-centre), close close-word,
+           footer footer-columns, rhythm space, buttons solid, mark wordmark (Satyank's own mark from the app replaces it),
+           palette: the client's own colours through start.mjs brand (white, ink #111827, accent #2b50d8 from the app), type reddit,
+           radius soft, lit ground sky, effect gradient-mesh in the hero window, card panels on the lit ground plain
+     moments: line-carries-colour on #privacy (ground-surface) -->
+
+<header class="nav nav--centre">
+  <div class="wrap nav__bar">
+    <a class="skip-link" href="#top">Skip to content</a>
+    <a class="nav__logo" href="#top"><svg class="brand-mark" viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="9" fill="#2b50d8"/><path d="M9 16.5l4.5 4.5L23 11.5" fill="none" stroke="#fff" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/></svg>Satyank</a>
+    <nav class="nav__links" aria-label="Main">
+      <div class="nav__item">
+        <a class="nav__link" href="#product">Product <svg class="chev" viewBox="0 0 12 12" aria-hidden="true"><path d="M3 4.5l3 3 3-3" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg></a>
+        <div class="nav__menu">
+          <div class="wrap grid">
+            <div class="menu-col span-3">
+              <p class="t-label">Grading</p>
+              <a href="#product">Batch results<span>Every answer, marked by criterion</span></a>
+              <a href="#evidence">Cited passages<span>The page behind each mark</span></a>
+            </div>
+            <div class="menu-col span-3">
+              <p class="t-label">Setup</p>
+              <a href="#how">Rubrics<span>Typed in or read from a scheme</span></a>
+              <a href="#install">Install<span>Python, Node.js and Ollama</span></a>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div class="nav__item"><a class="nav__link" href="#how">Steps</a></div>
+      <div class="nav__item"><a class="nav__link" href="#evidence">Evidence</a></div>
+      <div class="nav__item"><a class="nav__link" href="#privacy">Privacy</a></div>
+      <div class="nav__item"><a class="nav__link" href="#questions">Questions</a></div>
+    </nav>
+    <div class="nav__actions">
+      <a class="btn btn--primary" href="#install">Install Satyank</a>
+    </div>
+    <button class="nav__toggle" type="button" aria-expanded="false" aria-label="Menu">
+      <svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true"><path d="M2 5h14M2 13h14" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+    </button>
+  </div>
+</header>
+
+<main id="top">
+  <section class="hero hero--centred" data-enter aria-labelledby="hero-h">
+    <div class="wrap"><div class="hero-text">
+      <div class="hero__c">
+        <a class="pill" href="#product"><span>Grades ZIP batches of up to 50 answers</span><span class="muted">See a batch</span></a>
+        <h1 id="hero-h">Explainable grading for teachers</h1>
+        <p class="hero__lead">Marks answers against your rubric, cites the page in your notes behind each mark and runs offline.</p>
+        <div class="btn-row"><a class="btn btn--primary" href="#install">Install Satyank</a><a class="btn btn--secondary" href="#how">See how it works</a></div>
+      </div>
+      <div class="hero__window" data-fx="gradient-mesh" data-fx-seed="41" data-fx-palette='{"bg":"#c6d3df","surface":"#d6e0e9","ink":"#25303a","accent":"#3f6a92"}' data-fx-params='{"speed":0.04}' role="img" aria-label="Satyank grading answer 14 of a biology batch: 7 of 10 marks, flagged for review because one criterion contradicts the course notes on page 112">
+        <div class="ly-piece sw" aria-hidden="true">
+          <div class="sw__bar"><span class="sw__dots"><i></i><i></i><i></i></span><span>Grade answers / <b>answers-11B.zip</b></span><span class="sp"></span><span>Biology, question 2</span></div>
+          <div class="sw__body">
+            <div class="sw__list">
+              <div class="sw__row is-on"><b>Roll 14</b><em>7 / 10</em><span>answer-14.pdf</span></div>
+              <div class="sw__row"><b>Roll 15</b><em>9 / 10</em><span>answer-15.docx</span></div>
+              <div class="sw__row"><b>Roll 16</b><em>6.5 / 10</em><span>answer-16.pdf</span></div>
+              <div class="sw__row"><b>Roll 17</b><em>10 / 10</em><span>answer-17.txt</span></div>
+            </div>
+            <div class="sw__main" data-ly-steps="900">
+              <p class="sw__q"><small>answer-14.pdf</small>The light reaction splits carbon dioxide, and that is where the oxygen comes from…</p>
+              <div class="sw__tool" data-step>Checking 3 criteria against Biology notes.pdf</div>
+              <div class="sw__res" data-step>
+                <div class="sw__score"><strong>7 / 10</strong><span class="sw__flag">Needs review</span></div>
+                <div class="sw__crit"><span>Explains the light reaction</span><em>4 / 4</em></div>
+                <div class="sw__crit is-off"><span>Source of the oxygen · contradicts page 112</span><em>0 / 3</em></div>
+              </div>
+              <p class="sw__fb" data-step>Feedback: check where the oxygen comes from. Your notes trace it to water.</p>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div></div>
+  </section>
+
+  <section class="section" id="product" aria-labelledby="product-h">
+    <div class="wrap">
+      <div class="grid">
+        <h2 class="span-5" id="product-h">Batch grading, every answer marked by criterion</h2>
+        <div class="span-6 start-7 stack-4">
+          <p class="muted">Satyank works down the batch on the left. Open any answer to read its marks, the reason for each and the page it was checked against.</p>
+          <p><a class="link" href="#questions">Read the questions</a></p>
+        </div>
+      </div>
+      <div class="ui app fill" role="img" aria-label="Satyank's results window: a ZIP batch of biology answers being graded on the left, and answer 14 open on the right with its marks for three criteria" data-ui-pause-host>
+        <div class="app__pane app__pane--list" data-ui-loop>
+          <div class="ui ui-panel ui-win" data-ui="window" data-open="Queued" data-work="Grading" data-done="Graded">
+            <div class="ui-win__bar">
+              <span class="ui-dots" aria-hidden="true"><i></i><i></i><i></i></span>
+              <span class="ui-win__crumb">Batches <i>/</i> <b>answers-11B.zip</b></span>
+              <span class="ui-spacer"></span>
+              <span class="ui-win__search" aria-hidden="true"><svg class="ui-icon" viewBox="0 0 16 16"><circle cx="7" cy="7" r="4.5"/><path d="m10.5 10.5 3 3"/></svg><span class="ui-win__ph">Search</span><span class="ui-kbd">/</span></span>
+            </div>
+            <div class="ui-win__body">
+              <nav class="ui-win__side" aria-hidden="true">
+                <span class="ui-win__nav is-on"><svg class="ui-icon" viewBox="0 0 16 16"><path d="M2.5 9h3l1 1.5h3l1-1.5h3"/><path d="M2.5 9 4 3.5h8L13.5 9v3.5h-11z"/></svg>All<em>50</em></span>
+                <span class="ui-win__nav"><svg class="ui-icon" viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.5"/><path d="M8 5v3.5M8 10.8v.2"/></svg>Review<em>4</em></span>
+                <span class="ui-win__nav"><svg class="ui-icon" viewBox="0 0 16 16"><path d="m3.5 8.4 2.8 2.8 6.2-6.4"/></svg>Graded<em>41</em></span>
+                <span class="ui-win__nav"><svg class="ui-icon" viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.5"/><path d="M8 5v3l2 1.5"/></svg>Queued<em>5</em></span>
+                <span class="ui-win__label">Assessments</span>
+                <span class="ui-win__nav"><span class="ui-win__hash">#</span>Biology</span>
+                <span class="ui-win__nav"><span class="ui-win__hash">#</span>Physics</span>
+              </nav>
+              <div class="ui-win__main">
+                <div class="ui-win__cols" aria-hidden="true"><span>Student</span><span>File</span><span>Status</span><span>Mark</span></div>
+                <ul class="ui-win__rows">
+                  <li class="ui-win__row" data-row><span class="ui-avatar" data-tone="1">14</span><span class="ui-win__who">Roll 14</span><span class="ui-win__sub">answer-14.pdf</span><span class="ui-win__st is-you" data-st>Needs review</span><span class="ui-win__age">7</span></li>
+                  <li class="ui-win__row" data-row><span class="ui-avatar" data-tone="3">15</span><span class="ui-win__who">Roll 15</span><span class="ui-win__sub">answer-15.docx</span><span class="ui-win__st is-done" data-st>Graded</span><span class="ui-win__age">9</span></li>
+                  <li class="ui-win__row" data-row><span class="ui-avatar" data-tone="4">16</span><span class="ui-win__who">Roll 16</span><span class="ui-win__sub">answer-16.pdf</span><span class="ui-win__st is-done" data-st>Graded</span><span class="ui-win__age">6.5</span></li>
+                  <li class="ui-win__row" data-row><span class="ui-avatar" data-tone="2">17</span><span class="ui-win__who">Roll 17</span><span class="ui-win__sub">answer-17.txt</span><span class="ui-win__st is-done" data-st>Graded</span><span class="ui-win__age">10</span></li>
+                  <li class="ui-win__row" data-row><span class="ui-avatar" data-tone="5">18</span><span class="ui-win__who">Roll 18</span><span class="ui-win__sub">answer-18.pdf</span><span class="ui-win__st" data-st>Queued</span><span class="ui-win__age">–</span></li>
+                  <li class="ui-win__row" data-row><span class="ui-avatar" data-tone="1">19</span><span class="ui-win__who">Roll 19</span><span class="ui-win__sub">answer-19.docx</span><span class="ui-win__st" data-st>Queued</span><span class="ui-win__age">–</span></li>
+                  <li class="ui-win__row" data-row><span class="ui-avatar" data-tone="3">20</span><span class="ui-win__who">Roll 20</span><span class="ui-win__sub">answer-20.pdf</span><span class="ui-win__st" data-st>Queued</span><span class="ui-win__age">–</span></li>
+                  <li class="ui-win__row" data-row><span class="ui-avatar" data-tone="4">21</span><span class="ui-win__who">Roll 21</span><span class="ui-win__sub">answer-21.pdf</span><span class="ui-win__st" data-st>Queued</span><span class="ui-win__age">–</span></li>
+                  <li class="ui-win__row" data-row><span class="ui-avatar" data-tone="2">22</span><span class="ui-win__who">Roll 22</span><span class="ui-win__sub">answer-22.txt</span><span class="ui-win__st" data-st>Queued</span><span class="ui-win__age">–</span></li>
+                </ul>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div class="app__pane app__pane--open">
+          <div class="gd">
+            <div class="gd__head"><b>Roll 14</b><span>answer-14.pdf</span><span class="ui-spacer"></span><span>14 of 50</span></div>
+            <div class="gd__score"><strong>7 / 10</strong><div class="gd__bar"><i></i></div><span class="gd__flag">Needs review</span></div>
+            <div class="gd__crit"><b>Names the inputs: <em>3 / 3</em></b><p>Names light, water and carbon dioxide as what the leaf takes in.</p><span class="gd__cite">Biology notes.pdf, page 108</span></div>
+            <div class="gd__crit"><b>Explains the light reaction: <em>4 / 4</em></b><p>Describes light energy being captured in the chloroplast and stored for the next stage.</p><span class="gd__cite">Biology notes.pdf, page 112</span></div>
+            <div class="gd__crit is-off"><b>Source of the oxygen: <em>0 / 3</em></b><p>The answer says the oxygen comes from carbon dioxide.</p><p class="gd__note">Contradicts the notes: the oxygen released comes from water.</p><span class="gd__cite">Biology notes.pdf, page 112</span></div>
+            <div class="gd__crit"><b>Feedback</b><p>Your account of the light reaction is clear. Check where the oxygen comes from: the notes trace it to the water molecule, not to carbon dioxide.</p></div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="section g2" id="how" aria-labelledby="how-h">
+    <div class="wrap">
+      <div class="group">
+        <div class="section-head">
+          <h2 id="how-h">Four steps from course notes to gradebook. <span class="muted">The first two happen once per assessment.</span></h2>
+        </div>
+        <div class="grid">
+          <article class="card card--row card--open span-6 m-nolift">
+            <h3><span class="step-num">1</span>Add your reference material</h3>
+            <p>Upload textbooks, lecture notes and past solutions as PDF, Word or text. Emails and student IDs are removed first.</p>
+            <div class="panel">
+              <div class="stage stage--fade-br"><div class="at-corner wide" style="--w:680px;--ax:32px;--ay:40px">
+                <div class="ui ui-files" data-ui="files" data-reading="Indexing {n} of {total}">
+                  <div class="ui-files__status"><span class="ui-dot"></span><span data-files-status>8 files indexed</span></div>
+                  <ul class="ui-files__grid">
+                    <li class="ui-file is-done"><span class="ui-file__icon"><img loading="lazy" data-icon="pdf" src="assets/icons/pdf.svg" alt="" width="24" height="24"></span><span class="ui-file__name">Biology notes.pdf</span><span class="ui-file__kind">212 pages</span><span class="ui-file__bar"><i></i></span><span class="ui-file__check"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4.5 8.2 2.3 2.3 4.7-5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg></span></li>
+                    <li class="ui-file is-done"><span class="ui-file__icon"><img loading="lazy" data-icon="docx" src="assets/icons/docx.svg" alt="" width="24" height="24"></span><span class="ui-file__name">Past solutions.docx</span><span class="ui-file__kind">Word</span><span class="ui-file__bar"><i></i></span><span class="ui-file__check"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4.5 8.2 2.3 2.3 4.7-5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg></span></li>
+                    <li class="ui-file is-done"><span class="ui-file__icon"><img loading="lazy" data-icon="pdf" src="assets/icons/pdf.svg" alt="" width="24" height="24"></span><span class="ui-file__name">Lecture 9.pdf</span><span class="ui-file__kind">38 pages</span><span class="ui-file__bar"><i></i></span><span class="ui-file__check"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4.5 8.2 2.3 2.3 4.7-5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg></span></li>
+                    <li class="ui-file is-done"><span class="ui-file__icon"><img loading="lazy" data-icon="txt" src="assets/icons/txt.svg" alt="" width="24" height="24"></span><span class="ui-file__name">Chapter 6.txt</span><span class="ui-file__kind">Text</span><span class="ui-file__bar"><i></i></span><span class="ui-file__check"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4.5 8.2 2.3 2.3 4.7-5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg></span></li>
+                    <li class="ui-file is-done"><span class="ui-file__icon"><img loading="lazy" data-icon="pdf" src="assets/icons/pdf.svg" alt="" width="24" height="24"></span><span class="ui-file__name">Lab manual.pdf</span><span class="ui-file__kind">64 pages</span><span class="ui-file__bar"><i></i></span><span class="ui-file__check"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4.5 8.2 2.3 2.3 4.7-5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg></span></li>
+                    <li class="ui-file is-done"><span class="ui-file__icon"><img loading="lazy" data-icon="docx" src="assets/icons/docx.svg" alt="" width="24" height="24"></span><span class="ui-file__name">Marking guide.docx</span><span class="ui-file__kind">Word</span><span class="ui-file__bar"><i></i></span><span class="ui-file__check"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4.5 8.2 2.3 2.3 4.7-5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg></span></li>
+                    <li class="ui-file is-done"><span class="ui-file__icon"><img loading="lazy" data-icon="pdf" src="assets/icons/pdf.svg" alt="" width="24" height="24"></span><span class="ui-file__name">Lecture 10.pdf</span><span class="ui-file__kind">41 pages</span><span class="ui-file__bar"><i></i></span><span class="ui-file__check"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4.5 8.2 2.3 2.3 4.7-5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg></span></li>
+                    <li class="ui-file is-done"><span class="ui-file__icon"><img loading="lazy" data-icon="txt" src="assets/icons/txt.svg" alt="" width="24" height="24"></span><span class="ui-file__name">Glossary.txt</span><span class="ui-file__kind">Text</span><span class="ui-file__bar"><i></i></span><span class="ui-file__check"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4.5 8.2 2.3 2.3 4.7-5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg></span></li>
+                  </ul>
+                </div>
+              </div></div>
+            </div>
+          </article>
+          <article class="card card--row card--open span-6 m-nolift">
+            <h3><span class="step-num">2</span>Write the rubric or import it</h3>
+            <p>Type each question and its criteria, or upload a marking scheme and Satyank fills them in.</p>
+            <div class="panel">
+              <div class="stage stage--fade-b"><div class="at-rise fit" style="--fit-max:340px;--ax:max(24px, 50% - 170px);--ay:40px">
+                <div class="ui ui-panel ui-checks" data-ui="checklist">
+                  <div class="ui-checks__head"><div class="ui-title">Question 2, 10 marks</div><span class="ui-spacer"></span><div class="ui-meta" data-checks-count>3 of 4</div></div>
+                  <div class="ui-checks__bar"><i data-checks-bar style="--k:0.75"></i></div>
+                  <ul class="ui-checks__list">
+                    <li class="ui-check is-done"><span class="ui-check__box"><svg viewBox="0 0 16 16"><path d="m4.5 8.2 2.3 2.3 4.7-5"/></svg></span><span class="ui-check__label">Names the inputs, 3 marks</span></li>
+                    <li class="ui-check is-done"><span class="ui-check__box"><svg viewBox="0 0 16 16"><path d="m4.5 8.2 2.3 2.3 4.7-5"/></svg></span><span class="ui-check__label">Explains the light reaction, 4 marks</span></li>
+                    <li class="ui-check is-done"><span class="ui-check__box"><svg viewBox="0 0 16 16"><path d="m4.5 8.2 2.3 2.3 4.7-5"/></svg></span><span class="ui-check__label">Source of the oxygen, 3 marks</span></li>
+                    <li class="ui-check"><span class="ui-check__box"><svg viewBox="0 0 16 16"><path d="m4.5 8.2 2.3 2.3 4.7-5"/></svg></span><span class="ui-check__label">Model answer added</span></li>
+                  </ul>
+                </div>
+              </div></div>
+            </div>
+          </article>
+        </div>
+      </div>
+      <div class="grid">
+        <article class="card card--row card--open span-6 m-nolift">
+          <h3><span class="step-num">3</span>Grade one answer or a ZIP batch</h3>
+          <p>Paste text, upload a file, or send a ZIP of up to 50 answers and watch each one finish.</p>
+          <div class="panel is-dg">
+            <div class="dg" data-diagram data-dg-still><script type="application/json">{"layout":"lanes","size":"card","alt":"A ZIP of 50 answers goes into Satyank, which returns marks by criterion, cited passages and a CSV gradebook.","input":{"label":"answers.zip","icon":"zip","sub":"50 files"},"core":{"label":"Satyank","icon":"ui:server"},"lanes":[{"label":"Marks","icon":"ui:list-checks","done":true,"sub":"By criterion"},{"label":"Citations","icon":"ui:file-check","done":true,"sub":"With pages"},{"label":"Gradebook","icon":"ui:download","done":true,"sub":"CSV file"}]}</script></div>
+          </div>
+        </article>
+        <article class="card card--row card--open span-6 m-nolift">
+          <h3><span class="step-num">4</span>Review the flagged marks</h3>
+          <p>Answers that contradict your notes are marked Needs review, so you read those first.</p>
+          <div class="panel">
+            <div class="stage stage--fade-b"><div class="at-rise fit" style="--fit-max:380px;--ax:max(24px, 50% - 190px);--ay:calc(100% - 180px);--ay-sm:calc(100% - 180px)">
+              <div class="ui ui-notify" data-ui="notify">
+                <ul class="ui-notify__list" data-notify-list>
+                  <li class="ui-note"><span class="ui-note__ico"><svg class="ui-icon" viewBox="0 0 16 16"><path d="M8 3 14 13H2z"/><path d="M8 7v2.5M8 11.2v.2"/></svg></span><span class="ui-note__text"><span class="ui-note__title">Roll 22 needs review<time>now</time></span><span class="ui-note__body">Contradicts page 112</span></span><span class="ui-btn ui-btn--sm ui-note__btn">Open</span></li>
+                  <li class="ui-note"><span class="ui-note__ico"><svg class="ui-icon" viewBox="0 0 16 16"><path d="m3.5 8.4 2.8 2.8 6.2-6.4"/></svg></span><span class="ui-note__text"><span class="ui-note__title">Roll 21 graded<time>1m</time></span><span class="ui-note__body">8.5 of 10, no flags</span></span></li>
+                  <li class="ui-note"><span class="ui-note__ico"><svg class="ui-icon" viewBox="0 0 16 16"><path d="m3.5 8.4 2.8 2.8 6.2-6.4"/></svg></span><span class="ui-note__text"><span class="ui-note__title">Roll 20 graded<time>1m</time></span><span class="ui-note__body">9 of 10, no flags</span></span></li>
+                </ul>
+              </div>
+            </div></div>
+          </div>
+        </article>
+      </div>
+    </div>
+  </section>
+
+  <section class="section" id="evidence" aria-labelledby="evidence-h">
+    <div class="wrap">
+      <div class="grid">
+        <div class="span-5 stack-5">
+          <h2 id="evidence-h">Shows the page behind every mark</h2>
+          <p class="t-lead">Each criterion is checked against passages from your own material. Where an answer contradicts them, Satyank marks the sentence and names the page.</p>
+          <ul class="facts">
+            <li>Passages cited with their page numbers</li>
+            <li>Off-topic and skipped answers score zero</li>
+            <li>Tables in your notes are read row by row</li>
+          </ul>
+        </div>
+        <div class="frame frame--split frame--lit span-6 start-7" role="img" aria-label="A student answer in Satyank with the sentence about oxygen marked as contradicting Biology notes, page 112">
+          <div class="stage stage--fade-b"><div class="at-corner to-edge" style="--ax:40px;--ay:40px" data-ui-loop>
+            <div class="ui ui-doc" data-ui="doc">
+              <article class="ui-doc__page">
+                <div class="ui-doc__label">answer-14.pdf, question 2</div>
+                <div class="ui-doc__title">How a leaf makes food</div>
+                <div class="ui-doc__text">The leaf takes in light, water and carbon dioxide. Light energy is captured in the chloroplast and stored for the next stage.</div>
+                <div class="ui-doc__text">The sugar made in the second stage is used for growth or stored as starch.</div>
+                <div class="ui-doc__text"><mark class="ui-doc__mark is-on">The light reaction splits carbon dioxide</mark>, and that is where the oxygen comes from.</div>
+              </article>
+              <aside class="ui-doc__note ui-panel is-on" aria-live="polite">
+                <div class="ui-doc__kind"><span class="ui-doc__dot"></span><span data-doc-kind>Contradicts</span></div>
+                <div class="ui-doc__msg" data-doc-msg>The notes say the oxygen comes from water.</div>
+                <div class="ui-doc__where" data-doc-where>Biology notes.pdf, page 112</div>
+              </aside>
+            </div>
+          </div></div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="section ground-surface" id="privacy" aria-labelledby="privacy-h" data-moment="line-carries-colour" data-moment-opts='{"from": "base"}'>
+    <div class="wrap">
+      <div class="section-head">
+        <h2 id="privacy-h">Satyank stays on your server. <span class="muted">Student work never goes to the internet.</span></h2>
+        <p>The language models, the database and the answers all live on one machine you run. Emails, phone numbers and student IDs are removed before anything is stored.</p>
+      </div>
+      <div class="frame fill" data-visual>
+        <div class="dg" data-diagram><script type="application/json">{"layout":"hub","size":"band","alt":"Satyank runs on your school server together with Ollama, Hugging Face models, Chroma, FastAPI and Python, with no connection out.","center":{"label":"Your server","icon":"ui:server"},"spokes":[{"label":"Ollama","icon":"ollama"},{"label":"Hugging Face models","icon":"hugging-face"},{"label":"Chroma","icon":"chroma"},{"label":"FastAPI","icon":"fastapi"},{"label":"Python","icon":"python"}]}</script></div>
+      </div>
+    </div>
+  </section>
+
+  <section class="section" id="install" aria-labelledby="install-h">
+    <div class="wrap">
+      <div class="grid">
+        <div class="span-5 stack-5">
+          <h2 id="install-h">Install Satyank on a school server</h2>
+          <p class="t-lead">Start the grading server, then the app, and open it in a browser on the same machine.</p>
+          <ul class="facts">
+            <li>Python 3.10 or later</li>
+            <li>Node.js 18 or later</li>
+            <li>Ollama with Llama 3.2 pulled</li>
+          </ul>
+        </div>
+        <div class="frame frame--split frame--lit span-6 start-7" role="img" aria-label="The commands that install and start Satyank, and the setting that keeps it offline">
+          <div class="stage stage--fade-b"><div class="at-corner to-edge" style="--ax:40px;--ay:40px">
+            <div class="ui ui-panel ui-code" data-ui="code">
+              <div class="ui-code__tabs"><span class="ui-code__tab is-on"><i class="ui-code__lang">SH</i>install.sh</span><span class="ui-spacer"></span></div>
+              <pre class="ui-code__pre"><code><span class="ui-code__ln" data-n="1"><span class="c"># the feedback model</span></span>
+<span class="ui-code__ln" data-n="2"><span class="f">ollama</span> pull llama3.2:latest</span>
+<span class="ui-code__ln" data-n="3"><span class="c"># grading server, port 8000</span></span>
+<span class="ui-code__ln" data-n="4"><span class="f">pip</span> install -r requirements.txt</span>
+<span class="ui-code__ln" data-n="5"><span class="f">cp</span> .env.example .env</span>
+<span class="ui-code__ln is-mark" data-n="6"><span class="f">python</span> -m uvicorn backend.app.main:app</span>
+<span class="ui-code__ln" data-n="7"><span class="c"># the app, port 5173</span></span>
+<span class="ui-code__ln" data-n="8"><span class="k">cd</span> frontend &amp;&amp; <span class="f">npm</span> install</span>
+<span class="ui-code__ln" data-n="9"><span class="f">npm</span> run dev</span>
+<span class="ui-code__ln" data-n="10"><span class="c"># later runs, offline</span></span>
+<span class="ui-code__ln" data-n="11"><span class="k">export</span> HF_HUB_OFFLINE=<span class="n">1</span></span>
+<span class="ui-code__ln" data-n="12"><span class="f">python</span> -m uvicorn backend.app.main:app</span></code></pre>
+              <div class="ui-code__hint" data-code-hint><span class="ui-dot"></span><span data-code-text>Offline once the models are downloaded.</span></div>
+            </div>
+          </div></div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="section" id="questions" aria-labelledby="questions-h">
+    <div class="wrap">
+      <div class="grid">
+        <div class="span-5 stack-4">
+          <h2 id="questions-h">Questions</h2>
+          <p class="muted">What teachers ask before they grade a first batch.</p>
+          <div class="q-files" role="img" aria-label="Satyank grades PDF, Word, text and ZIP files">
+            <span class="ic-tile ic-tile--56"><img loading="lazy" class="ic" data-icon="pdf" src="assets/icons/pdf.svg" alt="" width="34" height="34"></span>
+            <span class="ic-tile ic-tile--56"><img loading="lazy" class="ic" data-icon="docx" src="assets/icons/docx.svg" alt="" width="34" height="34"></span>
+            <span class="ic-tile ic-tile--56"><img loading="lazy" class="ic" data-icon="txt" src="assets/icons/txt.svg" alt="" width="34" height="34"></span>
+            <span class="ic-tile ic-tile--56"><img loading="lazy" class="ic" data-icon="zip" src="assets/icons/zip.svg" alt="" width="34" height="34"></span>
+          </div>
+        </div>
+        <div class="faq span-6 start-7">
+          <div class="faq__item"><h3>Does Satyank need the internet?</h3><p>Only to download its models once. After that it grades with no connection.</p></div>
+          <div class="faq__item"><h3>Which files can Satyank grade?</h3><p>PDF, Word and text files, pasted text, and ZIPs of up to 50 answers.</p></div>
+          <div class="faq__item"><h3>How does Satyank decide a mark?</h3><p>It checks each criterion against the answer and your material, and flags contradictions for review.</p></div>
+          <div class="faq__item"><h3>Who writes Satyank&rsquo;s feedback?</h3><p>Llama 3.2, running locally in Ollama. Switch it off to grade for scores only.</p></div>
+          <div class="faq__item"><h3>Can Satyank grade a paper with several questions?</h3><p>Yes. It splits each answer by labels such as Q1 or Part A and marks every part on its own.</p></div>
+          <div class="faq__item"><h3>Can Satyank&rsquo;s marks go into a spreadsheet?</h3><p>Yes. Each batch has a CSV gradebook with a mark for each criterion.</p></div>
+        </div>
+      </div>
+    </div>
+  </section>
+</main>
+
+<footer class="footer closing" id="contact" aria-labelledby="close-h">
+  <div class="wrap">
+    <div class="closing__cta close--word">
+      <div class="section-head--split">
+        <div><h2 id="close-h">Grade on your own server</h2><p class="t-lead">Python, Node.js and Ollama are all it needs.</p></div>
+        <a class="btn btn--primary" href="#install">Install Satyank<svg class="m-arrow" viewBox="0 0 12 12" aria-hidden="true"><path class="m-arrow__stem" d="M1 6h8"/><path class="m-arrow__head" d="M4.5 2.5 8 6l-3.5 3.5"/></svg></a>
+      </div>
+      <p class="close__word" aria-hidden="true">Satyank</p>
+    </div>
+    <div class="closing__links">
+      <div class="grid">
+        <div class="span-6 stack-4">
+          <p class="footer__lede">Explainable grading, run on your own server.</p>
+        </div>
+        <div class="span-2 footer__col"><h3>Product</h3><ul><li><a href="#product">Batch results</a></li><li><a href="#how">Steps</a></li></ul></div>
+        <div class="span-2 footer__col"><h3>Marking</h3><ul><li><a href="#evidence">Evidence</a></li><li><a href="#privacy">Privacy</a></li></ul></div>
+        <div class="span-2 footer__col"><h3>Setup</h3><ul><li><a href="#install">Install</a></li><li><a href="#questions">Questions</a></li></ul></div>
+      </div>
+      <div class="footer__legal">
+        <span>&copy; 2026 Satyank</span>
+        <div class="socials"></div>
+        <span>Product names and logos are trademarks of their owners.</span>
+      </div>
+    </div>
+  </div>
+</footer>
+
+<script type="module" src="assets/system.js"></script>
+<script type="module" src="assets/motion/motion.js"></script>
+<script type="module" src="assets/layout/layout.js"></script>
+<script type="module" src="assets/diagrams/mount.js"></script>
+</body>
+</html>

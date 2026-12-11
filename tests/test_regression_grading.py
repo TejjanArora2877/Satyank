@@ -627,14 +627,17 @@ def test_reference_materials_labelled_as_rubric_context_not_student_proof(mbl_as
 
     assert data["total_score"] == 0.0
 
-    # Verify frontend ResultsReview.jsx includes explicit context disclaimer
+    # The results screen shows a grade through the shared GradeDetail component, which labels the
+    # retrieved passages as reference context, not proof, and adds a note on low or zero scores.
     from pathlib import Path
-    results_review_path = Path("frontend/src/components/ResultsReview.jsx")
-    jsx_content = results_review_path.read_text(encoding="utf-8")
+    results_review = Path("frontend/src/components/ResultsReview.jsx").read_text(encoding="utf-8")
+    grade_detail = Path("frontend/src/components/ui/GradeDetail.jsx").read_text(encoding="utf-8")
 
-    assert "Retrieved Institutional Reference Materials" in jsx_content
-    assert "reference context" in jsx_content.lower()
-    assert "not proof" in jsx_content.lower()
+    assert "<GradeDetail" in results_review
+    assert "Reference passages used" in grade_detail
+    assert "reference context" in grade_detail.lower()
+    assert "not proof" in grade_detail.lower()
+    assert "lowOrIrrelevant" in grade_detail
 
 # 16. Student A NLP applications feedback never claims machine translation is missing or needed, nor suggests extra tasks
 def test_student_a_nlp_feedback_never_claims_machine_translation_missing(mbl_assessment_fixture):
@@ -752,20 +755,21 @@ def test_results_layout_full_width_and_two_column_grid():
     css_content = css_path.read_text(encoding="utf-8")
     jsx_content = jsx_path.read_text(encoding="utf-8")
 
-    # CSS assertions
-    assert ".results-container" in css_content
-    assert "max-width: 100%" in css_content
-    assert ".criteria-results-grid" in css_content
-    assert "repeat(2, minmax(0, 1fr))" in css_content
-    assert ".results-text-full" in css_content
-    assert "max-width: none !important" in css_content
-    assert ".feedback-panel" in css_content
+    # Results are a list beside a detail card. The detail column takes the remaining width and may
+    # shrink below its content (minmax(0, 1fr)), so long feedback never pushes the page sideways;
+    # a narrow window stacks the two.
+    assert ".split {" in css_content
+    assert "grid-template-columns: minmax(290px, 360px) minmax(0, 1fr)" in css_content
+    assert ".split { grid-template-columns: minmax(0, 1fr); }" in css_content
+    assert ".detail-card {" in css_content
 
-    # JSX assertions
-    assert 'className="criteria-results-grid"' in jsx_content
-    assert 'className="criterion-result-card"' in jsx_content
-    assert 'className="results-container"' in jsx_content
-    assert 'className="results-text-full"' in jsx_content
+    # The student's answer and the criterion names wrap instead of overflowing.
+    assert ".answer-text {" in css_content
+    assert "overflow-wrap: anywhere" in css_content
+
+    assert 'className="split"' in jsx_content
+    assert 'className="card detail-card"' in jsx_content
+    assert 'className="answer-text"' in jsx_content
 
 # 20. Student D contradictory answer: all criteria contradicted and total score strictly zero
 def test_student_d_contradictions_and_zero_credit(mbl_assessment_fixture):
