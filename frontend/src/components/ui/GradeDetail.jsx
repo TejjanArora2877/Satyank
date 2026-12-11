@@ -162,6 +162,8 @@ export default function GradeDetail({ result, showOverall = true }) {
 
   const pct = percentage ?? percentOf(total_score, max_score);
   const band = scoreBand(pct);
+  // same threshold as before the redesign: a zero or under 30% gets the note on reference passages
+  const lowOrIrrelevant = total_score === 0 || pct < 30;
   const multi = question_results && question_results.length > 1;
   const criteria = criterion_breakdown || [];
 
@@ -221,9 +223,17 @@ export default function GradeDetail({ result, showOverall = true }) {
             Reference passages used <span className="muted">({citations.length})</span>
           </h3>
           <p className="criterion-reason" style={{ marginBottom: 12 }}>
-            Passages from your reference material that the rubric was checked against. They show what
-            the grading relied on, not that the answer is correct.
+            Passages retrieved from your reference material as reference context for the rubric and
+            model answer. They show what the grading relied on, not proof that the answer is correct.
           </p>
+          {lowOrIrrelevant && citations.length > 0 && (
+            <div style={{ marginBottom: 12 }}>
+              <Alert tone="info">
+                These passages ground the rubric for this assessment. Their presence does not support
+                incorrect or unrelated statements in the answer.
+              </Alert>
+            </div>
+          )}
           {citations.length === 0 ? (
             <p className="muted" style={{ fontSize: 14 }}>No passages were retrieved for this assessment.</p>
           ) : (
