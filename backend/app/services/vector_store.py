@@ -105,9 +105,22 @@ class VectorStore:
 
     @classmethod
     def delete_document(cls, document_id: str):
-        """Removes all indexed chunks associated with a deleted document."""
+        """
+        Removes all indexed chunks associated with a deleted document.
+        Errors propagate: a silently failed delete would leave orphaned chunks in retrieval.
+        """
         collection = cls.get_collection()
-        try:
-            collection.delete(where={"document_id": document_id})
-        except Exception:
-            pass
+        collection.delete(where={"document_id": document_id})
+
+    @classmethod
+    def get_document_ids(cls) -> set:
+        """Returns the set of document_ids present in the collection (metadata only, no text or vectors)."""
+        collection = cls.get_collection()
+        total = collection.count()
+        doc_ids = set()
+        # Read in pages so memory stays flat however large the collection grows
+        page_size = 5000
+        for offset in range(0, total, page_size):
+            data = collection.get(include=["metadatas"], limit=page_size, offset=offset)
+            doc_ids.update(m.get("document_id") for m in (data.get("metadatas") or []) if m and m.get("document_id"))
+        return doc_ids

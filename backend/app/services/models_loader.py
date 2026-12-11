@@ -1,12 +1,12 @@
 import time
 import logging
 import hashlib
-from collections import OrderedDict
-from typing import List, Tuple, Optional, Dict, Any, Union
+from typing import List, Tuple, Optional, Dict, Any
 import numpy as np
 import torch
 from sentence_transformers import SentenceTransformer, CrossEncoder
 from backend.app.config import settings
+from backend.app.services.lru_cache import LRUCache
 
 logger = logging.getLogger(__name__)
 
@@ -16,10 +16,11 @@ class ModelsLoader:
     _nli_model: Optional[CrossEncoder] = None
     _nli_tokenizer: Optional[Any] = None
 
-    _embedding_cache: Dict[str, np.ndarray] = {}
-    _rubric_emb_cache: OrderedDict[str, np.ndarray] = OrderedDict()
-    _MAX_RUBRIC_CACHE: int = 256
-    _nli_cache: Dict[Tuple[str, str], Dict[str, float]] = {}
+    # Bounded LRU caches: a long-running server grades many distinct submissions,
+    # and unbounded dicts here grew without limit.
+    _embedding_cache: Dict[str, np.ndarray] = LRUCache(settings.EMBEDDING_CACHE_SIZE)
+    _rubric_emb_cache: Dict[str, np.ndarray] = LRUCache(256)
+    _nli_cache: Dict[Tuple[str, str], Dict[str, float]] = LRUCache(settings.NLI_CACHE_SIZE)
 
     @classmethod
     def clear_caches(cls):
@@ -66,22 +67,40 @@ class ModelsLoader:
         return cls._nli_tokenizer
 
     @classmethod
-    def encode_texts(cls, texts: List[str], batch_size: int = 64) -> np.ndarray:
+    def encode_texts(cls, texts: List[str], batch_size: int = 64, use_cache: bool = True) -> np.ndarray:
+        """
+        Returns normalized embeddings for `texts`, in order.
+        use_cache=False is for bulk indexing: it skips the caches, which are meant for
+        grading-time texts and would otherwise be flushed by thousands of textbook chunks.
+        """
         if not texts:
             return np.empty((0, 384), dtype=np.float32)
 
-        # Check in-memory embedding cache and rubric LRU cache (keyed by sha256 hash)
-        for t in texts:
-            if t not in cls._embedding_cache:
-                t_hash = hashlib.sha256(t.encode("utf-8")).hexdigest()
-                if t_hash in cls._rubric_emb_cache:
-                    cls._rubric_emb_cache.move_to_end(t_hash)
-                    cls._embedding_cache[t] = cls._rubric_emb_cache[t_hash]
-
-        uncached = [t for t in texts if t not in cls._embedding_cache]
-        if uncached:
+        if not use_cache:
             model = cls.get_embedding_model()
-            unique_uncached = list(dict.fromkeys(uncached))
+            with torch.inference_mode():
+                return np.asarray(model.encode(
+                    list(texts),
+                    batch_size=batch_size,
+                    show_progress_bar=False,
+                    normalize_embeddings=True
+                ))
+
+        # Look up the in-memory embedding cache, then the rubric LRU cache (keyed by sha256).
+        # Results are collected locally so a concurrent eviction can never drop one mid-call.
+        found: Dict[str, np.ndarray] = {}
+        for t in dict.fromkeys(texts):
+            emb = cls._embedding_cache.get(t)
+            if emb is None:
+                emb = cls._rubric_emb_cache.get(hashlib.sha256(t.encode("utf-8")).hexdigest())
+                if emb is not None:
+                    cls._embedding_cache[t] = emb
+            if emb is not None:
+                found[t] = emb
+
+        unique_uncached = [t for t in dict.fromkeys(texts) if t not in found]
+        if unique_uncached:
+            model = cls.get_embedding_model()
             with torch.inference_mode():
                 new_embs = model.encode(
                     unique_uncached,
@@ -90,14 +109,11 @@ class ModelsLoader:
                     normalize_embeddings=True
                 )
             for t, emb in zip(unique_uncached, new_embs):
-                t_hash = hashlib.sha256(t.encode("utf-8")).hexdigest()
+                found[t] = emb
                 cls._embedding_cache[t] = emb
-                cls._rubric_emb_cache[t_hash] = emb
-                cls._rubric_emb_cache.move_to_end(t_hash)
-                if len(cls._rubric_emb_cache) > cls._MAX_RUBRIC_CACHE:
-                    cls._rubric_emb_cache.popitem(last=False)
+                cls._rubric_emb_cache[hashlib.sha256(t.encode("utf-8")).hexdigest()] = emb
 
-        return np.array([cls._embedding_cache[t] for t in texts])
+        return np.array([found[t] for t in texts])
 
     @classmethod
     def rerank_passages(cls, query: str, passages: List[str]) -> List[float]:
@@ -134,9 +150,13 @@ class ModelsLoader:
         if getattr(cls.predict_nli, "__func__", cls.predict_nli) is not _ORIGINAL_PREDICT_NLI_FUNC:
             return cls.predict_nli(pairs)
 
-        uncached = [p for p in pairs if p not in cls._nli_cache]
-        if uncached:
-            unique_uncached = list(dict.fromkeys(uncached))
+        results: Dict[Tuple[str, str], Dict[str, float]] = {}
+        for p in dict.fromkeys(pairs):
+            cached = cls._nli_cache.get(p)
+            if cached is not None:
+                results[p] = cached
+        unique_uncached = [p for p in dict.fromkeys(pairs) if p not in results]
+        if unique_uncached:
             nli = cls.get_nli_model()
             tokenizer = cls.get_nli_tokenizer()
             model = nli.model
@@ -158,13 +178,15 @@ class ModelsLoader:
                     logits = model(**inputs).logits
                     probs = torch.softmax(logits, dim=-1).cpu().tolist()
                     for p, prob in zip(chunk, probs):
-                        cls._nli_cache[p] = {
+                        res = {
                             "contradiction": float(prob[0]),
                             "entailment": float(prob[1]),
                             "neutral": float(prob[2])
                         }
+                        results[p] = res
+                        cls._nli_cache[p] = res
 
-        return [cls._nli_cache[p] for p in pairs]
+        return [results[p] for p in pairs]
 
     @classmethod
     def predict_nli(

@@ -343,7 +343,7 @@ def test_batch_feedback_does_not_leak_to_same_named_criterion_in_another_questio
     assert q2.criterion_breakdown[0].feedback == "Q2 feedback about pushdown automata."
 
 
-def test_batch_csv_keeps_same_named_criteria_of_each_question_apart():
+def test_batch_csv_keeps_same_named_criteria_of_each_question_apart(monkeypatch):
     assessment = AssessmentResponse(
         id="a", title="t", question="Q1", model_answer="", total_marks=10.0, doc_scope="ALL",
         created_at="", updated_at="",
@@ -358,14 +358,12 @@ def test_batch_csv_keeps_same_named_criteria_of_each_question_apart():
                            requires_teacher_review=False,
                            criterion_breakdown=q1.criterion_breakdown + q2.criterion_breakdown,
                            question_results=[q1, q2])
-    BatchManager._batches["csv-test"] = BatchJobResponse(
+    job = BatchJobResponse(
         batch_id="csv-test", assessment_id="a", assessment_title="t", total_files=1, completed=1,
         status="completed", created_at="2026-12-04T00:00:00Z", results=[item])
-    try:
-        import csv as _csv, io as _io
-        rows = list(_csv.reader(_io.StringIO(BatchManager.generate_csv_report("csv-test", assessment))))
-    finally:
-        BatchManager._batches.pop("csv-test", None)
+    monkeypatch.setattr(BatchManager, "get_batch", classmethod(lambda cls, batch_id: job))
+    import csv as _csv, io as _io
+    rows = list(_csv.reader(_io.StringIO(BatchManager.generate_csv_report("csv-test", assessment))))
 
     header, row = rows[0], rows[1]
     cells = dict(zip(header, row))

@@ -1,4 +1,3 @@
-import os
 from pathlib import Path
 from pydantic import field_validator
 from pydantic_settings import BaseSettings
@@ -9,6 +8,7 @@ class Settings(BaseSettings):
     HOST: str = "127.0.0.1"
     PORT: int = 8000
     DEBUG: bool = False
+    LOG_LEVEL: str = "INFO"
 
     # Storage paths
     DATA_DIR: Path = BASE_DIR / "backend" / "data"
@@ -22,10 +22,31 @@ class Settings(BaseSettings):
     RERANKER_MODEL_NAME: str = "cross-encoder/ms-marco-MiniLM-L-6-v2"
     NLI_MODEL_NAME: str = "cross-encoder/nli-deberta-v3-small"
 
+    # In-memory cache bounds (entries) for long-running servers
+    EMBEDDING_CACHE_SIZE: int = 20000
+    NLI_CACHE_SIZE: int = 50000
+    RETRIEVAL_CACHE_SIZE: int = 1024
+
+    # Upload limits (MB). Reference documents can be whole textbooks; student files are small.
+    MAX_DOCUMENT_UPLOAD_MB: float = 200
+    MAX_SUBMISSION_UPLOAD_MB: float = 25
+    MAX_BATCH_ZIP_MB: float = 100
+    BATCH_MAX_FILES: int = 50
+    BATCH_MAX_UNCOMPRESSED_MB: float = 50
+
+    # Worker processes for extracting long PDFs (0 = automatic: CPU count - 1, at most 8; 1 = no parallelism)
+    PDF_EXTRACTION_WORKERS: int = 0
+
     # Ollama Settings
     OLLAMA_BASE_URL: str = "http://127.0.0.1:11434"
     OLLAMA_MODEL: str = "llama3.2:latest"
     OLLAMA_TIMEOUT_SECONDS: float = 60.0
+    # One call that writes feedback for several criteria at once (falls back to templates on timeout)
+    OLLAMA_BATCH_FEEDBACK_TIMEOUT_SECONDS: float = 35.0
+    # Context window (tokens) for feedback prompts and for parsing a question paper.
+    # Larger windows use more GPU memory.
+    OLLAMA_FEEDBACK_NUM_CTX: int = 1024
+    OLLAMA_PARSER_NUM_CTX: int = 4096
 
     # Feedback Generation Strategy: "hybrid" (deterministic for full/zero marks, LLM for partial/contradictions) or "llm" (all LLM)
     FEEDBACK_MODE: str = "hybrid"

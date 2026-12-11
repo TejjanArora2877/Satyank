@@ -1,10 +1,12 @@
 import os
 import uuid
-import shutil
+import logging
 from datetime import datetime, timezone
-from typing import List, Optional
+from typing import Optional
 from fastapi import APIRouter, UploadFile, File, Form, HTTPException, status
 from backend.app.config import settings
+from backend.app.errors import UserFacingError, public_error_message
+from backend.app.uploads import save_upload_limited, mb_to_bytes
 from backend.app.database import get_db
 from backend.app.models import DocumentResponse, DocumentListResponse
 from backend.app.services.text_extractor import TextExtractor
@@ -14,10 +16,22 @@ from backend.app.services.vector_store import VectorStore
 from backend.app.services.bm25_index import BM25Service
 from backend.app.services.retriever import HybridRetriever
 
+logger = logging.getLogger(__name__)
+
 router = APIRouter(prefix="/documents", tags=["Reference Materials"])
 
+
+def _remove_file(file_path: Optional[str]):
+    if file_path and os.path.exists(file_path):
+        try:
+            os.remove(file_path)
+        except OSError as e:
+            logger.warning(f"Could not remove file {file_path}: {e}")
+
+# Plain `def`: FastAPI runs it in a worker thread, so extraction and embedding
+# no longer block every other request while a large textbook is indexed.
 @router.post("/upload", response_model=DocumentResponse, status_code=status.HTTP_201_CREATED)
-async def upload_document(
+def upload_document(
     file: UploadFile = File(...),
     title: str = Form(...),
     doc_type: str = Form(...)
@@ -41,13 +55,18 @@ async def upload_document(
     now_iso = datetime.now(timezone.utc).isoformat()
 
     settings.UPLOADS_DIR.mkdir(parents=True, exist_ok=True)
-    # Save to disk
+    # Save to disk, refusing files over the size limit while they stream in
     try:
-        with open(file_path, "wb") as buffer:
-            shutil.copyfileobj(file.file, buffer)
-        file_size = os.path.getsize(file_path)
+        file_size = save_upload_limited(
+            file, file_path, mb_to_bytes(settings.MAX_DOCUMENT_UPLOAD_MB), "The document"
+        )
+    except HTTPException:
+        raise
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Failed to save file: {str(e)}")
+        raise HTTPException(status_code=500, detail=public_error_message(e, "Failed to save the uploaded file"))
+    if file_size == 0:
+        _remove_file(file_path)
+        raise HTTPException(status_code=400, detail="The uploaded file is empty.")
 
     # Initial SQLite insert with 'processing' status
     with get_db() as conn:
@@ -68,21 +87,23 @@ async def upload_document(
         # 2. Preprocessing & ELC chunking
         chunks = Preprocessor.elc_chunk_document(pages)
         if not chunks:
-            raise ValueError("No readable text could be extracted or chunked from the uploaded document.")
+            raise UserFacingError("No readable text could be extracted or chunked from the uploaded document.")
 
         # 3. Store chunks in SQLite
         with get_db() as conn:
-            for c in chunks:
-                chunk_id = f"{doc_id}_{c['chunk_index']}"
-                conn.execute("""
-                    INSERT INTO document_chunks (
-                        id, document_id, chunk_index, page_number, text, char_count
-                    ) VALUES (?, ?, ?, ?, ?, ?)
-                """, (chunk_id, doc_id, c["chunk_index"], c.get("page_number"), c["text"], c["char_count"]))
+            conn.executemany("""
+                INSERT INTO document_chunks (
+                    id, document_id, chunk_index, page_number, text, char_count
+                ) VALUES (?, ?, ?, ?, ?, ?)
+            """, [
+                (f"{doc_id}_{c['chunk_index']}", doc_id, c["chunk_index"], c.get("page_number"), c["text"], c["char_count"])
+                for c in chunks
+            ])
 
         # 4. Dense Embeddings & ChromaDB storage
         chunk_texts = [c["text"] for c in chunks]
-        embeddings = ModelsLoader.encode_texts(chunk_texts).tolist()
+        # Bulk indexing bypasses the in-memory embedding cache used for grading
+        embeddings = ModelsLoader.encode_texts(chunk_texts, use_cache=False).tolist()
         VectorStore.add_chunks(
             document_id=doc_id,
             document_title=title.strip(),
@@ -126,8 +147,22 @@ async def upload_document(
         )
 
     except Exception as e:
-        error_msg = str(e)
+        # Shown in the document list and the API response: no raw exception text
+        error_msg = public_error_message(e, "Document indexing failed")
+        logger.error(f"[Indexing] Document '{clean_filename}' ({doc_id}) failed: {e!r}", exc_info=True)
+
+        # Roll back everything that was partially added, so no chunk of a failed
+        # document can reach retrieval (e.g. through a later BM25 rebuild from SQLite).
+        for rollback in (VectorStore.delete_document, BM25Service.delete_document):
+            try:
+                rollback(doc_id)
+            except Exception as rb_err:
+                logger.error(f"[Indexing] Rollback step failed for {doc_id}: {rb_err}", exc_info=True)
+        # Evidence retrieved while the chunks were briefly searchable must not outlive them
+        HybridRetriever.clear_cache()
+
         with get_db() as conn:
+            conn.execute("DELETE FROM document_chunks WHERE document_id = ?", (doc_id,))
             conn.execute("""
                 UPDATE documents
                 SET status = 'failed',
@@ -135,13 +170,11 @@ async def upload_document(
                 WHERE id = ?
             """, (error_msg, doc_id))
 
-        # Rollback chunks from vector store and BM25 if partially added
-        VectorStore.delete_document(doc_id)
-        BM25Service.delete_document(doc_id)
+        _remove_file(file_path)
 
         raise HTTPException(
-            status_code=500,
-            detail=f"Document indexing failed: {error_msg}"
+            status_code=400 if isinstance(e, UserFacingError) else 500,
+            detail=error_msg if isinstance(e, UserFacingError) else f"Document indexing failed. {error_msg}"
         )
 
 @router.get("", response_model=DocumentListResponse)
@@ -196,28 +229,30 @@ def delete_document(doc_id: str):
         cursor = conn.cursor()
         cursor.execute("SELECT * FROM documents WHERE id = ?", (doc_id,))
         doc = cursor.fetchone()
-        if not doc:
-            raise HTTPException(status_code=404, detail="Document not found.")
+    if not doc:
+        raise HTTPException(status_code=404, detail="Document not found.")
 
-        file_path = doc["file_path"]
+    file_path = doc["file_path"]
 
-        # 1. Delete from SQLite (cascades to document_chunks)
-        cursor.execute("DELETE FROM documents WHERE id = ?", (doc_id,))
+    # SQLite is the source of truth, so its row is removed last: if removing the
+    # derived indexes fails, the document stays listed and the delete can be retried,
+    # instead of leaving orphaned chunks that keep appearing as grading evidence.
+    try:
+        VectorStore.delete_document(doc_id)
+        BM25Service.delete_document(doc_id)
+    except Exception as e:
+        logger.error(f"[Delete] Removing indexes for document {doc_id} failed: {e}", exc_info=True)
+        HybridRetriever.clear_cache()
+        raise HTTPException(
+            status_code=500,
+            detail="Could not remove the document from the search indexes. Please try again."
+        )
 
-    # 2. Delete from ChromaDB
-    VectorStore.delete_document(doc_id)
+    with get_db() as conn:
+        # Cascades to document_chunks
+        conn.execute("DELETE FROM documents WHERE id = ?", (doc_id,))
 
-    # 3. Delete from BM25 index
-    BM25Service.delete_document(doc_id)
-
-    # 4. Invalidate retrieval cache
     HybridRetriever.clear_cache()
-
-    # 5. Remove physical file
-    if file_path and os.path.exists(file_path):
-        try:
-            os.remove(file_path)
-        except Exception:
-            pass
+    _remove_file(file_path)
 
     return {"status": "success", "message": f"Document '{doc['title']}' and all its indexed chunks have been deleted."}
