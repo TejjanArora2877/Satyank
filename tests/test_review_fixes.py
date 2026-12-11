@@ -837,3 +837,53 @@ def test_rubric_bullet_ending_in_continued_is_its_own_criterion():
                     "- Persistence (3 marks): Explains why inflation continued.\n")
 
     assert [c["name"] for c in parsed["questions"][0]["criteria"]] == ["Definition", "Persistence"]
+
+
+# ---------------------------------------------------------------------------------------------
+# Found by grading the NLP test batch on main vs PR #4
+# ---------------------------------------------------------------------------------------------
+
+def test_headerless_continuation_on_next_page_is_stitched():
+    # A rubric table split by a page break: the part on the next page starts with a data row,
+    # which _split_header_row correctly leaves as data, so that part has no header row.
+    blocks = [_table(["Criterion", "Description", "Marks"],
+                     [["Regular languages", "Regular expressions denote regular languages.", "7"]], page=1),
+              _table([], [["Grammar classes", "Compares grammar classes and automata.", "7"],
+                          ["Chomsky hierarchy", "Regular languages are properly contained in CFLs.", "6"]], page=2)]
+
+    stitched = TableLinearizer._stitch_continuation_tables(blocks)
+
+    assert len(stitched) == 1
+    assert [r[0] for r in stitched[0]["rows"]] == ["Regular languages", "Grammar classes", "Chomsky hierarchy"]
+
+
+def test_headerless_table_on_same_page_stays_separate():
+    blocks = [_table(["Criterion", "Description", "Marks"], [["Definition", "Defines TCP.", "2"]], page=1),
+              _table([], [["TCP is reliable.", "It uses acknowledgements.", "Yes"]], page=1)]
+
+    assert len(TableLinearizer._stitch_continuation_tables(blocks)) == 2
+
+
+def test_headerless_table_with_other_width_on_next_page_stays_separate():
+    blocks = [_table(["Criterion", "Description", "Marks"], [["Definition", "Defines TCP.", "2"]], page=1),
+              _table([], [["TCP is reliable.", "It uses acknowledgements."]], page=2)]
+
+    assert len(TableLinearizer._stitch_continuation_tables(blocks)) == 2
+
+
+def test_nlp_question_paper_keeps_every_rubric_criterion(monkeypatch):
+    # Q1 and Q2 rubric tables and the Q3 comparison table all continue onto the next page
+    from pathlib import Path
+    paper = Path(__file__).resolve().parents[1] / "Documents" / "test" / "NLP_Comprehensive_Assessment.pdf"
+    if not paper.exists():
+        pytest.skip("NLP test paper not in this checkout")
+
+    def no_llm(cls, text):
+        raise RuntimeError("LLM not used in this test")
+    monkeypatch.setattr(AssessmentDocumentParser, "_call_ollama_parser", classmethod(no_llm))
+
+    parsed = AssessmentDocumentParser.parse_document(paper.name, paper.read_bytes())
+
+    assert parsed["total_marks"] == 60
+    assert [(q["max_marks"], len(q["criteria"])) for q in parsed["questions"]] == [(20, 3), (20, 3), (20, 3)]
+    assert "Column 1" not in " ".join(q["question_text"] for q in parsed["questions"])

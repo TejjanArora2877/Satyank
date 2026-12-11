@@ -240,6 +240,17 @@ class TableLinearizer:
                     p1, p2 = b1.get("page"), b2.get("page")
                     next_page = p1 is not None and p2 is not None and p2 == p1 + 1
 
+                    # _split_header_row leaves the next page's part without a header when it starts with
+                    # a data row; it continues the table when it is on the next page and as wide
+                    if (not H2 and next_page and len(H1) > 0 and R2
+                            and all(len(row) == len(H1) for row in R2)):
+                        H1_clean = [cls.clean_cell_text(c) for c in H1]
+                        R1.extend(R2)
+                        b1["rows"] = cls._merge_wrapped_rows(H1_clean, R1)
+                        indices_to_remove = set([j] + noise_indices)
+                        blocks = [b for idx, b in enumerate(blocks) if idx not in indices_to_remove]
+                        continue
+
                     if len(H1) == len(H2) and len(H1) > 0 and (H1_norm == H2_norm or next_page):
 
                         if H1_norm == H2_norm:
