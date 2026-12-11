@@ -1,0 +1,150 @@
+[
+ {
+  "file": "chroma.svg",
+  "icon": "logos:chroma",
+  "name": "Chroma",
+  "kind": "colour",
+  "source": "gilbarbara/logos@d6960edc1b7309d392c76e40d3a320df7f9ff85c",
+  "author": "Gil Barbara",
+  "licence": "CC0-1.0",
+  "url": "https://github.com/gilbarbara/logos",
+  "trademark": true,
+  "markUrl": "https://www.trychroma.com/"
+ },
+ {
+  "file": "docx.svg",
+  "icon": "file:file-type-word",
+  "name": "Word document",
+  "kind": "colour",
+  "source": "@iconify-json/vscode-icons@1.2.30",
+  "author": "Roberto Huertas",
+  "licence": "MIT",
+  "url": "https://github.com/vscode-icons/vscode-icons",
+  "trademark": false
+ },
+ {
+  "file": "fastapi.svg",
+  "icon": "logos:fastapi-icon",
+  "name": "FastAPI",
+  "kind": "colour",
+  "source": "gilbarbara/logos@d6960edc1b7309d392c76e40d3a320df7f9ff85c",
+  "author": "Gil Barbara",
+  "licence": "CC0-1.0",
+  "url": "https://github.com/gilbarbara/logos",
+  "trademark": true,
+  "markUrl": "https://fastapi.tiangolo.com/"
+ },
+ {
+  "file": "hugging-face.svg",
+  "icon": "logos:hugging-face-icon",
+  "name": "Hugging Face",
+  "kind": "colour",
+  "source": "gilbarbara/logos@d6960edc1b7309d392c76e40d3a320df7f9ff85c",
+  "author": "Gil Barbara",
+  "licence": "CC0-1.0",
+  "url": "https://github.com/gilbarbara/logos",
+  "trademark": true,
+  "markUrl": "https://huggingface.co/"
+ },
+ {
+  "file": "ollama.svg",
+  "icon": "logos:ollama",
+  "name": "Ollama",
+  "kind": "colour",
+  "source": "gilbarbara/logos@d6960edc1b7309d392c76e40d3a320df7f9ff85c",
+  "author": "Gil Barbara",
+  "licence": "CC0-1.0",
+  "url": "https://github.com/gilbarbara/logos",
+  "trademark": true,
+  "markUrl": "https://ollama.com"
+ },
+ {
+  "file": "pdf.svg",
+  "icon": "file:file-type-pdf2",
+  "name": "PDF",
+  "kind": "colour",
+  "source": "@iconify-json/vscode-icons@1.2.30",
+  "author": "Roberto Huertas",
+  "licence": "MIT",
+  "url": "https://github.com/vscode-icons/vscode-icons",
+  "trademark": false
+ },
+ {
+  "file": "python.svg",
+  "icon": "logos:python",
+  "name": "Python",
+  "kind": "colour",
+  "source": "gilbarbara/logos@d6960edc1b7309d392c76e40d3a320df7f9ff85c",
+  "author": "Gil Barbara",
+  "licence": "CC0-1.0",
+  "url": "https://github.com/gilbarbara/logos",
+  "trademark": true,
+  "markUrl": "https://www.python.org/"
+ },
+ {
+  "file": "txt.svg",
+  "icon": "file:file-type-text",
+  "name": "Text file",
+  "kind": "colour",
+  "source": "@iconify-json/vscode-icons@1.2.30",
+  "author": "Roberto Huertas",
+  "licence": "MIT",
+  "url": "https://github.com/vscode-icons/vscode-icons",
+  "trademark": false
+ },
+ {
+  "file": "ui-download.svg",
+  "icon": "ui:download",
+  "name": "Download",
+  "kind": "line",
+  "source": "@iconify-json/lucide@1.2.100",
+  "author": "Lucide Contributors",
+  "licence": "ISC",
+  "url": "https://github.com/lucide-icons/lucide",
+  "trademark": false
+ },
+ {
+  "file": "ui-file-check.svg",
+  "icon": "ui:file-check",
+  "name": "File Check",
+  "kind": "line",
+  "source": "@iconify-json/lucide@1.2.100",
+  "author": "Lucide Contributors",
+  "licence": "ISC",
+  "url": "https://github.com/lucide-icons/lucide",
+  "trademark": false
+ },
+ {
+  "file": "ui-list-checks.svg",
+  "icon": "ui:list-checks",
+  "name": "List Checks",
+  "kind": "line",
+  "source": "@iconify-json/lucide@1.2.100",
+  "author": "Lucide Contributors",
+  "licence": "ISC",
+  "url": "https://github.com/lucide-icons/lucide",
+  "trademark": false
+ },
+ {
+  "file": "ui-server.svg",
+  "icon": "ui:server",
+  "name": "Server",
+  "kind": "line",
+  "source": "@iconify-json/lucide@1.2.100",
+  "author": "Lucide Contributors",
+  "licence": "ISC",
+  "url": "https://github.com/lucide-icons/lucide",
+  "trademark": false
+ },
+ {
+  "file": "zip.svg",
+  "icon": "file:file-type-zip",
+  "name": "ZIP archive",
+  "kind": "colour",
+  "source": "@iconify-json/vscode-icons@1.2.30",
+  "author": "Roberto Huertas",
+  "licence": "MIT",
+  "url": "https://github.com/vscode-icons/vscode-icons",
+  "trademark": false
+ }
+]
