@@ -58,6 +58,11 @@ export default function AssessmentsRubrics({
   // Form mode: null (view list) | 'create' | 'edit'
   const [formMode, setFormMode] = useState(null);
   const [editingId, setEditingId] = useState(null);
+  // Each opening of the editor is a session; the form as it opened is kept to spot unsaved edits
+  const [formSession, setFormSession] = useState(0);
+  const formSnapshot = useRef(null);
+  // Leaving the editor with unsaved edits waits here for the teacher to confirm
+  const [pendingLeave, setPendingLeave] = useState(null);
 
   // Form fields
   const [title, setTitle] = useState('');
@@ -91,6 +96,7 @@ export default function AssessmentsRubrics({
     setQuestions([newQuestion(1, [newCriterion(), newCriterion()])]);
     setEditingId(null);
     setFormMode('create');
+    setFormSession((n) => n + 1);
     setError(null);
     setSuccessMsg(null);
     setAutofillSuccess(null);
@@ -178,6 +184,7 @@ export default function AssessmentsRubrics({
 
     setEditingId(assessment.id);
     setFormMode('edit');
+    setFormSession((n) => n + 1);
     setError(null);
     setSuccessMsg(null);
   };
@@ -341,10 +348,37 @@ export default function AssessmentsRubrics({
       setAssessmentToDelete(null);
       await refreshAssessments();
     } catch (err) {
+      setAssessmentToDelete(null);
       setError(err.message || 'Failed to delete assessment.');
     } finally {
       setDeleting(false);
     }
+  };
+
+  // The editor's content without the React row keys, to compare against how it opened
+  const formSignature = () => JSON.stringify({
+    title,
+    totalMarks: String(totalMarks),
+    docScope,
+    questions: questions.map(({ _key, criteria, ...rest }) => ({
+      ...rest,
+      criteria: criteria.map(({ _key: _ck, ...c }) => ({ ...c, max_marks: String(c.max_marks) })),
+    })),
+  });
+
+  useEffect(() => {
+    formSnapshot.current = formMode ? formSignature() : null;
+    // only when the editor opens or closes, never on each keystroke
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [formMode, formSession]);
+
+  const hasUnsavedEdits = () =>
+    formMode !== null && formSnapshot.current !== null && formSignature() !== formSnapshot.current;
+
+  // Run `action` now, or after the teacher agrees to drop the edits
+  const leaveEditor = (action) => {
+    if (hasUnsavedEdits()) setPendingLeave(() => action);
+    else action();
   };
 
   const q = query.trim().toLowerCase();
@@ -358,7 +392,7 @@ export default function AssessmentsRubrics({
           <h2 className="detail-title">{formMode === 'create' ? 'New assessment' : 'Edit assessment'}</h2>
           <p className="detail-sub">Questions, model answers and the rubric each answer is marked against.</p>
         </div>
-        <button type="button" className="btn btn-ghost btn-sm" onClick={() => setFormMode(null)}>
+        <button type="button" className="btn btn-ghost btn-sm" onClick={() => leaveEditor(() => setFormMode(null))}>
           <X size={16} aria-hidden="true" />
           Close
         </button>
@@ -558,7 +592,7 @@ export default function AssessmentsRubrics({
           })}
 
           <div className="submit-row" style={{ justifyContent: 'flex-end' }}>
-            <button type="button" className="btn btn-secondary" onClick={() => setFormMode(null)}>Cancel</button>
+            <button type="button" className="btn btn-secondary" onClick={() => leaveEditor(() => setFormMode(null))}>Cancel</button>
             <button type="submit" className="btn btn-primary" disabled={loading || !marksMatch}>
               {loading ? 'Saving…' : formMode === 'create' ? 'Save assessment' : 'Save changes'}
             </button>
@@ -640,7 +674,7 @@ export default function AssessmentsRubrics({
         title="Assessments & rubrics"
         subtitle="Each assessment holds the questions, a model answer and the rubric criteria that answers are marked against."
         actions={
-          <button type="button" className="btn btn-primary" onClick={openCreateForm}>
+          <button type="button" className="btn btn-primary" onClick={() => leaveEditor(openCreateForm)}>
             <Plus size={16} aria-hidden="true" />
             New assessment
           </button>
@@ -688,10 +722,10 @@ export default function AssessmentsRubrics({
                     <button
                       type="button"
                       className="record-open"
-                      onClick={() => {
+                      onClick={() => leaveEditor(() => {
                         setViewId(a.id);
                         setFormMode(null);
-                      }}
+                      })}
                       aria-current={isViewed ? 'true' : undefined}
                     >
                       <span className="record-status idle"><ClipboardList size={17} aria-hidden="true" /></span>
@@ -723,6 +757,25 @@ export default function AssessmentsRubrics({
           </section>
         )}
       </div>
+
+      {pendingLeave && (
+        <ConfirmModal
+          title="Discard your changes?"
+          confirmLabel="Discard changes"
+          icon={TriangleAlert}
+          onConfirm={() => {
+            const action = pendingLeave;
+            setPendingLeave(null);
+            action();
+          }}
+          onCancel={() => setPendingLeave(null)}
+        >
+          <p>
+            {formMode === 'create' ? 'This new assessment is not saved.' : 'Your edits to this assessment are not saved.'}{' '}
+            If you leave now, the questions, model answers and criteria you changed are lost.
+          </p>
+        </ConfirmModal>
+      )}
 
       {assessmentToDelete && (
         <ConfirmModal

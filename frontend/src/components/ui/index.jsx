@@ -277,8 +277,14 @@ export function FileDropzone({
   inputRef,
 }) {
   const [dragging, setDragging] = useState(false);
+  const [rejected, setRejected] = useState(null); // name of a dropped file of the wrong type
   const autoId = useId();
   const inputId = id || autoId;
+  // ".pdf,.docx,.txt" reads as "PDF, DOCX or TXT"
+  const typeNames = (accept || '').split(',').map((ext) => ext.trim().replace(/^\./, '').toUpperCase()).filter(Boolean);
+  const typeList = typeNames.length > 1
+    ? `${typeNames.slice(0, -1).join(', ')} or ${typeNames[typeNames.length - 1]}`
+    : typeNames[0] || '';
 
   const accepts = (f) => {
     if (!accept) return true;
@@ -301,7 +307,13 @@ export function FileDropzone({
           setDragging(false);
           if (disabled) return;
           const dropped = e.dataTransfer.files?.[0];
-          if (dropped && accepts(dropped)) onFile(dropped);
+          if (!dropped) return;
+          if (accepts(dropped)) {
+            setRejected(null);
+            onFile(dropped);
+          } else {
+            setRejected(dropped.name);
+          }
         }}
       >
         <input
@@ -312,7 +324,10 @@ export function FileDropzone({
           disabled={disabled}
           onChange={(e) => {
             const chosen = e.target.files?.[0];
-            if (chosen) onFile(chosen);
+            if (chosen) {
+              setRejected(null);
+              onFile(chosen);
+            }
           }}
         />
         <span className="dropzone-icon" aria-hidden="true">
@@ -321,6 +336,11 @@ export function FileDropzone({
         <span className="dropzone-title">{title}</span>
         {hint && <span className="dropzone-hint">{hint}</span>}
       </div>
+      {rejected && (
+        <p className="form-error" role="alert">
+          {rejected} can't be used here. Only {typeList} files are accepted.
+        </p>
+      )}
       {file && (
         <div className="file-chip">
           <FileText size={16} aria-hidden="true" />
