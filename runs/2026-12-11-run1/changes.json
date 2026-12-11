@@ -1,0 +1,104 @@
+{
+  "firstRun": true,
+  "changed": [],
+  "added": [
+    {
+      "file": "app-assessments.desktop.png",
+      "label": "App assessments (desktop)"
+    },
+    {
+      "file": "app-assessments.mobile.png",
+      "label": "App assessments (mobile)"
+    },
+    {
+      "file": "app-grade.desktop.png",
+      "label": "App grade (desktop)"
+    },
+    {
+      "file": "app-grade.mobile.png",
+      "label": "App grade (mobile)"
+    },
+    {
+      "file": "app-materials.desktop.png",
+      "label": "App materials (desktop)"
+    },
+    {
+      "file": "app-materials.mobile.png",
+      "label": "App materials (mobile)"
+    },
+    {
+      "file": "app-results.desktop.png",
+      "label": "App results (desktop)"
+    },
+    {
+      "file": "app-results.mobile.png",
+      "label": "App results (mobile)"
+    },
+    {
+      "file": "landing-1-hero.desktop.png",
+      "label": "Landing hero (desktop)"
+    },
+    {
+      "file": "landing-1-hero.mobile.png",
+      "label": "Landing hero (mobile)"
+    },
+    {
+      "file": "landing-2-product.desktop.png",
+      "label": "Landing product (desktop)"
+    },
+    {
+      "file": "landing-2-product.mobile.png",
+      "label": "Landing product (mobile)"
+    },
+    {
+      "file": "landing-3-how.desktop.png",
+      "label": "Landing how (desktop)"
+    },
+    {
+      "file": "landing-3-how.mobile.png",
+      "label": "Landing how (mobile)"
+    },
+    {
+      "file": "landing-4-evidence.desktop.png",
+      "label": "Landing evidence (desktop)"
+    },
+    {
+      "file": "landing-4-evidence.mobile.png",
+      "label": "Landing evidence (mobile)"
+    },
+    {
+      "file": "landing-5-privacy.desktop.png",
+      "label": "Landing privacy (desktop)"
+    },
+    {
+      "file": "landing-5-privacy.mobile.png",
+      "label": "Landing privacy (mobile)"
+    },
+    {
+      "file": "landing-6-install.desktop.png",
+      "label": "Landing install (desktop)"
+    },
+    {
+      "file": "landing-6-install.mobile.png",
+      "label": "Landing install (mobile)"
+    },
+    {
+      "file": "landing-7-questions.desktop.png",
+      "label": "Landing questions (desktop)"
+    },
+    {
+      "file": "landing-7-questions.mobile.png",
+      "label": "Landing questions (mobile)"
+    },
+    {
+      "file": "landing-8-footer.desktop.png",
+      "label": "Landing footer (desktop)"
+    },
+    {
+      "file": "landing-8-footer.mobile.png",
+      "label": "Landing footer (mobile)"
+    }
+  ],
+  "removed": [],
+  "unchanged": 0
+}
