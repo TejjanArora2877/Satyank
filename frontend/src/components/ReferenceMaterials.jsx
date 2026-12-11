@@ -132,6 +132,8 @@ export default function ReferenceMaterials() {
       setDocToDelete(null);
       await fetchDocuments();
     } catch (err) {
+      // close the dialog so the error alert under it can be read
+      setDocToDelete(null);
       setError(err.message || 'Failed to delete document.');
     } finally {
       setDeleting(false);

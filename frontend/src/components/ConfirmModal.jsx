@@ -3,7 +3,8 @@ import { Trash2 } from 'lucide-react';
 
 /**
  * Confirmation dialog for destructive actions. With `confirmText`, the confirm button
- * stays disabled until the user types that exact text.
+ * stays disabled until the user types that exact text. `icon` and `busyLabel` change the
+ * picture and the busy wording for actions that are not a delete (discarding edits).
  */
 export default function ConfirmModal({
   title,
@@ -13,6 +14,8 @@ export default function ConfirmModal({
   busy = false,
   onConfirm,
   onCancel,
+  icon: Icon = Trash2,
+  busyLabel = 'Deleting…',
 }) {
   const [typed, setTyped] = useState('');
   const inputRef = useRef(null);
@@ -47,7 +50,7 @@ export default function ConfirmModal({
         onSubmit={handleSubmit}
       >
         <div className="confirm-modal-icon" aria-hidden="true">
-          <Trash2 size={20} />
+          <Icon size={20} />
         </div>
         <h3 id="confirm-modal-title" className="confirm-modal-title">{title}</h3>
         <div className="confirm-modal-body">{children}</div>
@@ -75,7 +78,7 @@ export default function ConfirmModal({
             Cancel
           </button>
           <button type="submit" className="btn btn-danger-solid" disabled={!canConfirm}>
-            {busy ? 'Deleting…' : confirmLabel}
+            {busy ? busyLabel : confirmLabel}
           </button>
         </div>
       </form>
