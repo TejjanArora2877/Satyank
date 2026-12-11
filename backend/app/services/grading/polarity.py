@@ -116,8 +116,39 @@ class PolarityMixin:
         norm = re.sub(r'\^\s*\{([^}]+)\}', r'^\1', norm)
         return norm
 
+    # Math copied from a rendered page (KaTeX/MathJax) arrives twice: the visible rendering, with
+    # superscripts flattened and "∣" bars ("O(∣G∣n3)"), then its TeX source ("O(|G|n^3)").
+    _MATH_CALL = r'[A-Za-z]{1,10}\((?:[^()]|\([^()]*\))*\)'
+    _DOUBLED_MATH_PATTERN = re.compile(rf'(?<![A-Za-z])({_MATH_CALL})\s?({_MATH_CALL})')
+    _INVISIBLE_MATH_CHARS = dict.fromkeys(map(ord, "⁡⁢⁣⁤​"), None)
+
+    @classmethod
+    def _math_skeleton(cls, expr: str) -> str:
+        s = expr.translate(cls._INVISIBLE_MATH_CHARS).replace("∣", "|").translate(cls._SUPERSCRIPT_TRANS)
+        return re.sub(r'[\s\\^_{}]', '', s).lower()
+
+    @classmethod
+    def _collapse_doubled_math(cls, text: str) -> str:
+        """Keeps only the TeX source of a formula written twice (rendering + source), which keeps the exponents."""
+        if not text or "(" not in text:
+            return text or ""
+
+        def collapse(m: "re.Match[str]") -> str:
+            shown, source = m.group(1), m.group(2)
+            if cls._math_skeleton(shown) != cls._math_skeleton(source):
+                return m.group(0)
+            source = source.translate(cls._INVISIBLE_MATH_CHARS)
+            # TeX commands that extraction split or left a backslash on ("\l og", "\log") take the rendering's word
+            for word in set(re.findall(r'[A-Za-z]{2,}', shown)):
+                source = re.sub(r'(?:\\\s*)?' + r'\s*'.join(map(re.escape, word)), word, source)
+            return source
+
+        return cls._DOUBLED_MATH_PATTERN.sub(collapse, text)
+
     MATH_EXPR_PATTERN = re.compile(
-        r'(?i)(?:\b(?:O|Omega|Theta|[A-Z]*SPACE|[A-Z]*TIME)\s*\([^)]+\)|'
+        # Complexity classes need math inside the parentheses (a variable, digit, log, ^ or |), so ordinary
+        # words such as "space (an auxiliary array)" or "runtime (the JVM)" are not taken for math.
+        r'(?i)(?:\b(?:O|Omega|Theta|[A-Z]*SPACE|[A-Z]*TIME)\s*\((?=[^)]*(?:\b[nmkvegx]\b|\d|log|\^|\|))[^)]+\)|'
         r'\b[a-z0-9]+\s*\^\s*\{?[a-z0-9\(\)\+\-]+\}?|'
         r'\b\d+\s*[a-z]\s*[\+\-]\s*\d+\b)'
     )

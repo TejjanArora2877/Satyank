@@ -57,7 +57,9 @@ class PropositionsMixin:
             r'(?i)\b(maximum|max)\s+marks?\b',
             r'(?i)\bmarks?\s+distribution\b',
             r'(?i)\bgrading\s+(criteria|rubric|guidelines?)\b',
-            r'(?i)\bthe\s+answer\s+must\s+(include|contain|mention)\b',
+            # Only count/format requirements are marking instructions; "The answer must include the role of X"
+            # states required content and is kept (its prefix is stripped by _clean_proposition).
+            r'(?i)\bthe\s+answer\s+must\s+(include|contain|mention)\s+(?:at\s+least|a\s+minimum\s+of|no\s+more\s+than|\d+|one|two|three|four|five)\b',
         ]
         return any(re.search(p, text) for p in patterns)
 
@@ -83,7 +85,7 @@ class PropositionsMixin:
         # 2. Strip teacher meta-framing prefixes
         s = re.sub(
             r'(?i)^(?:the\s+)?(?:answer|student|response|submission)\s+(?:should|must|needs to|ought to|has to)\s+'
-            r'(?:explain|describe|state|identify|demonstrate|show|mention|discuss|include|distinguish|differentiate|provide|cover)\s+(?:that|how|between)?\s*',
+            r'(?:explain|describe|state|identify|demonstrate|show|mention|discuss|include|contain|distinguish|differentiate|provide|cover)\s+(?:that|how|between)?\s*',
             '',
             s
         )
@@ -121,12 +123,18 @@ class PropositionsMixin:
         # 'Explain that <clause>' -> '<clause>'
         s = re.sub(r'(?i)^(?:explain|describe|discuss|detail)\s+that\s+', '', s)
         # 'Explain the relationship between A and B' -> 'A and B are related concepts'
+        # Without an instruction verb, only a bare noun phrase is rewritten: "The relationship between V and I
+        # is linear." is a statement and is kept as it is.
         m_rel = re.match(r'(?i)^(?:explain|describe|discuss)?\s*(?:the\s+)?relationship\s+between\s+(.*?)(?:\.|$)', s)
+        if m_rel and not re.match(r'(?i)^(?:explain|describe|discuss)\b', s) and re.search(r'(?i)\b(?:is|are|was|were)\b', m_rel.group(1)):
+            m_rel = None
         if m_rel:
             s = f"{m_rel.group(1).strip()} are related concepts"
 
         # 'Explain the difference between A and B' -> 'A and B differ in scope and function'
         m_diff = re.match(r'(?i)^(?:explain|describe|discuss)?\s*(?:the\s+)?difference\s+between\s+(.*?)(?:\.|$)', s)
+        if m_diff and not re.match(r'(?i)^(?:explain|describe|discuss)\b', s) and re.search(r'(?i)\b(?:is|are|was|were)\b', m_diff.group(1)):
+            m_diff = None
         if m_diff:
             s = f"{m_diff.group(1).strip()} differ in scope and function"
 
@@ -134,8 +142,9 @@ class PropositionsMixin:
         s = re.sub(r'(?i)^(?:explain|describe|discuss|detail|state|outline|clarify|elaborate\s+on)\s+', '', s)
         s = re.sub(r'(?i)^(?:explains?|describes?|states?|discusses?)\s+(?:how|that)\s+', '', s)
         s = re.sub(r'(?i)^(?:defines?|definition\s+of)\s+', '', s)
-        s = re.sub(r'(?i)^(?:identifies|identify|list|lists|name|names|provide|provides)\s+valid\s+', 'Valid ', s)
-        s = re.sub(r'(?i)^(?:identifies|identify|list|lists|name|names|provide|provides)\s+(?:the\s+)?', 'The ', s)
+        # Only instructions ("List the ...", "Names valid ..."); "Lists are mutable ..." is a statement about lists
+        s = re.sub(r'(?i)^(?:identifies|identify|list|lists|name|names|provide|provides)\s+(?!(?:are|is|was|were|can|could|have|has|had|must|should|may|might|will|would|do|does|did|of|in|on)\b)valid\s+', 'Valid ', s)
+        s = re.sub(r'(?i)^(?:identifies|identify|list|lists|name|names|provide|provides)\s+(?!(?:are|is|was|were|can|could|have|has|had|must|should|may|might|will|would|do|does|did|of|in|on)\b)(?:the\s+)?', 'The ', s)
         s = re.sub(r'(?i)^(?:apply|applies)\s+these\s+concepts\s+to\s+', 'Applied to ', s)
         s = re.sub(r'(?i)^(?:propose|proposes)\s+a\s+', 'A ', s)
 
@@ -267,7 +276,9 @@ class PropositionsMixin:
                         expanded_sents.append(f"It functions as {p2}")
                     elif connector.startswith("provides"):
                         expanded_sents.append(f"It provides {p2}")
-                    elif re.match(r'(?i)^(an?|the)\s+', p2):
+                    elif re.match(r'(?i)^(an?|the)\s+', p2) and connector.startswith(("recognize", "consider")):
+                        # "... and recognizes it as a X" -> "It is a X"; "... and identifies the next
+                        # process" keeps its verb ("It identifies the next process")
                         expanded_sents.append(f"It is {p2}")
                     else:
                         expanded_sents.append(f"It {connector} {p2}")
@@ -337,12 +348,33 @@ class PropositionsMixin:
             return [], False
 
         raw_list = m.group(2)
-        raw_items = re.split(r',|\bor\b|\band\b', raw_list)
-        items = [re.sub(r'^\s*(such as|including|e\.g\.?|applications in)\s*', '', it).strip() for it in raw_items]
+        # Split on commas and "or"; split "and" only once, in the final segment ("A, B and C"),
+        # so items such as "hold and wait" stay whole.
+        raw_items = [it for it in re.split(r'[,;]|\bor\b', raw_list) if it.strip()]
+        if raw_items:
+            last = re.sub(r'^\s*and\s+', '', raw_items[-1].strip(), flags=re.IGNORECASE)
+            head, sep, tail = last.rpartition(' and ')
+            raw_items[-1:] = [head, tail] if sep and head.strip() else [last]
+        items = [re.sub(r'^\s*(such as|including|e\.g\.?|applications in|and)\s+', '', it.strip(), flags=re.IGNORECASE).strip()
+                 for it in raw_items]
         items = [it for it in items if len(it) > 3]
 
         is_proportional = bool(items) and (len(items) >= 3 or bool(re.search(r'(?i)\b(proportionately|partial marks|number and relevance|list some|applications|examples|tasks)\b', criterion_description)))
         return items, is_proportional
+
+    @classmethod
+    def _asks_for_explanation(cls, criterion_description: str) -> bool:
+        """True when the criterion asks for an explanation ("Explains how X works, including A, B and C")
+        rather than a list. For such criteria the listed items are only part of what is required, so naming
+        them is not enough; list requests ("Lists...", "Name...") and plain lists of examples are measured
+        by item count."""
+        asks_for_list = re.search(
+            r'(?i)\b(?:proportionately|partial marks|number and relevance|list some|lists?|listing|names?|naming|enumerates?)\b',
+            criterion_description)
+        asks_to_explain = re.search(
+            r'(?i)\b(?:explain|explains|explaining|describe|describes|describing|discuss|discusses|justify|justifies)\b',
+            criterion_description)
+        return bool(asks_to_explain) and not asks_for_list
 
     @classmethod
     def _evaluate_enumeration_coverage(cls, items: List[str], student_text: str) -> Tuple[float, List[str], List[str]]:
@@ -369,8 +401,8 @@ class PropositionsMixin:
             it_lower = it.lower()
             text_lower = student_text.lower()
 
-            # Exact or token match or high semantic embedding match
-            if it_lower in text_lower or best_sim >= 0.65:
+            # Whole-phrase match (so "wait" cannot match inside "circular wait") or high semantic embedding match
+            if re.search(r'\b' + re.escape(it_lower) + r'\b', text_lower) or best_sim >= 0.65:
                 matched.append(it)
             else:
                 missing.append(it)

@@ -26,15 +26,34 @@ STOPWORDS = {
 }
 
 ANCHOR_REGEX = re.compile(
-    r'(?im)^\s*(?:'
-    r'(?:question|ques|q|answer|ans|part)\s*[\.\:\-\)]*\s*(\d+|[a-zA-Z])\b'
-    r'|(\d+)[\.\)]\s+'
-    r'|\((\d+)\)\s+'
+    # [ \t]* rather than \s*: \s* would also consume newlines, so every line start inside a run of blank
+    # lines would rescan the rest of the run (quadratic time on long blank runs)
+    r'(?im)^[ \t]*(?:'
+    r'(?:question|ques|q|answer|ans|part)\s*[\.\:\-\)]*\s*(?P<kw_num>\d+)\b'
+    # A letter label ("Part A:", "Question B)") needs a delimiter or line end after it, and is not
+    # accepted after answer/ans, so "Ans: A process is..." stays an answer that starts with "A".
+    r'|(?:question|ques|q|part)\s*[\.\:\-\)]*\s*(?P<kw_letter>[a-zA-Z])(?=[ \t]*(?:[\.\:\-\)]|$))'
+    r'|(?P<list_num>\d+)[\.\)]\s+'
+    r'|\((?P<paren_num>\d+)\)\s+'
     r')'
 )
 
+
+def _starts_paragraph(text: str, pos: int) -> bool:
+    """True when pos is at the start of the text or of a new paragraph (only spaces/tabs before it on its
+    line, and a blank line or the start of the text before that line). A bare "1." / "(1)" anchor only
+    counts there; numbered lines inside a paragraph are a list within one answer. Looks back at most two
+    lines, so checking every numbered line of a long list stays linear."""
+    line_start = text.rfind("\n", 0, pos) + 1
+    if text[line_start:pos].strip(" \t\r"):
+        return False
+    if line_start == 0:
+        return True
+    prev_start = text.rfind("\n", 0, line_start - 1) + 1
+    return not text[prev_start:line_start - 1].strip(" \t\r")
+
 INLINE_ANCHOR_REGEX = re.compile(
-    r'(?im)^\s*(?:question|ques|q)\s*(\d+)\s*[:\.\-\)]\s+'
+    r'(?im)^[ \t]*(?:question|ques|q)\s*(\d+)\s*[:\.\-\)]\s+'
 )
 
 EXPLICIT_PREFIX_REGEX = re.compile(
@@ -124,10 +143,14 @@ class AnswerSegmenter:
         for m in ANCHOR_REGEX.finditer(text):
             if m.start() in seen_starts:
                 continue
-            raw_lbl = m.group(1) or m.group(2) or m.group(3)
+            raw_lbl = m.group("kw_num") or m.group("kw_letter") or m.group("list_num") or m.group("paren_num")
             if not raw_lbl:
                 continue
-            is_explicit = bool(m.group(1))
+            is_explicit = bool(m.group("kw_num") or m.group("kw_letter"))
+            if not is_explicit:
+                label_pos = m.start("list_num") if m.group("list_num") else m.start("paren_num") - 1
+                if not _starts_paragraph(text, label_pos):
+                    continue
 
             target_order: Optional[int] = None
             if raw_lbl.isdigit():
@@ -209,6 +232,13 @@ class AnswerSegmenter:
         if not paragraphs:
             return {}
 
+        # Answers separated only by single line breaks form fewer paragraphs than questions, so route
+        # line by line instead; a line that matches no question stays with the line before it.
+        lines = [l.strip() for l in text.splitlines() if l.strip()]
+        line_mode = len(paragraphs) < len(questions) and len(lines) > len(paragraphs)
+        if line_mode:
+            paragraphs = lines
+
         # Build target profile for each question
         q_profiles: List[str] = []
         q_token_sets: List[set] = []
@@ -244,6 +274,7 @@ class AnswerSegmenter:
         para_embs = ModelsLoader.encode_texts(paragraphs)  # Shape (P, D)
 
         assigned_paras: Dict[str, List[str]] = {qid: [] for qid in q_ids}
+        previous_qid: Optional[str] = None
 
         for p_idx, p_text in enumerate(paragraphs):
             p_emb = para_embs[p_idx]
@@ -262,6 +293,9 @@ class AnswerSegmenter:
             if best_sim >= 0.30 or best_overlap >= 2:
                 best_qid = q_ids[best_idx]
                 assigned_paras[best_qid].append(p_text)
+                previous_qid = best_qid
+            elif line_mode and previous_qid is not None:
+                assigned_paras[previous_qid].append(p_text)
             else:
                 logger.info(
                     f"[AnswerSegmenter] Discarded off-topic paragraph: "

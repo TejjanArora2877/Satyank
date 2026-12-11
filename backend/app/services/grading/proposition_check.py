@@ -263,38 +263,27 @@ class PropositionCheckMixin:
 
         if is_contradiction:
             p_mult = 0.0
-        elif ent_score >= 0.55 and is_concept_grounded:
-            if ent_score >= 0.65 or has_citation_verification:
-                p_mult = 1.0
-            else:
-                p_mult = ent_score
-        elif ent_score >= 0.20 and is_concept_grounded:
-            if best_sim >= 0.80 or (best_sim >= 0.50 and distinctive_ratio >= 0.45):
-                fuzzy = cls._fuzzy_similarity_multiplier(best_sim, 0.50, 0.85)
-                base_mult = min(1.0, 0.50 + 0.50 * max(ent_score, fuzzy, distinctive_ratio))
-                p_mult = 1.0 if has_citation_verification else base_mult
-            else:
-                p_mult = 0.0
         else:
-            best_cand_subj = cls._extract_linearized_subject(best_cand, known_table_headers) if best_cand else None
-            if (
-                is_concept_grounded
-                and prop_subj is None
-                and best_cand_subj is None
-                and best_sim >= 0.70
-                and distinctive_ratio >= 0.55
-                and best_cand
-                and cls._is_same_polarity_paraphrase(
-                    best_cand, prop, best_sim,
-                    cls._extract_content_tokens(best_cand),
-                    prop_tokens, distinctive_prop_tokens
+            paraphrase_eligible = False
+            if is_concept_grounded and ent_score < 0.20:
+                best_cand_subj = cls._extract_linearized_subject(best_cand, known_table_headers) if best_cand else None
+                paraphrase_eligible = bool(
+                    prop_subj is None
+                    and best_cand_subj is None
+                    and best_sim >= 0.70
+                    and distinctive_ratio >= 0.55
+                    and best_cand
+                    and cls._is_same_polarity_paraphrase(
+                        best_cand, prop, best_sim,
+                        cls._extract_content_tokens(best_cand),
+                        prop_tokens, distinctive_prop_tokens
+                    )
                 )
-            ):
-                p_mult = max(0.65, cls._fuzzy_similarity_multiplier(best_sim, 0.45, 0.80))
-            elif is_concept_grounded and best_sim >= 0.85 and distinctive_ratio >= 0.75:
-                p_mult = 0.50 if has_citation_verification else 0.25
-            else:
-                p_mult = 0.0
+            p_mult = cls._proposition_credit(
+                ent_score=ent_score, best_sim=best_sim, distinctive_ratio=distinctive_ratio,
+                has_citation_verification=has_citation_verification,
+                paraphrase_eligible=paraphrase_eligible, is_concept_grounded=is_concept_grounded,
+            )
 
         if is_contradiction:
             missing_concepts.append(prop)
@@ -312,6 +301,47 @@ class PropositionCheckMixin:
         if p_mult >= 0.50:
             demonstrated_props.add(prop)
         proposition_multipliers.append(p_mult)
+
+    @classmethod
+    def _similarity_band_credit(cls, ent_score: float, best_sim: float, distinctive_ratio: float,
+                                has_citation_verification: bool) -> float:
+        """Credit for moderate entailment backed by similarity (the 0.20-0.55 band)."""
+        if best_sim >= 0.80 or (best_sim >= 0.50 and distinctive_ratio >= 0.45):
+            if has_citation_verification:
+                return 1.0
+            fuzzy = cls._fuzzy_similarity_multiplier(best_sim, 0.50, 0.85)
+            return min(1.0, 0.50 + 0.50 * max(ent_score, fuzzy, distinctive_ratio))
+        return 0.0
+
+    @classmethod
+    def _proposition_credit(
+        cls,
+        ent_score: float,
+        best_sim: float,
+        distinctive_ratio: float,
+        has_citation_verification: bool,
+        paraphrase_eligible: bool,
+        is_concept_grounded: bool = True,
+    ) -> float:
+        """
+        Credit multiplier for a non-contradicted proposition. For fixed similarity evidence it never
+        decreases as entailment rises: the 0.55-0.65 band gets at least the similarity-band credit, and the
+        low-entailment paraphrase credit is capped at what an entailment of 0.20 would earn.
+        """
+        if not is_concept_grounded:
+            return 0.0
+        if ent_score >= 0.55:
+            if ent_score >= 0.65 or has_citation_verification:
+                return 1.0
+            return max(ent_score, cls._similarity_band_credit(ent_score, best_sim, distinctive_ratio, False))
+        if ent_score >= 0.20:
+            return cls._similarity_band_credit(ent_score, best_sim, distinctive_ratio, has_citation_verification)
+        if paraphrase_eligible:
+            cap = cls._similarity_band_credit(0.20, best_sim, distinctive_ratio, has_citation_verification)
+            return min(max(0.65, cls._fuzzy_similarity_multiplier(best_sim, 0.45, 0.80)), cap)
+        if best_sim >= 0.85 and distinctive_ratio >= 0.75:
+            return 0.50 if has_citation_verification else 0.25
+        return 0.0
 
     @classmethod
     def _forward_entailment(
