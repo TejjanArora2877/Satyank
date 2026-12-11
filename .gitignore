@@ -60,3 +60,6 @@ skills-lock.json
 .taste-skill/
 landing/.taste-skill/
 landing/shots/
+
+# UI screenshot tool output (tools/ui-snapshots)
+tools/ui-snapshots/.out/
