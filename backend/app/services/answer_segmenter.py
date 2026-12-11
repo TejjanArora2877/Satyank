@@ -38,9 +38,19 @@ ANCHOR_REGEX = re.compile(
     r')'
 )
 
-# A bare "1." / "(1)" anchor only counts when it starts the text or a new paragraph; numbered lines
-# inside a paragraph are a list within one answer.
-PARAGRAPH_START_REGEX = re.compile(r'(?:\A|\n[ \t]*\n)[ \t]*\Z')
+
+def _starts_paragraph(text: str, pos: int) -> bool:
+    """True when pos is at the start of the text or of a new paragraph (only spaces/tabs before it on its
+    line, and a blank line or the start of the text before that line). A bare "1." / "(1)" anchor only
+    counts there; numbered lines inside a paragraph are a list within one answer. Looks back at most two
+    lines, so checking every numbered line of a long list stays linear."""
+    line_start = text.rfind("\n", 0, pos) + 1
+    if text[line_start:pos].strip(" \t\r"):
+        return False
+    if line_start == 0:
+        return True
+    prev_start = text.rfind("\n", 0, line_start - 1) + 1
+    return not text[prev_start:line_start - 1].strip(" \t\r")
 
 INLINE_ANCHOR_REGEX = re.compile(
     r'(?im)^[ \t]*(?:question|ques|q)\s*(\d+)\s*[:\.\-\)]\s+'
@@ -139,7 +149,7 @@ class AnswerSegmenter:
             is_explicit = bool(m.group("kw_num") or m.group("kw_letter"))
             if not is_explicit:
                 label_pos = m.start("list_num") if m.group("list_num") else m.start("paren_num") - 1
-                if not PARAGRAPH_START_REGEX.search(text[:label_pos]):
+                if not _starts_paragraph(text, label_pos):
                     continue
 
             target_order: Optional[int] = None

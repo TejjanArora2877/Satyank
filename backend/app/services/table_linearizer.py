@@ -264,10 +264,15 @@ class TableLinearizer:
         short labels without sentence punctuation. Otherwise every row is data and the headers are empty,
         so the linearizer writes key-value or "Column N" sentences instead of treating row 1 as labels."""
         first = raw_rows[0]
-        looks_like_header = all(
-            len((cell or "").split()) <= 6 and not re.search(r';|\.\s*$', (cell or "").strip())
-            for cell in first
-        )
+
+        def label_like(cell: str) -> bool:
+            words = (cell or "").split()
+            # A full stop ends a sentence only after several words; "S.No.", "Q. No." or "Marks Avail."
+            # are abbreviated labels
+            ends_sentence = len(words) > 3 and re.search(r'\.\s*$', cell or "")
+            return len(words) <= 6 and ";" not in (cell or "") and not ends_sentence
+
+        looks_like_header = all(label_like(cell) for cell in first)
         if looks_like_header or len(raw_rows) == 1:
             return first, raw_rows[1:]
         return [], raw_rows

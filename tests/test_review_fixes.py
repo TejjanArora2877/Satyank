@@ -774,3 +774,66 @@ def test_continued_header_is_still_stripped():
 
     assert "It retransmits lost segments." in parsed["questions"][0]["model_answer"]
     assert "continued" not in parsed["questions"][0]["model_answer"].lower()
+
+
+# ---------------------------------------------------------------------------------------------
+# Found in the review of PR #4
+# ---------------------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("header", [["S.No.", "Criterion", "Marks"],
+                                    ["Q. No.", "Criteria", "Max. Marks"],
+                                    ["Criterion", "Description", "Marks Avail."]])
+def test_header_row_with_abbreviations_is_kept(header):
+    headers, rows = TableLinearizer._split_header_row([header, ["1", "Definition", "2"]])
+
+    assert headers == header
+    assert rows == [["1", "Definition", "2"]]
+
+
+def test_sentence_first_row_is_still_data():
+    first = ["TCP is a reliable protocol.", "It uses acknowledgements."]
+    headers, rows = TableLinearizer._split_header_row([first, ["UDP is unreliable.", "No acknowledgements."]])
+
+    assert headers == []
+    assert rows[0] == first
+
+
+@pytest.mark.parametrize("line, answer", [
+    ("Model Answer (5 marks): TCP is a connection-oriented protocol.", "TCP is a connection-oriented protocol."),
+    ("Model Answer – TCP is a connection-oriented protocol.", "TCP is a connection-oriented protocol."),
+])
+def test_model_answer_header_with_marks_note_or_en_dash(line, answer):
+    parsed = _parse("Question 1: Define TCP.\n" + line + "\n"
+                    "Rubric (5 marks):\n- Definition (5 marks): Defines TCP.\n")
+
+    q = parsed["questions"][0]
+    assert q["question_text"] == "Define TCP."
+    assert q["model_answer"] == answer
+    assert [c["name"] for c in q["criteria"]] == ["Definition"]
+
+
+def test_long_numbered_list_is_split_quickly():
+    import time as _time
+    text = "Q1. Normalization steps:\n" + "".join(f"{i % 9 + 1}. step number {i}\n" for i in range(5000))
+
+    t0 = _time.perf_counter()
+    AnswerSegmenter._stage1_structural_anchors(
+        text, DB_QUESTIONS, {q["question_order"]: q["id"] for q in DB_QUESTIONS})
+
+    assert _time.perf_counter() - t0 < 1.0
+
+
+def test_question_ending_in_continued_starts_a_new_question():
+    parsed = _parse("Question 1: Explain the causes of the First World War.\nModel Answer: Alliances and militarism.\n"
+                    "Question 2: Explain why the war continued.\nModel Answer: Stalemate on the western front.\n")
+
+    assert len(parsed["questions"]) == 2
+    assert parsed["questions"][1]["question_text"] == "Explain why the war continued."
+
+
+def test_rubric_bullet_ending_in_continued_is_its_own_criterion():
+    parsed = _parse("Question 1: Explain inflation.\nModel Answer: Prices rise.\nRubric:\n"
+                    "- Definition (2 marks): Defines inflation.\n"
+                    "- Persistence (3 marks): Explains why inflation continued.\n")
+
+    assert [c["name"] for c in parsed["questions"][0]["criteria"]] == ["Definition", "Persistence"]

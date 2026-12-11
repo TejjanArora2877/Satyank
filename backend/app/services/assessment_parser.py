@@ -43,11 +43,14 @@ class AssessmentDocumentParser:
     )
     MODEL_ANSWER_PATTERN = re.compile(
         # A colon/dash or the end of the line must follow, so "Answer the following ..." or "Answers will
-        # vary." are not section headers
-        r'(?i)^\s*(?:model\s+answer|authoritative\s+answer|expected\s+answer|sample\s+answer|answer\s+key|solution|answer)\s*(?:[:\-]\s*(.*)|$)'
+        # vary." are not section headers. A bracketed note ("Model Answer (5 marks):") and en/em dashes
+        # are allowed before it.
+        r'(?i)^\s*(?:model\s+answer|authoritative\s+answer|expected\s+answer|sample\s+answer|answer\s+key|solution|answer)'
+        r'\s*(?:\([^)]*\)\s*)?(?:[:\-–—]\s*(.*)|$)'
     )
     RUBRIC_HEADER_PATTERN = re.compile(
-        r'(?i)^\s*(?:rubric|grading\s+criteria|marking\s+criteria|evaluation\s+criteria|marking\s+scheme|criteria)\s*(?:[:\-]\s*(.*)|$)'
+        r'(?i)^\s*(?:rubric|grading\s+criteria|marking\s+criteria|evaluation\s+criteria|marking\s+scheme|criteria)'
+        r'\s*(?:\([^)]*\)\s*)?(?:[:\-–—]\s*(.*)|$)'
     )
     # "- Name (2 marks): description". The separator is a colon or a dash with spaces around it, so a
     # hyphenated name ("Cross-validation") stays whole; a marks-only bullet ("- Accuracy (2 marks)") needs none.
@@ -74,12 +77,27 @@ class AssessmentDocumentParser:
         if not m:
             return line.strip()
         prefix = line[:m.start()].strip()
-        header_like = re.fullmatch(
-            r'(?i)(?:(?:question|ques|q|problem|part|model\s+answer|answer|rubric)\b)?[\d.:\-) ]*', prefix
-        )
+        header_like = AssessmentDocumentParser.CONTINUATION_HEADER_PATTERN.fullmatch(prefix)
         if not header_like:
             return line.strip()
         return line[m.end():].lstrip(" \t:.-)").strip()
+
+    CONTINUATION_HEADER_PATTERN = re.compile(
+        r'(?i)(?:(?:question|ques|q|problem|part|model\s+answer|answer|rubric)\b)?[\d.:\-) ]*'
+    )
+
+    @classmethod
+    def _is_continuation_line(cls, line: str) -> bool:
+        """True for "(continued)" / "(cont.)" markers, a header followed by the marker ("Question 2 continued:"),
+        or a marker that ends a line holding only a header ("Question 2 - continued", "Continued."). A sentence
+        that ends in the word ("Explain why the war continued.") or uses it ("Why has inflation continued to
+        rise?") is ordinary text."""
+        if re.search(r'(?i)\(\s*(?:continued|cont\.?|contd\.?)\s*\)', line):
+            return True
+        if re.match(r'(?i)^\s*(?:question|ques|q|problem|part|model\s+answer|answer|rubric)\b[\s\d.:\-)]*(?:continued|cont\.?|contd\.?)\b', line):
+            return True
+        m_tail = re.search(r'(?i)\b(?:continued|cont\.|contd\.?)\s*[:.\-)]*\s*$', line)
+        return bool(m_tail) and bool(cls.CONTINUATION_HEADER_PATTERN.fullmatch(line[:m_tail.start()].strip()))
 
     @classmethod
     def _parse_bullet_criterion(cls, line: str) -> Optional[Dict[str, Any]]:
@@ -343,13 +361,7 @@ class AssessmentDocumentParser:
                         continue
 
                     # Check for explicit continuation markers (e.g. "Question 2 (Continued)", "Model Answer (cont.)")
-                    # "(continued)" / "(cont.)", a trailing "... continued", or a header followed by it
-                    # ("Question 2 continued"); "Why has inflation continued to rise?" is a question
-                    is_continuation = bool(
-                        re.search(r'(?i)\(\s*(?:continued|cont\.?|contd\.?)\s*\)', stripped)
-                        or re.search(r'(?i)\b(?:continued|cont\.|contd\.?)\s*[:.\-)]*\s*$', stripped)
-                        or re.match(r'(?i)^\s*(?:question|ques|q|problem|part|model\s+answer|answer|rubric)\b[\s\d.:\-)]*(?:continued|cont\.?|contd\.?)\b', stripped)
-                    )
+                    is_continuation = cls._is_continuation_line(stripped)
                     if is_continuation:
                         if curr_q:
                             if re.search(r'\b(?:model\s+answer|answer)\b', stripped, re.IGNORECASE):
