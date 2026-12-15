@@ -124,3 +124,56 @@ def test_text_around_tables_is_kept_when_page_box_is_offset():
     assert "Opening sentence above the table." in text
     assert "Closing sentence below the table." in text
     assert "For Parser CKY, Time is cubic." in text
+
+
+def _pdf_with_running_heads(n_pages: int = 3, first: int = 31) -> bytes:
+    doc = fitz.open()
+    for i in range(n_pages):
+        p = doc.new_page()
+        p.insert_text((50, 50), f"Formal Language Theory {first + i}", fontsize=9)
+        p.insert_text((50, 100), f"Body sentence number {i} about grammars.", fontsize=11)
+        p.insert_text((50, 800), "Draft copy", fontsize=9)
+    return doc.tobytes()
+
+
+def test_pdf_pages_carry_raw_head_and_foot_lines():
+    result = TableLinearizer.extract_from_file(_pdf_with_running_heads(), filename="book.pdf")
+    pages = result["pages"]
+    assert [p["head_line"] for p in pages] == [f"Formal Language Theory {n}" for n in (31, 32, 33)]
+    assert [p["foot_line"] for p in pages] == ["Draft copy"] * 3
+    # the page text itself is unchanged: the lines are extra information, not removed
+    assert pages[0]["text"].startswith("Formal Language Theory 31")
+    assert "Draft copy" in pages[0]["text"]
+
+
+def _table(page, y0, rows):
+    x0, cw, rh = 50, 150, 24
+    for r in range(len(rows) + 1):
+        page.draw_line((x0, y0 + r * rh), (x0 + 2 * cw, y0 + r * rh))
+    for c in range(3):
+        page.draw_line((x0 + c * cw, y0), (x0 + c * cw, y0 + len(rows) * rh))
+    for r, row in enumerate(rows):
+        for c, text in enumerate(row):
+            page.insert_text((x0 + c * cw + 6, y0 + r * rh + 16), text, fontsize=10)
+
+
+def test_head_and_foot_lines_survive_table_stitching():
+    """Page 2 starts with a continued table that stitching merges into page 1's table."""
+    doc = fitz.open()
+    p1 = doc.new_page()
+    p1.insert_text((50, 40), "Parsing Algorithms 7", fontsize=9)
+    _table(p1, 700, [["Parser", "Time"], ["CKY", "cubic"]])
+    p2 = doc.new_page()
+    _table(p2, 40, [["Earley", "cubic"], ["Shift", "linear"]])
+    p2.insert_text((50, 300), "Closing text of page 2.", fontsize=11)
+    blocks = TableLinearizer.extract_document_blocks("book.pdf", doc.tobytes())
+    assert [b["page"] for b in blocks if b["type"] == "table"] == [1]  # stitched
+    pages = TableLinearizer.extract_from_file(doc.tobytes(), filename="book.pdf")["pages"]
+    assert [p["page_number"] for p in pages] == [1, 2]
+    assert pages[1]["head_line"] == "Earley cubic"
+    assert pages[1]["foot_line"] == "Closing text of page 2."
+
+
+def test_non_pdf_pages_have_no_head_lines():
+    pages = TableLinearizer.extract_from_file(b"Line one.\nLine two.", filename="notes.txt")["pages"]
+    assert "head_line" not in pages[0] and "foot_line" not in pages[0]

@@ -668,12 +668,33 @@ class TableLinearizer:
         return {}, default_text
 
     @classmethod
+    def _page_edge_lines(cls, page_text: str) -> Tuple[str, str]:
+        """The page's raw first and last non-empty lines (where running heads and feet sit)."""
+        lines = [ln.strip() for ln in cls._CID_PATTERN.sub('', page_text or "").splitlines() if ln.strip()]
+        return (lines[0], lines[-1]) if lines else ("", "")
+
+    @classmethod
     def _extract_pdf_page_blocks(cls, page, page_idx: int) -> List[Dict[str, Any]]:
-        """Ordered text and table blocks for one pdfplumber page (tables found with two line-detection settings)."""
-        blocks: List[Dict[str, Any]] = []
+        """
+        Ordered text and table blocks for one pdfplumber page. Every block carries the
+        page's raw first and last lines (head_line, foot_line), so they survive table
+        stitching removing some of the page's blocks.
+        """
         # Only what lies on the page: printers' slugs drawn outside the MediaBox are not text
         page = page.crop(page.bbox)
         text_kw, full_text = cls._page_text_settings(page)
+        head_line, foot_line = cls._page_edge_lines(full_text)
+        blocks = cls._pdf_page_content_blocks(page, page_idx, text_kw, full_text)
+        for b in blocks:
+            b["head_line"], b["foot_line"] = head_line, foot_line
+        return blocks
+
+    @classmethod
+    def _pdf_page_content_blocks(
+        cls, page, page_idx: int, text_kw: Dict[str, float], full_text: str
+    ) -> List[Dict[str, Any]]:
+        """Text and table blocks of one page (tables found with two line-detection settings)."""
+        blocks: List[Dict[str, Any]] = []
         try:
             settings_tables = page.find_tables(table_settings=cls.PDF_TABLE_SETTINGS)
         except Exception:
@@ -796,7 +817,12 @@ class TableLinearizer:
 
                 total_pages = max(page_map.keys()) if page_map else 1
                 pages = [
-                    {"page_number": p, "text": cls.render_blocks_to_text(p_blocks)}
+                    {
+                        "page_number": p,
+                        "text": cls.render_blocks_to_text(p_blocks),
+                        "head_line": p_blocks[0].get("head_line", ""),
+                        "foot_line": p_blocks[0].get("foot_line", ""),
+                    }
                     for p, p_blocks in sorted(page_map.items())
                 ]
             else:
