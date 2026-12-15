@@ -148,3 +148,22 @@ def test_reindex_waits_for_batches_before_each_swap():
     calls = []
     assert document_indexer.reindex_outdated_documents(wait_for_idle=lambda: calls.append(1)) == 2
     assert len(calls) == 2
+
+
+def test_startup_starts_reindex_for_outdated_documents():
+    doc_id = _upload()
+    _make_outdated(doc_id)
+    document_indexer._background_thread = None
+    with TestClient(app):
+        thread = document_indexer._background_thread
+        assert thread is not None and thread.name == "document-reindex"
+        thread.join(timeout=120)
+    assert _doc(doc_id)["extraction_version"] == 2
+    assert not any("OLDTEXT" in t for t in _chunk_texts(doc_id))
+
+
+def test_startup_starts_no_thread_when_nothing_is_outdated():
+    _upload()
+    document_indexer._background_thread = None
+    with TestClient(app):
+        assert document_indexer._background_thread is None
