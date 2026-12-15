@@ -177,3 +177,70 @@ def test_head_and_foot_lines_survive_table_stitching():
 def test_non_pdf_pages_have_no_head_lines():
     pages = TableLinearizer.extract_from_file(b"Line one.\nLine two.", filename="notes.txt")["pages"]
     assert "head_line" not in pages[0] and "foot_line" not in pages[0]
+
+
+# ---------------------------------------------------------------- reference-document cleanup
+
+from backend.app.services.preprocessor import Preprocessor  # noqa: E402
+
+
+def _book_pages(n, head=lambda i: f"Formal Language Theory {i + 30}", foot=lambda i: f"{i + 30}", body=None):
+    pages = []
+    for i in range(n):
+        h, f = head(i), foot(i)
+        text = body(i) if body else f"Sentence {i} explains how grammars generate languages."
+        pages.append({"page_number": i + 1, "text": f"{h}\n{text}\n{f}", "head_line": h, "foot_line": f})
+    return pages
+
+
+def test_running_heads_and_feet_are_stripped():
+    pages = _book_pages(
+        12,
+        head=lambda i: f"Formal Language Theory {i + 30}" if i % 2 else f"{i + 30} Shuly Wintner",
+    )
+    chunks = Preprocessor.elc_chunk_document(pages)
+    texts = [c["text"] for c in chunks]
+    assert len(texts) == 12
+    assert not any("Formal Language Theory" in t or "Wintner" in t for t in texts)
+    assert texts[0] == "Sentence 0 explains how grammars generate languages."
+
+
+def test_back_matter_pages_are_skipped():
+    pages = _book_pages(12, head=lambda i: f"References {i + 30}" if i >= 9 else f"Parsing {i + 30}")
+    chunks = Preprocessor.elc_chunk_document(pages)
+    assert sorted({c["page_number"] for c in chunks}) == list(range(1, 10))
+
+
+def test_short_document_keeps_repeated_first_lines():
+    pages = _book_pages(5, head=lambda i: "Lecture 3: Hashing")
+    chunks = Preprocessor.elc_chunk_document(pages)
+    assert all(c["text"].startswith("Lecture 3: Hashing") for c in chunks)
+
+
+def test_head_not_stripped_when_text_does_not_start_with_it():
+    pages = _book_pages(12)
+    pages[4] = {**pages[4], "text": "For Parser CKY, Time is cubic.\nSentence 4 explains grammars.\n34"}
+    out = Preprocessor.strip_running_heads(pages)
+    assert out[4]["text"].startswith("For Parser CKY, Time is cubic.")
+
+
+def test_strip_running_heads_does_not_mutate_its_input():
+    pages = _book_pages(12)
+    before = [dict(p) for p in pages]
+    Preprocessor.strip_running_heads(pages)
+    assert pages == before
+
+
+def test_ligatures_are_mapped():
+    assert Preprocessor.normalize_text("ﬁnite classiﬁcation ﬂow, eﬀect, oﬃce, baﬄe, ﬅ ﬆ") == \
+        "finite classification flow, effect, office, baffle, st st"
+
+
+def test_pages_without_head_lines_are_unchanged():
+    pages = [{"page_number": None,
+              "text": "Notes header\nHashing maps data to values. Collisions happen.\n\nSecond paragraph here is long enough."}]
+    assert Preprocessor.elc_chunk_document(pages) == [{
+        "chunk_index": 0, "page_number": None,
+        "text": "Notes header Hashing maps data to values. Collisions happen. Second paragraph here is long enough.",
+        "char_count": 98, "word_count": 15,
+    }]
