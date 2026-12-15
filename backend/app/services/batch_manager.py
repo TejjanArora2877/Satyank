@@ -177,6 +177,11 @@ class BatchManager:
         return len(rows)
 
     @classmethod
+    def is_idle(cls) -> bool:
+        """True when no batch is queued or being graded."""
+        return cls._queue.unfinished_tasks == 0
+
+    @classmethod
     def _enqueue(cls, batch_id: str):
         cls._queue.put(batch_id)
         with cls._worker_lock:
