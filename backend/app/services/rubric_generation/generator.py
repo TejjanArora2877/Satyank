@@ -201,8 +201,12 @@ def _build_criterion(part: _Part, teacher_answer: bool) -> Tuple[GeneratedCriter
     stated = _premise_units([part.paragraph])
     points = reply["points"]
     ungrounded, unstated, wording = _problems(points, grounding, stated)
-    if ungrounded or unstated or wording:
-        retry = llm.write_criterion(part.text, part.paragraph, _feedback(ungrounded, unstated, wording))
+    # With a teacher answer, unbacked points only warn (spec B.5), so they neither trigger the retry
+    # nor appear in its feedback: a retry asked to remove them could silently drop the teacher's points.
+    retry_ungrounded = [] if teacher_answer else ungrounded
+    if retry_ungrounded or unstated or wording:
+        retry = llm.write_criterion(part.text, part.paragraph,
+                                    _feedback(retry_ungrounded, unstated, wording))
         if retry is not None:
             reply, points = retry, retry["points"]
             ungrounded, unstated, wording = _problems(points, grounding, stated)
@@ -283,6 +287,9 @@ def _teacher_answer(question_text: str, max_marks: float, doc_ids: List[str],
     unaddressed: List[int] = []  # part indexes with no sentence
     owner: List[int] = []  # part index of each built part
     for k, (part, sents) in enumerate(zip(qp.parts, assigned)):
+        # Spec B.5: the teacher's answer is the authority, so a part the textbook does not cover still
+        # gets a criterion from the teacher's sentences (with "Not backed" warnings), is not listed as
+        # uncovered, and NothingCovered is never raised here.
         if not sents:
             unaddressed.append(k)
             continue

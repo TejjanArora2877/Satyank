@@ -375,8 +375,11 @@ TEACHER_ANSWER = (
 def test_teacher_model_answer_is_returned_unchanged(monkeypatch):
     hash_reply = _crit([HASH_POINTS[0], INVENTED], "Hash table storage")
     bin_reply = _crit(BIN_POINTS[:2], "Binary search method")
-    w = FakeWorld(monkeypatch, criteria={"hash": [hash_reply, hash_reply], "binary": bin_reply})
+    # A retry would drop the teacher's unbacked point; it must never be asked for.
+    would_be_retry = _crit([HASH_POINTS[0], HASH_POINTS[0]], "Hash table storage")
+    w = FakeWorld(monkeypatch, criteria={"hash": [hash_reply, would_be_retry], "binary": bin_reply})
     result = generate_for_question(TWO_PARTS, 10, "ALL", model_answer=TEACHER_ANSWER)
+    assert [c["part"] for c in w.calls["write_criterion"]] == [HASH_Q, BIN_Q]  # no retry
     assert result.model_answer == TEACHER_ANSWER
     assert result.model_answer_generated is False
     assert w.calls["write_part_answer"] == []
@@ -423,14 +426,47 @@ def test_teacher_answer_first_part_with_no_sentence_warns_on_first_criterion(mon
 
 def test_teacher_answer_part_uncovered_by_textbook_still_gets_criterion(monkeypatch):
     answer = "Binary search works on a sorted array. Binary search halves the search interval at each step."
-    FakeWorld(monkeypatch, passages_by_key={"binary": [_passage(BIN_TEXT, 40, score=-3.0)]},
-              criteria={"binary": _crit(BIN_POINTS[:2], "Binary search method")})
+    w = FakeWorld(monkeypatch, passages_by_key={"binary": [_passage(BIN_TEXT, 40, score=-3.0)]},
+                  criteria={"binary": [_crit(BIN_POINTS[:2], "Binary search method"),
+                                       _crit(["Binary search is fast"] * 2, "Would-be retry")]})
     result = generate_for_question(BIN_Q, 4, "ALL", model_answer=answer)
+    assert len(w.calls["write_criterion"]) == 1  # no grounding retry for a teacher criterion
     (crit,) = result.criteria
     assert crit.description == "; ".join(BIN_POINTS[:2])
     assert crit.sources == []
     assert crit.warnings == [f"Not backed by the selected textbooks: {p}" for p in BIN_POINTS[:2]]
     assert result.uncovered_parts == []
+
+
+def test_teacher_unbacked_point_is_not_retried_or_dropped(monkeypatch):
+    answer = ("A hash table stores keys in an array of buckets. "
+              "Hash tables were invented by IBM engineers in 1953.")
+    first = _crit([HASH_POINTS[0], INVENTED], "Hash table storage")
+    retry = _crit([HASH_POINTS[0], HASH_POINTS[0]], "Hash table storage")
+    w = FakeWorld(monkeypatch, criteria={"hash": [first, retry]})
+    result = generate_for_question(HASH_Q, 4, "ALL", model_answer=answer)
+    assert len(w.calls["write_criterion"]) == 1
+    (crit,) = result.criteria
+    assert crit.description == f"{HASH_POINTS[0]}; {INVENTED}"
+    assert crit.warnings == [f"Not backed by the selected textbooks: {INVENTED}"]
+
+
+def test_teacher_retry_is_for_unstated_points_only(monkeypatch):
+    # INVENTED is unbacked (no retry for that); HASH_POINTS[1] is backed but the teacher never says it.
+    answer = ("A hash table stores keys in an array of buckets. "
+              "Hash tables were invented by IBM engineers in 1953.")
+    first = _crit([HASH_POINTS[0], INVENTED, HASH_POINTS[1]], "Hash table storage")
+    retry = _crit([HASH_POINTS[0], INVENTED], "Hash table storage")
+    w = FakeWorld(monkeypatch, criteria={"hash": [first, retry]})
+    result = generate_for_question(HASH_Q, 4, "ALL", model_answer=answer)
+    calls = w.calls["write_criterion"]
+    assert len(calls) == 2
+    assert HASH_POINTS[1] in calls[1]["feedback"]
+    assert INVENTED not in calls[1]["feedback"]
+    assert "textbook" not in calls[1]["feedback"]
+    (crit,) = result.criteria
+    assert crit.description == f"{HASH_POINTS[0]}; {INVENTED}"
+    assert crit.warnings == [f"Not backed by the selected textbooks: {INVENTED}"]
 
 
 # --- existing criteria case ----------------------------------------------------------------
