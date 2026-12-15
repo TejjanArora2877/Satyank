@@ -1,4 +1,4 @@
-from typing import List, Optional, Dict, Any
+from typing import List, Optional, Dict, Any, Literal
 from pydantic import BaseModel, Field
 
 # -------------------------------------------------------------
@@ -37,12 +37,23 @@ class RubricCriterionResponse(BaseModel):
     max_marks: float
     question_id: Optional[str] = None
 
+class QuestionGeneration(BaseModel):
+    model_answer: Literal["generated", "teacher"]
+    rubric: Literal["generated", "teacher"]
+    edited: bool = False
+    model: str
+    generated_at: str
+    sources: List[Dict[str, Any]] = Field(default_factory=list)
+    warnings: List[str] = Field(default_factory=list)
+    uncovered_parts: List[str] = Field(default_factory=list)
+
 class AssessmentQuestionCreate(BaseModel):
     question_order: Optional[int] = Field(None, description="1-indexed question order")
     question_text: str = Field(..., min_length=1, description="Question or assignment prompt")
     model_answer: Optional[str] = Field(None, description="Authoritative model answer")
     max_marks: Optional[float] = Field(None, description="Max marks for this question (summed from criteria if omitted)")
     criteria: List[RubricCriterionCreate] = Field(..., min_length=1, description="Rubric criteria for this question")
+    generation: Optional[QuestionGeneration] = None
 
 class AssessmentQuestionResponse(BaseModel):
     id: str
@@ -52,6 +63,7 @@ class AssessmentQuestionResponse(BaseModel):
     model_answer: Optional[str] = None
     max_marks: float
     criteria: List[RubricCriterionResponse] = Field(default_factory=list)
+    generation: Optional[QuestionGeneration] = None
 
 class AssessmentCreate(BaseModel):
     title: str = Field(..., min_length=1, description="Assessment title")
