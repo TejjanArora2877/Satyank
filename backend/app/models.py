@@ -29,6 +29,32 @@ class RubricCriterionCreate(BaseModel):
     description: str = Field(..., min_length=1, description="Detailed concept explanation")
     max_marks: float = Field(..., gt=0, description="Max marks for this criterion")
 
+class GenerateRequest(BaseModel):
+    question_text: str = Field(..., min_length=1)
+    max_marks: Optional[float] = None
+    doc_scope: str = "ALL"
+    model_answer: Optional[str] = None
+    criteria: Optional[List[RubricCriterionCreate]] = None
+
+class GenerationSource(BaseModel):
+    document_title: str
+    page_number: Optional[int] = None
+
+class GeneratedCriterionResponse(BaseModel):
+    name: str
+    description: str
+    max_marks: Optional[float] = None
+    sources: List[GenerationSource] = []
+    warnings: List[str] = []
+
+class GenerateResponse(BaseModel):
+    model_answer: str
+    model_answer_generated: bool
+    criteria: List[GeneratedCriterionResponse]
+    uncovered_parts: List[str]
+    sources: List[GenerationSource]
+    model: str
+
 class RubricCriterionResponse(BaseModel):
     id: str
     order_index: int

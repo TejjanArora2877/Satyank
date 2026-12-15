@@ -1,4 +1,5 @@
 import os
+import dataclasses
 import json
 import uuid
 import logging
@@ -14,8 +15,11 @@ from backend.app.models import (
     AssessmentListResponse,
     RubricCriterionResponse,
     AssessmentQuestionResponse,
-    QuestionGeneration
+    QuestionGeneration,
+    GenerateRequest,
+    GenerateResponse
 )
+from backend.app.services.rubric_generation import generator, llm
 from backend.app.services.assessment_parser import AssessmentDocumentParser
 from backend.app.config import settings
 from backend.app.errors import public_error_message
@@ -288,6 +292,31 @@ def list_assessments():
         for a in a_rows
     ]
     return AssessmentListResponse(assessments=assessments, total=len(assessments))
+
+OLLAMA_DOWN = "Generation needs Ollama, which isn't running."
+
+@router.post("/generate", response_model=GenerateResponse)
+def generate_rubric(data: GenerateRequest):
+    """Generate a question's model answer and/or rubric from the selected textbooks."""
+    if not llm.ollama_ready():
+        raise HTTPException(status_code=503, detail=OLLAMA_DOWN)
+    try:
+        result = generator.generate_for_question(
+            data.question_text,
+            data.max_marks,
+            data.doc_scope,
+            model_answer=data.model_answer,
+            criteria=[c.model_dump() for c in data.criteria] if data.criteria else None,
+        )
+    except generator.GenerationInputError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except generator.NothingCovered:
+        raise HTTPException(status_code=422, detail="The selected textbooks don't cover this question.")
+    except llm.GenerationTimeout:
+        raise HTTPException(status_code=504, detail="Ollama took too long to answer. Try again.")
+    except llm.GenerationUnavailable:
+        raise HTTPException(status_code=503, detail=OLLAMA_DOWN)
+    return GenerateResponse(**dataclasses.asdict(result))
 
 @router.get("/{assessment_id}", response_model=AssessmentResponse)
 def get_assessment(assessment_id: str):
