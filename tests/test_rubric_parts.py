@@ -128,3 +128,31 @@ def test_parts_are_substrings_of_the_question():
         for p in [qp.context] + qp.parts + qp.table_sentences:
             if p:
                 assert p in n
+
+
+def test_numbered_subparts_with_dot():
+    qp = split_question("1. Explain X. 2. Describe Y.")
+    assert qp.context == ""
+    assert qp.parts == ["Explain X.", "Describe Y."]
+
+
+def test_numbered_subparts_with_paren():
+    for q in ("1) Explain X. 2) Describe Y.", "(1) Explain X. (2) Describe Y."):
+        qp = split_question(q)
+        assert qp.context == ""
+        assert qp.parts == ["Explain X.", "Describe Y."]
+
+
+def test_verbs_used_as_nouns_do_not_split_lists():
+    for q in (
+        "Compare the array, list and tree structures.",
+        "Explain the process, state transitions and outputs.",
+        "Explain hashing (including open addressing, and show examples).",
+    ):
+        qp = split_question(q)
+        assert qp.parts == [q], qp.parts
+
+
+def test_coordinated_split_still_fires_with_clause_opener():
+    qp = split_question("Explain A, compare the B, and show how C works; justify why D.")
+    assert [p.split()[0] for p in qp.parts] == ["Explain", "compare", "show", "justify"]

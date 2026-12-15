@@ -25,10 +25,20 @@ _STARTS_INSTRUCTION = re.compile(
     rf"^(?:{_VERB_ALT}|{'|'.join(QUESTION_WORDS)})\b", re.IGNORECASE
 )
 _STARTS_VERB = re.compile(rf"^(?:{_VERB_ALT})\b", re.IGNORECASE)
-_SENTENCE_SPLIT = re.compile(r"(?<=[.?!])\s+(?=[A-Z(])")
-_COORDINATED = re.compile(rf"[,;]\s*(?:and\s+)?(?=(?:{_VERB_ALT})\b)", re.IGNORECASE)
+_SENTENCE_SPLIT = re.compile(r"(?<=[.?!])\s+(?=[A-Z(]|\d+[.)]\s)")
+_MARKER_ONLY = re.compile(r"^\d+[.)]$")
+# A coordinated instruction verb must be followed by a clause opener, so that
+# verbs used as nouns ("the array, list and tree") do not split a list.
+_OPENERS = (
+    "the|a|an|between|how|why|what|whether|which|its|their|each|all|any|both"
+    "|these|those|this|that"
+)
+_COORDINATED = re.compile(
+    rf"[,;]\s*(?:and\s+)?(?=(?i:(?:{_VERB_ALT})\s+(?:(?:{_OPENERS})\b|\d))"
+    rf"|(?i:(?:{_VERB_ALT}))\s+[A-Z])"
+)
 _TABLE_SENTENCE = re.compile(r"^For [^,]+, .+ (is|are) .+\.$")
-_LETTER_MARKER = re.compile(r"^(?:\([a-hA-H]\)|\((?:i|ii|iii|iv|v|vi)\)|(?:i|ii|iii|iv|v|vi)\.)\s+")
+_LETTER_MARKER = re.compile(r"^(?:\(\d+\)|\d+[.)]|\([a-hA-H]\)|\((?:i|ii|iii|iv|v|vi)\)|(?:i|ii|iii|iv|v|vi)\.)\s+")
 
 
 @dataclass
@@ -45,8 +55,19 @@ def _is_part_sentence(s: str) -> bool:
 
 
 def _split_coordinated(s: str) -> List[str]:
-    pieces = [p.strip() for p in _COORDINATED.split(s)]
-    return [p for p in pieces if p]
+    # Split only at depth 0: never inside parentheses.
+    depth_at = []
+    depth = 0
+    for ch in s:
+        depth_at.append(depth)
+        depth += (ch == "(") - (ch == ")" and depth > 0)
+    pieces, start = [], 0
+    for m in _COORDINATED.finditer(s):
+        if depth_at[m.start()] == 0:
+            pieces.append(s[start:m.start()])
+            start = m.end()
+    pieces.append(s[start:])
+    return [p.strip() for p in pieces if p.strip()]
 
 
 def _merge_to_limit(parts: List[str]) -> List[str]:
@@ -62,7 +83,18 @@ def split_question(question_text: str) -> QuestionParts:
     if not text:
         return QuestionParts()
 
-    sentences = [s.strip() for s in _SENTENCE_SPLIT.split(text) if s.strip()]
+    sentences: List[str] = []
+    pending = ""
+    for s in (x.strip() for x in _SENTENCE_SPLIT.split(text)):
+        if not s:
+            continue
+        if _MARKER_ONLY.match(s):  # "1." isolated by the split: join to what follows
+            pending = (pending + " " + s).strip()
+            continue
+        sentences.append((pending + " " + s).strip())
+        pending = ""
+    if pending:
+        sentences.append(pending)
     # Table sentences are recognised first so that nothing inside them is split.
     table = [s for s in sentences if _TABLE_SENTENCE.match(s)]
     body = [s for s in sentences if not _TABLE_SENTENCE.match(s)]
