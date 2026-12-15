@@ -21,6 +21,7 @@ from backend.app.services.bm25_index import BM25Service
 from backend.app.services.retriever import HybridRetriever
 from backend.app.services.llm_feedback import LLMFeedbackService
 from backend.app.routers import health as health_module
+from backend.app.services.rubric_generation import llm as rubric_llm_module
 
 # Opt-in golden-output check for behaviour-preserving refactors (EIOS_GOLDEN=record|verify)
 pytest_plugins = ["golden_outputs"]
@@ -108,6 +109,7 @@ def ollama_offline(request, monkeypatch):
     offline_client = httpx.Client(transport=_OFFLINE_TRANSPORT, timeout=1.0)
     monkeypatch.setattr(LLMFeedbackService, "get_client", classmethod(lambda cls: offline_client))
     monkeypatch.setattr(health_module, "httpx", _OfflineHttpx())
+    monkeypatch.setattr(rubric_llm_module, "httpx", _OfflineHttpx())
     yield
     offline_client.close()
 
