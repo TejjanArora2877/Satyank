@@ -60,6 +60,14 @@ class TableLinearizer:
         r'(?i)\b(mark|marks|point|points|score|weight|weightage|max)\b'
     )
 
+    # pdfplumber prints glyphs that have no Unicode mapping as "(cid:N)"; they are never text
+    _CID_PATTERN = re.compile(r'\(cid:\d+\)')
+    # An alphabetic run this long is almost always several words read without the spaces
+    _RUN_TOGETHER_PATTERN = re.compile(r'[A-Za-z]{20,}')
+    RUN_TOGETHER_MIN = 3
+    # Word gap for pages whose words run together at pdfplumber's default (x_tolerance=3)
+    TIGHT_X_TOLERANCE = 1.5
+
     PDF_TABLE_SETTINGS = {
         "vertical_strategy": "lines",
         "horizontal_strategy": "lines",
@@ -75,7 +83,8 @@ class TableLinearizer:
         """
         if not cell:
             return ""
-        c = re.sub(r'([A-Za-z]{3,})-\s*\n\s*([a-z]{2,})', r'\1-\2', str(cell))
+        c = cls._CID_PATTERN.sub('', str(cell))
+        c = re.sub(r'([A-Za-z]{3,})-\s*\n\s*([a-z]{2,})', r'\1-\2', c)
         c = re.sub(r'-\s*\n\s*', '-', c)
         c = re.sub(r'\s*\n\s*', ' ', c)
         return re.sub(r'\s+', ' ', c).strip()
@@ -91,6 +100,7 @@ class TableLinearizer:
         """
         if not raw_text:
             return ""
+        raw_text = cls._CID_PATTERN.sub('', raw_text)
 
         # 1. Clean mid-word hyphenated line breaks
         text = re.sub(r'([A-Za-z]{3,})-\s*\n\s*([a-z]{2,})', r'\1-\2', raw_text)
@@ -637,8 +647,57 @@ class TableLinearizer:
         return _extract_pdf_page_range(file_bytes, 0, n_pages)
 
     @classmethod
+    def _count_run_together(cls, text: str) -> int:
+        """Alphabetic runs of 20+ letters: words that were read without the spaces between them."""
+        return len(cls._RUN_TOGETHER_PATTERN.findall(text or ""))
+
+    @classmethod
+    def _page_text_settings(cls, page) -> Tuple[Dict[str, float], str]:
+        """
+        Text settings for one page and the page's text read with them. Pages read normally
+        keep pdfplumber's defaults; a page whose words run together is read again with a
+        tighter word gap, which is kept only if it clearly fixes the page.
+        """
+        default_text = page.extract_text() or ""
+        default_count = cls._count_run_together(default_text)
+        if default_count >= cls.RUN_TOGETHER_MIN:
+            tight = {"x_tolerance": cls.TIGHT_X_TOLERANCE}
+            tight_text = page.extract_text(**tight) or ""
+            if cls._count_run_together(tight_text) <= default_count // 2:
+                return tight, tight_text
+        return {}, default_text
+
+    @classmethod
+    def _page_edge_lines(cls, page_text: str) -> Tuple[str, str]:
+        """The page's raw first and last non-empty lines (where running heads and feet sit)."""
+        lines = [ln.strip() for ln in cls._CID_PATTERN.sub('', page_text or "").splitlines() if ln.strip()]
+        return (lines[0], lines[-1]) if lines else ("", "")
+
+    @classmethod
     def _extract_pdf_page_blocks(cls, page, page_idx: int) -> List[Dict[str, Any]]:
-        """Ordered text and table blocks for one pdfplumber page (tables found with two line-detection settings)."""
+        """
+        Ordered text and table blocks for one pdfplumber page. Every block carries the
+        page's raw first and last lines (head_line, foot_line), so they survive table
+        stitching removing some of the page's blocks.
+        """
+        # Only what lies on the page: printers' slugs drawn outside the MediaBox are not text.
+        # A malformed (zero-area) box cannot be cropped; such a page is read as before.
+        try:
+            page = page.crop(page.bbox)
+        except ValueError:
+            pass
+        text_kw, full_text = cls._page_text_settings(page)
+        head_line, foot_line = cls._page_edge_lines(full_text)
+        blocks = cls._pdf_page_content_blocks(page, page_idx, text_kw, full_text)
+        for b in blocks:
+            b["head_line"], b["foot_line"] = head_line, foot_line
+        return blocks
+
+    @classmethod
+    def _pdf_page_content_blocks(
+        cls, page, page_idx: int, text_kw: Dict[str, float], full_text: str
+    ) -> List[Dict[str, Any]]:
+        """Text and table blocks of one page (tables found with two line-detection settings)."""
         blocks: List[Dict[str, Any]] = []
         try:
             settings_tables = page.find_tables(table_settings=cls.PDF_TABLE_SETTINGS)
@@ -657,21 +716,22 @@ class TableLinearizer:
             active_settings = None
 
         if not tables:
-            page_text = page.extract_text() or ""
-            page_text = cls.normalize_pdf_text(page_text)
+            page_text = cls.normalize_pdf_text(full_text)
             if page_text.strip():
                 blocks.extend([{**b, "page": page_idx + 1} for b in cls._parse_text_blocks(page_text.strip())])
             return blocks
 
         sorted_tables = sorted(tables, key=lambda t: t.bbox[1])
-        last_bottom = 0.0
+        # Crops use the page's own box: it need not start at (0, 0) (the NLP textbook's starts at y=-72)
+        box_x0, box_top, box_x1, box_bottom = page.bbox
+        last_bottom = box_top
 
         for t in sorted_tables:
             t_top, t_bottom = t.bbox[1], t.bbox[3]
             if t_top > last_bottom:
                 try:
-                    crop = page.crop((0, last_bottom, page.width, t_top))
-                    txt = crop.extract_text() or ""
+                    crop = page.crop((box_x0, last_bottom, box_x1, t_top))
+                    txt = crop.extract_text(**text_kw) or ""
                     txt = cls.normalize_pdf_text(txt)
                     if txt.strip():
                         blocks.extend([{**b, "page": page_idx + 1} for b in cls._parse_text_blocks(txt.strip())])
@@ -681,11 +741,11 @@ class TableLinearizer:
             t_data = None
             if active_settings:
                 try:
-                    t_data = t.extract(table_settings=active_settings)
+                    t_data = t.extract(table_settings=active_settings, **text_kw)
                 except Exception:
                     t_data = None
             if not t_data:
-                t_data = t.extract()
+                t_data = t.extract(**text_kw)
 
             if t_data and len(t_data) >= 1:
                 headers = [cls.clean_cell_text(c) for c in t_data[0]]
@@ -702,10 +762,10 @@ class TableLinearizer:
                 })
             last_bottom = max(last_bottom, t_bottom)
 
-        if last_bottom < page.height:
+        if last_bottom < box_bottom:
             try:
-                crop = page.crop((0, last_bottom, page.width, page.height))
-                txt = crop.extract_text() or ""
+                crop = page.crop((box_x0, last_bottom, box_x1, box_bottom))
+                txt = crop.extract_text(**text_kw) or ""
                 txt = cls.normalize_pdf_text(txt)
                 if txt.strip():
                     blocks.extend([{**b, "page": page_idx + 1} for b in cls._parse_text_blocks(txt.strip())])
@@ -761,7 +821,12 @@ class TableLinearizer:
 
                 total_pages = max(page_map.keys()) if page_map else 1
                 pages = [
-                    {"page_number": p, "text": cls.render_blocks_to_text(p_blocks)}
+                    {
+                        "page_number": p,
+                        "text": cls.render_blocks_to_text(p_blocks),
+                        "head_line": p_blocks[0].get("head_line", ""),
+                        "foot_line": p_blocks[0].get("foot_line", ""),
+                    }
                     for p, p_blocks in sorted(page_map.items())
                 ]
             else:

@@ -286,9 +286,16 @@ def _m0002_bm25_tables(conn: sqlite3.Connection):
     conn.execute("CREATE INDEX idx_bm25_postings_doc ON bm25_postings(doc_key);")
 
 
+def _m0003_extraction_version(conn: sqlite3.Connection):
+    # Which text extraction produced a document's chunks (see services/document_indexer.py).
+    # Documents indexed before this column existed are version 1 and are re-indexed on start.
+    conn.execute("ALTER TABLE documents ADD COLUMN extraction_version INTEGER NOT NULL DEFAULT 1;")
+
+
 MIGRATIONS: List[Migration] = [
     Migration(1, "baseline schema", _m0001_baseline),
     Migration(2, "BM25 index tables", _m0002_bm25_tables),
+    Migration(3, "document extraction version", _m0003_extraction_version),
 ]
 
 

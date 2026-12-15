@@ -152,3 +152,14 @@ def test_database_from_newer_app_is_refused(db_path):
 
     with pytest.raises(migrations.SchemaTooNewError):
         migrations.migrate()
+
+
+def test_migration_3_adds_extraction_version_defaulting_to_1(db_path):
+    conn = sqlite3.connect(str(db_path))
+    conn.close()
+    migrations.migrate()
+    assert migrations.latest_version() >= 3
+    cols = {r["name"]: r for r in _query(db_path, "PRAGMA table_info(documents)")}
+    assert "extraction_version" in cols
+    assert cols["extraction_version"]["notnull"] == 1
+    assert cols["extraction_version"]["dflt_value"] == "1"

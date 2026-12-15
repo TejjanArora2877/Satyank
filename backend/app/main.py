@@ -7,6 +7,7 @@ from backend.app.config import settings
 from backend.app.database import init_db
 from backend.app.services.storage_reconciler import StorageReconciler
 from backend.app.services.batch_manager import BatchManager
+from backend.app.services.document_indexer import start_background_reindex
 from backend.app.routers import health
 
 # Without this the root logger stays at WARNING and every logger.info
@@ -24,6 +25,8 @@ async def lifespan(app: FastAPI):
     StorageReconciler.reconcile()
     # Continue ZIP batches that a restart interrupted
     BatchManager.resume_unfinished_batches()
+    # Re-index documents an older text extraction indexed (waits for running batches)
+    start_background_reindex()
     yield
 
 app = FastAPI(

@@ -1,5 +1,6 @@
 import re
-from typing import List, Dict, Any
+from collections import Counter
+from typing import List, Dict, Any, Optional, Set
 
 class Preprocessor:
     # Patterns for PII detection
@@ -23,6 +24,20 @@ class Preprocessor:
     _PHONE_CUE = re.compile(
         r'(?i)\b(?:phone|ph|mobile|mob|cell|tel|telephone|contact|whatsapp)\b[^\d\n]{0,15}$'
     )
+
+    # Typographic ligatures some PDFs keep as single characters; BM25 and embeddings need letters
+    LIGATURES = str.maketrans({"\ufb00": "ff", "\ufb01": "fi", "\ufb02": "fl", "\ufb03": "ffi",
+                               "\ufb04": "ffl", "\ufb05": "st", "\ufb06": "st"})
+
+    # Running heads and feet (book title, chapter title, author, page number) are lines that
+    # repeat at the top or bottom of many pages. Only looked for in documents this long.
+    RUNNING_HEAD_MIN_PAGES = 10
+    RUNNING_HEAD_MIN_REPEATS = 3
+    RUNNING_HEAD_MAX_CHARS = 80
+    # Pages under these running heads are bibliography or index, not teaching text. Compared
+    # with spaces removed: tightly set heads read as "AuthorIndex".
+    BACK_MATTER_HEADS = {"references", "bibliography", "index", "author index", "subject index"}
+    _BACK_MATTER_SQUASHED = {h.replace(" ", "") for h in BACK_MATTER_HEADS}
 
     @classmethod
     def redact_pii(cls, text: str) -> str:
@@ -70,6 +85,7 @@ class Preprocessor:
 
         # Replace non-breaking spaces and other special spaces
         text = text.replace('\xa0', ' ').replace('\u200b', '')
+        text = text.translate(cls.LIGATURES)
 
         # Fix hyphenation across line breaks: e.g. "clas- \nsification" -> "classification"
         text = re.sub(r'(\w+)-\s*\n\s*(\w+)', r'\1\2', text)
@@ -85,6 +101,58 @@ class Preprocessor:
 
         return "\n\n".join(cleaned_paragraphs)
 
+    @staticmethod
+    def _line_key(line: str) -> Optional[str]:
+        """A page's edge line with page numbers ignored, or None if it is too long to be a running head."""
+        line = (line or "").strip()
+        if not line or len(line) > Preprocessor.RUNNING_HEAD_MAX_CHARS:
+            return None
+        return re.sub(r'\s+', ' ', re.sub(r'\d+', ' ', line)).strip().lower()
+
+    @staticmethod
+    def _repeated_keys(lines: List[str]) -> Set[str]:
+        counts = Counter(k for k in map(Preprocessor._line_key, lines) if k is not None)
+        return {k for k, n in counts.items() if n >= Preprocessor.RUNNING_HEAD_MIN_REPEATS}
+
+    @staticmethod
+    def _words_pattern(line: str) -> str:
+        return r'\s+'.join(re.escape(w) for w in line.split())
+
+    @classmethod
+    def strip_running_heads(cls, pages: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+        """
+        For PDF documents of RUNNING_HEAD_MIN_PAGES or more pages (pages carrying head_line /
+        foot_line from extraction): removes running heads and feet from each page's text and
+        drops back-matter pages (references, bibliography, index). A head is removed only where
+        the page text starts with that page's own first line, a foot only where it ends with its
+        last line. Returns new page dicts; the input is not changed.
+        """
+        if len(pages) < cls.RUNNING_HEAD_MIN_PAGES or not any("head_line" in p for p in pages):
+            return pages
+        heads = cls._repeated_keys([p.get("head_line", "") for p in pages])
+        feet = cls._repeated_keys([p.get("foot_line", "") for p in pages])
+        # Back matter is recognised with spaces removed: "Author Index" and "AuthorIndex 745"
+        # are the same running head printed differently
+        squashed_heads = {h.replace(" ", "") for h in
+                          cls._repeated_keys([(p.get("head_line") or "").replace(" ", "") for p in pages])}
+
+        out = []
+        for page in pages:
+            head_key = cls._line_key(page.get("head_line", ""))
+            # Only a repeated running head marks back matter: a single slide titled
+            # "References" (reference variables) or "Index" (database indexes) is content
+            squashed = head_key.replace(" ", "") if head_key is not None else None
+            if squashed in squashed_heads and squashed in cls._BACK_MATTER_SQUASHED:
+                continue
+            text = page.get("text", "") or ""
+            if head_key is not None and head_key in heads:
+                text = re.sub(r'^\s*' + cls._words_pattern(page["head_line"]) + r'(?=\s|$)', '', text, count=1)
+            foot_key = cls._line_key(page.get("foot_line", ""))
+            if foot_key is not None and foot_key in feet:
+                text = re.sub(r'(?:(?<=\s)|^)' + cls._words_pattern(page["foot_line"]) + r'\s*$', '', text, count=1)
+            out.append({**page, "text": text.strip()})
+        return out
+
     @classmethod
     def elc_chunk_document(cls, pages: List[Dict[str, Any]], target_chunk_words: int = 150) -> List[Dict[str, Any]]:
         """
@@ -95,7 +163,7 @@ class Preprocessor:
         chunks = []
         chunk_idx = 0
 
-        for page_data in pages:
+        for page_data in cls.strip_running_heads(pages):
             page_num = page_data.get("page_number")
             raw_text = page_data.get("text", "")
 
