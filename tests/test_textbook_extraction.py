@@ -251,3 +251,29 @@ def test_back_matter_heads_match_without_spaces():
     pages = _book_pages(12, head=lambda i: f"AuthorIndex {i + 30}" if i >= 9 else f"Parsing {i + 30}")
     chunks = Preprocessor.elc_chunk_document(pages)
     assert sorted({c["page_number"] for c in chunks}) == list(range(1, 10))
+
+
+def test_single_content_page_titled_references_is_kept():
+    """A lecture deck's slide titled 'References' (C++ reference variables) is teaching text, not back matter."""
+    pages = _book_pages(12, head=lambda i: "References" if i == 5 else f"Slide {i}")
+    chunks = Preprocessor.elc_chunk_document(pages)
+    assert 6 in {c["page_number"] for c in chunks}
+
+
+def test_first_bibliography_page_is_skipped_when_later_pages_carry_the_head():
+    pages = _book_pages(12, head=lambda i: f"References {i + 30}" if i >= 8 else f"Parsing {i + 30}")
+    pages[8] = {**pages[8], "head_line": "References", "text": "References\nAho, A. (1972). Theory of parsing.\n38"}
+    chunks = Preprocessor.elc_chunk_document(pages)
+    assert sorted({c["page_number"] for c in chunks}) == list(range(1, 9))
+
+
+def test_page_with_zero_area_box_does_not_switch_document_to_fallback(caplog):
+    """A malformed page box must not send the whole PDF to the PyMuPDF fallback (main read it with pdfplumber)."""
+    doc = fitz.open()
+    for t in ("First page text here.", "Second page text here."):
+        doc.new_page().insert_text((50, 100), t, fontsize=11)
+    data = doc.tobytes(no_new_id=True, expand=255).replace(b"/MediaBox[0 0 595 842]", b"/MediaBox[0 0 595 000]", 1)
+    with caplog.at_level("WARNING"):
+        text = TableLinearizer.extract_from_file(data, filename="answers.pdf")["full_text"]
+    assert "falling back to PyMuPDF" not in caplog.text
+    assert "First page text here." in text and "Second page text here." in text

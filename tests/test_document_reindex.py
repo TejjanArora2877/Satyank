@@ -167,3 +167,24 @@ def test_startup_starts_no_thread_when_nothing_is_outdated():
     document_indexer._background_thread = None
     with TestClient(app):
         assert document_indexer._background_thread is None
+
+
+def test_swap_failing_once_part_way_is_retried_to_a_consistent_index(monkeypatch):
+    """A failure after Chroma and SQLite were replaced must not leave the index half old, half new."""
+    doc_id = _upload()
+    _make_outdated(doc_id)
+    real_add = BM25Service.add_document
+    calls = []
+
+    def flaky_add(*args, **kwargs):
+        calls.append(1)
+        if len(calls) == 1:
+            raise RuntimeError("database is locked")
+        return real_add(*args, **kwargs)
+
+    monkeypatch.setattr(BM25Service, "add_document", flaky_add)
+    monkeypatch.setattr(document_indexer, "SWAP_RETRY_DELAY_S", 0)
+    assert document_indexer.reindex_document(doc_id, wait_for_idle=_no_wait) is True
+    assert _doc(doc_id)["extraction_version"] == 2
+    assert _bm25_has("collision") and not _bm25_has("OLDTEXT")
+    assert not any("OLDTEXT" in t for t in _chroma(doc_id).values())

@@ -135,7 +135,9 @@ class Preprocessor:
         out = []
         for page in pages:
             head_key = cls._line_key(page.get("head_line", ""))
-            if head_key is not None and head_key.replace(" ", "") in cls._BACK_MATTER_SQUASHED:
+            # Only a repeated running head marks back matter: a single slide titled
+            # "References" (reference variables) or "Index" (database indexes) is content
+            if head_key in heads and head_key.replace(" ", "") in cls._BACK_MATTER_SQUASHED:
                 continue
             text = page.get("text", "") or ""
             if head_key is not None and head_key in heads:

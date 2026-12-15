@@ -680,8 +680,12 @@ class TableLinearizer:
         page's raw first and last lines (head_line, foot_line), so they survive table
         stitching removing some of the page's blocks.
         """
-        # Only what lies on the page: printers' slugs drawn outside the MediaBox are not text
-        page = page.crop(page.bbox)
+        # Only what lies on the page: printers' slugs drawn outside the MediaBox are not text.
+        # A malformed (zero-area) box cannot be cropped; such a page is read as before.
+        try:
+            page = page.crop(page.bbox)
+        except ValueError:
+            pass
         text_kw, full_text = cls._page_text_settings(page)
         head_line, foot_line = cls._page_edge_lines(full_text)
         blocks = cls._pdf_page_content_blocks(page, page_idx, text_kw, full_text)

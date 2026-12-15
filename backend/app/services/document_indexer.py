@@ -40,6 +40,11 @@ _background_thread: Optional[threading.Thread] = None
 
 BATCH_POLL_SECONDS = 5
 
+# The swap is idempotent (it rewrites everything from the built index), so a failure part
+# way through (e.g. "database is locked") is retried rather than left half old, half new.
+SWAP_ATTEMPTS = 3
+SWAP_RETRY_DELAY_S = 1.0
+
 
 @dataclass
 class BuiltIndex:
@@ -108,6 +113,20 @@ def _swap(doc_id: str, title: str, built: BuiltIndex):
         conn.execute("UPDATE documents SET extraction_version = ? WHERE id = ?", (EXTRACTION_VERSION, doc_id))
 
 
+def _swap_with_retries(doc_id: str, title: str, built: BuiltIndex):
+    for attempt in range(1, SWAP_ATTEMPTS + 1):
+        try:
+            _swap(doc_id, title, built)
+            return
+        except Exception as e:
+            if attempt == SWAP_ATTEMPTS:
+                logger.error(f"[Reindex] Swap for document {doc_id} failed {attempt} times; its search index may "
+                             f"mix old and new chunks until the re-index succeeds at a later start.")
+                raise
+            logger.warning(f"[Reindex] Swap for document {doc_id} failed (attempt {attempt}): {e!r}; retrying.")
+            time.sleep(SWAP_RETRY_DELAY_S * attempt)
+
+
 def _wait_for_batches():
     """Blocks while a grading batch is queued or running, so a batch reads one consistent index."""
     from backend.app.services.batch_manager import BatchManager
@@ -143,7 +162,7 @@ def reindex_document(doc_id: str, wait_for_idle: Callable[[], None] = _wait_for_
                 logger.info(f"[Reindex] Document {doc_id} was deleted while it was being re-indexed; skipped.")
                 return False
             try:
-                _swap(doc_id, row["title"], built)
+                _swap_with_retries(doc_id, row["title"], built)
             finally:
                 HybridRetriever.clear_cache()
         return True
