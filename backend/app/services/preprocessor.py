@@ -131,13 +131,18 @@ class Preprocessor:
             return pages
         heads = cls._repeated_keys([p.get("head_line", "") for p in pages])
         feet = cls._repeated_keys([p.get("foot_line", "") for p in pages])
+        # Back matter is recognised with spaces removed: "Author Index" and "AuthorIndex 745"
+        # are the same running head printed differently
+        squashed_heads = {h.replace(" ", "") for h in
+                          cls._repeated_keys([(p.get("head_line") or "").replace(" ", "") for p in pages])}
 
         out = []
         for page in pages:
             head_key = cls._line_key(page.get("head_line", ""))
             # Only a repeated running head marks back matter: a single slide titled
             # "References" (reference variables) or "Index" (database indexes) is content
-            if head_key in heads and head_key.replace(" ", "") in cls._BACK_MATTER_SQUASHED:
+            squashed = head_key.replace(" ", "") if head_key is not None else None
+            if squashed in squashed_heads and squashed in cls._BACK_MATTER_SQUASHED:
                 continue
             text = page.get("text", "") or ""
             if head_key is not None and head_key in heads:

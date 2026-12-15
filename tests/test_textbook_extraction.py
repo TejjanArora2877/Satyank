@@ -277,3 +277,11 @@ def test_page_with_zero_area_box_does_not_switch_document_to_fallback(caplog):
         text = TableLinearizer.extract_from_file(data, filename="answers.pdf")["full_text"]
     assert "falling back to PyMuPDF" not in caplog.text
     assert "First page text here." in text and "Second page text here." in text
+
+
+def test_back_matter_page_whose_head_is_spaced_differently_is_skipped():
+    """The textbook's first author-index page reads 'Author Index', the following ones 'AuthorIndex 745'."""
+    heads = {8: "Author Index"} | {i: f"AuthorIndex {i + 30}" for i in (9, 10, 11)}
+    pages = _book_pages(12, head=lambda i: heads.get(i, f"Parsing {i + 30}"))
+    chunks = Preprocessor.elc_chunk_document(pages)
+    assert sorted({c["page_number"] for c in chunks}) == list(range(1, 9))
