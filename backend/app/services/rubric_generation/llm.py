@@ -58,7 +58,7 @@ def _generate(prompt: str, json_format: bool = False) -> str:
             resp = client.post(f"{settings.OLLAMA_BASE_URL}/api/generate", json=body)
     except httpx.TimeoutException as e:
         raise GenerationTimeout(str(e) or "Ollama call timed out") from e
-    except httpx.HTTPError as e:
+    except (httpx.HTTPError, httpx.InvalidURL, httpx.StreamError) as e:
         raise GenerationUnavailable(str(e) or "Ollama is unreachable") from e
     if resp.status_code != 200:
         raise GenerationUnavailable(f"Ollama returned HTTP {resp.status_code}")
@@ -68,8 +68,17 @@ def _generate(prompt: str, json_format: bool = False) -> str:
         raise GenerationUnavailable("Ollama returned an unreadable reply") from e
 
 
+_REFUSAL_OPENINGS = re.compile(
+    r"^\W*(?:i cannot|i can't|i can not|i'm sorry|i am sorry|sorry|the passages do not|the passages don't|"
+    r"the provided passages do not|the provided passages don't|there is no information)",
+    re.I)
+
+
 def _is_not_covered(text: str) -> bool:
-    return re.sub(r"[^a-z_]", "", text.lower()) == NOT_COVERED.lower()
+    """NOT_COVERED anywhere in the reply, or a reply that opens with an obvious refusal."""
+    if re.search(r"not[_\s]*covered", text, re.I):
+        return True
+    return bool(_REFUSAL_OPENINGS.match(text.strip().replace("\u2019", "'")))
 
 
 def write_part_answer(part: str, context: str, passages: List[Passage],

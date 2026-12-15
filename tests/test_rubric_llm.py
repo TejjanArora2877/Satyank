@@ -186,3 +186,39 @@ def test_health_still_reports_ollama_ready_with_shared_rule():
 
     with patch.object(httpx.AsyncClient, "get", fake_other):
         assert TestClient(app).get("/health").json()["ollama_ready"] is False
+
+
+@pytest.mark.parametrize("reply", [
+    "NOT_COVERED. The passages do not mention hashing.",
+    "I'm sorry, but the passages do not cover this.",
+    "Sorry.\nNOT_COVERED",
+    "The provided passages do not discuss this topic.",
+    "There is no information about this in the text.",
+    "I cannot answer this from the passages.",
+    "not covered",
+])
+def test_refusals_and_embedded_token_are_not_covered(reply):
+    with patch.object(httpx.Client, "post", lambda self, url, **kw: _reply(reply)):
+        assert llm.write_part_answer("Explain hashing", "", _passages(), []) is None
+
+
+def test_genuine_answer_mentioning_passages_is_kept():
+    text = "Regular languages are closed under union, as the passages show. " * 3
+    with patch.object(httpx.Client, "post", lambda self, url, **kw: _reply(text)):
+        assert llm.write_part_answer("Explain closure", "", _passages(), []) == text.strip()
+
+
+@pytest.mark.parametrize("exc", [httpx.InvalidURL("bad"), httpx.StreamError("bad")])
+def test_non_http_error_httpx_exceptions_are_unavailable(exc):
+    def boom(self, url, **kw):
+        raise exc
+    with patch.object(httpx.Client, "post", boom):
+        with pytest.raises(llm.GenerationUnavailable):
+            llm.write_part_answer("Explain hashing", "", _passages(), [])
+
+
+def test_ollama_ready_false_on_invalid_url():
+    def boom(self, url, **kw):
+        raise httpx.InvalidURL("bad")
+    with patch.object(httpx.Client, "get", boom):
+        assert llm.ollama_ready() is False
