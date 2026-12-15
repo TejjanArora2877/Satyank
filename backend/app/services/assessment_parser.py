@@ -1,11 +1,8 @@
 import os
 import re
-import json
 import logging
 from typing import List, Dict, Any, Optional
-import httpx
 
-from backend.app.config import settings
 from backend.app.services.table_linearizer import TableLinearizer
 
 logger = logging.getLogger(__name__)
@@ -139,6 +136,16 @@ class AssessmentDocumentParser:
             if TableLinearizer.is_rubric_table(headers):
                 all_criteria.extend(cls._parse_rubric_table(headers, rows))
         return all_criteria
+
+    STATED_MARKS_PATTERN = re.compile(
+        r'(?i)(?<![\w.])(\d+(?:\.\d+)?)\s*(?:marks?|pts?|points?)\b'
+    )
+
+    @classmethod
+    def stated_question_marks(cls, question_text: str) -> Optional[float]:
+        """Total marks stated in the question text, e.g. "(20 marks)"; last match wins."""
+        matches = cls.STATED_MARKS_PATTERN.findall(question_text or "")
+        return float(matches[-1]) if matches else None
 
     @classmethod
     def _start_new_question(cls, questions: List[Dict[str, Any]]) -> Dict[str, Any]:
@@ -454,28 +461,29 @@ class AssessmentDocumentParser:
         for q in questions:
             q_text = "\n\n".join(q["question_text_parts"]).strip()
             m_ans = "\n\n".join(q["model_answer_parts"]).strip()
-            if not m_ans:
-                m_ans = q_text
 
             crits = q["criteria"]
-            if not crits:
-                crits = [{
-                    "name": "Core Concept Alignment",
-                    "description": f"Accurately explains and addresses the core requirements of: {q_text[:80]}...",
-                    "max_marks": 5.0
-                }]
+            stated = cls.stated_question_marks(q_text)
+            if crits:
+                q_max: Optional[float] = float(sum(c["max_marks"] for c in crits))
+            else:
+                q_max = stated
 
-            q_max = sum(c["max_marks"] for c in crits)
-            final_questions.append({
+            question: Dict[str, Any] = {
                 "question_order": q["question_order"],
                 "question_text": q_text,
                 "model_answer": m_ans,
                 "max_marks": q_max,
                 "criteria": crits,
+                "needs_model_answer": not m_ans,
+                "needs_rubric": not crits,
                 "has_real_criteria": q["has_real_criteria"]
-            })
+            }
+            if stated is not None:
+                question["stated_marks"] = stated
+            final_questions.append(question)
 
-        total_marks = sum(q["max_marks"] for q in final_questions)
+        total_marks = float(sum(q["max_marks"] for q in final_questions if q["max_marks"] is not None))
 
         return {
             "title": title,
@@ -485,187 +493,25 @@ class AssessmentDocumentParser:
         }
 
     @classmethod
-    def _call_ollama_parser(cls, text: str) -> Optional[Dict[str, Any]]:
-        """
-        Invokes Ollama (llama3.2) with a strict JSON format prompt to extract
-        assessment structure. Returns parsed dict or None if unavailable.
-        """
-        bounded_text = text[:8000] if len(text) > 8000 else text
-
-        prompt = f"""You are an educational assessment parser. Extract the structured assessment questions and grading rubric criteria from the text below into JSON.
-
-Return ONLY a single valid JSON object matching this exact schema:
-{{
-  "title": "Assessment Title",
-  "questions": [
-    {{
-      "question_text": "The question prompt or problem statement",
-      "model_answer": "Authoritative model answer or expected key solution points",
-      "criteria": [
-        {{
-          "name": "Short criterion name",
-          "description": "Factual grading criteria description of expected concepts",
-          "max_marks": 5.0
-        }}
-      ]
-    }}
-  ]
-}}
-
-Guidelines:
-- Each question must have at least one rubric criterion with max_marks > 0.
-- If multiple questions exist, extract each as a separate item in the questions list.
-- Return ONLY valid JSON, with no preamble or code fences.
-
-Document text:
-{bounded_text}
-"""
-
-        try:
-            with httpx.Client(timeout=settings.OLLAMA_TIMEOUT_SECONDS) as client:
-                res = client.post(
-                    f"{settings.OLLAMA_BASE_URL}/api/generate",
-                    json={
-                        "model": settings.OLLAMA_MODEL,
-                        "prompt": prompt,
-                        "format": "json",
-                        "stream": False,
-                        "keep_alive": "15m",
-                        "options": {
-                            "num_ctx": settings.OLLAMA_PARSER_NUM_CTX,
-                            "num_predict": 1024,
-                            "temperature": 0.1,
-                            "top_p": 0.9
-                        }
-                    }
-                )
-                if res.status_code == 200:
-                    data = res.json()
-                    response_text = data.get("response", "").strip()
-                    parsed = json.loads(response_text)
-                    if isinstance(parsed, dict) and "questions" in parsed:
-                        return parsed
-        except Exception as e:
-            logger.info(f"[AssessmentParser] Ollama LLM extraction skipped or failed ({e}); falling back to deterministic parser.")
-
-        return None
-
-    @classmethod
     def parse_document(cls, filename: str, file_bytes: bytes) -> Dict[str, Any]:
         """
         Main entry point for parsing an assessment document (.pdf, .docx, .txt, .md).
-        Extracts ordered document blocks (paragraphs and raw tables), applies deterministic
-        question-scoped block grouping, and returns immediately if valid criteria are found.
-        Otherwise falls back to Ollama LLM extraction.
+        Extracts ordered document blocks, groups them into questions deterministically
+        and returns them as found. Missing model answers or rubrics are returned
+        empty and flagged (needs_model_answer / needs_rubric); nothing is invented.
         """
-        # 1. Extract ordered document blocks in exact reading order
         blocks = TableLinearizer.extract_document_blocks(filename, file_bytes)
         if not blocks:
             base_name = os.path.splitext(os.path.basename(filename or ""))[0]
             title = re.sub(r'[_ -]+', ' ', base_name).strip() or "Assessment"
             return {
                 "title": title,
-                "total_marks": 5.0,
+                "total_marks": 0.0,
                 "doc_scope": "ALL",
-                "questions": [
-                    {
-                        "question_order": 1,
-                        "question_text": "Assessment Question",
-                        "model_answer": "Model Answer",
-                        "max_marks": 5.0,
-                        "criteria": [
-                            {
-                                "name": "Criterion 1 - Core Accuracy",
-                                "description": "Accurately addresses the question requirements.",
-                                "max_marks": 5.0
-                            }
-                        ]
-                    }
-                ]
+                "questions": []
             }
 
-        # 2. Deterministic block-level parsing
-        det_result = cls._parse_blocks_deterministically(blocks, filename)
-        questions = det_result.get("questions", [])
-
-        # Check if deterministic parsing succeeded with real criteria
-        has_real_crit = any(q.get("has_real_criteria", False) for q in questions)
-        has_valid_q_text = all(bool(q.get("question_text", "").strip()) for q in questions)
-
-        if questions and has_real_crit and has_valid_q_text:
-            # Clean up internal tracking flag
-            for q in questions:
-                q.pop("has_real_criteria", None)
-            return det_result
-
-        # 3. If no real rubric criteria were found, try Ollama LLM extraction
-        full_text_blocks = []
-        for b in blocks:
-            if b.get("type") == "text":
-                txt = b.get("text", "").strip()
-                if txt:
-                    full_text_blocks.append(txt)
-            elif b.get("type") == "table":
-                full_text_blocks.append(
-                    TableLinearizer.linearize_table(b.get("headers", []), b.get("rows", []))
-                )
-        full_text = "\n\n".join(full_text_blocks)
-
-        llm_result = None
-        if full_text:
-            llm_result = cls._call_ollama_parser(full_text)
-
-        if llm_result and isinstance(llm_result.get("questions"), list) and len(llm_result["questions"]) > 0:
-            parsed_title = llm_result.get("title") or det_result.get("title")
-            normalized_questions: List[Dict[str, Any]] = []
-
-            for idx, q in enumerate(llm_result["questions"]):
-                q_text = (q.get("question_text") or "").strip()
-                m_ans = (q.get("model_answer") or "").strip() or q_text
-                raw_crits = q.get("criteria", [])
-
-                norm_crits: List[Dict[str, Any]] = []
-                if isinstance(raw_crits, list) and raw_crits:
-                    for c_idx, c in enumerate(raw_crits):
-                        c_name = (c.get("name") or f"Criterion {c_idx + 1}").strip()
-                        c_desc = (c.get("description") or c_name).strip()
-                        try:
-                            c_marks = float(c.get("max_marks", 5.0))
-                            if c_marks <= 0:
-                                c_marks = 5.0
-                        except (ValueError, TypeError):
-                            c_marks = 5.0
-                        norm_crits.append({
-                            "name": c_name,
-                            "description": c_desc,
-                            "max_marks": c_marks
-                        })
-
-                if not norm_crits:
-                    norm_crits = [{
-                        "name": "Core Concept Alignment",
-                        "description": f"Accurately addresses the core concepts: {q_text[:80]}...",
-                        "max_marks": 5.0
-                    }]
-
-                q_max = sum(c["max_marks"] for c in norm_crits)
-                normalized_questions.append({
-                    "question_order": idx + 1,
-                    "question_text": q_text or f"Question {idx + 1}",
-                    "model_answer": m_ans,
-                    "max_marks": q_max,
-                    "criteria": norm_crits
-                })
-
-            total_marks = sum(q["max_marks"] for q in normalized_questions)
-            return {
-                "title": parsed_title,
-                "total_marks": total_marks,
-                "doc_scope": "ALL",
-                "questions": normalized_questions
-            }
-
-        # 4. Fallback: return deterministic result
-        for q in questions:
+        result = cls._parse_blocks_deterministically(blocks, filename)
+        for q in result.get("questions", []):
             q.pop("has_real_criteria", None)
-        return det_result
+        return result

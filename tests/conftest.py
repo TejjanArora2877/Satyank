@@ -20,7 +20,6 @@ from backend.app.services.vector_store import VectorStore
 from backend.app.services.bm25_index import BM25Service
 from backend.app.services.retriever import HybridRetriever
 from backend.app.services.llm_feedback import LLMFeedbackService
-from backend.app.services import assessment_parser as assessment_parser_module
 from backend.app.routers import health as health_module
 
 # Opt-in golden-output check for behaviour-preserving refactors (EIOS_GOLDEN=record|verify)
@@ -108,7 +107,6 @@ def ollama_offline(request, monkeypatch):
     # Real httpx.Client instances, so tests that patch httpx.Client.post still take effect
     offline_client = httpx.Client(transport=_OFFLINE_TRANSPORT, timeout=1.0)
     monkeypatch.setattr(LLMFeedbackService, "get_client", classmethod(lambda cls: offline_client))
-    monkeypatch.setattr(assessment_parser_module, "httpx", _OfflineHttpx())
     monkeypatch.setattr(health_module, "httpx", _OfflineHttpx())
     yield
     offline_client.close()
