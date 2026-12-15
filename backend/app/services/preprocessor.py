@@ -34,8 +34,10 @@ class Preprocessor:
     RUNNING_HEAD_MIN_PAGES = 10
     RUNNING_HEAD_MIN_REPEATS = 3
     RUNNING_HEAD_MAX_CHARS = 80
-    # Pages under these running heads are bibliography or index, not teaching text
+    # Pages under these running heads are bibliography or index, not teaching text. Compared
+    # with spaces removed: tightly set heads read as "AuthorIndex".
     BACK_MATTER_HEADS = {"references", "bibliography", "index", "author index", "subject index"}
+    _BACK_MATTER_SQUASHED = {h.replace(" ", "") for h in BACK_MATTER_HEADS}
 
     @classmethod
     def redact_pii(cls, text: str) -> str:
@@ -133,7 +135,7 @@ class Preprocessor:
         out = []
         for page in pages:
             head_key = cls._line_key(page.get("head_line", ""))
-            if head_key in cls.BACK_MATTER_HEADS:
+            if head_key is not None and head_key.replace(" ", "") in cls._BACK_MATTER_SQUASHED:
                 continue
             text = page.get("text", "") or ""
             if head_key is not None and head_key in heads:

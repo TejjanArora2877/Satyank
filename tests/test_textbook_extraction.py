@@ -244,3 +244,10 @@ def test_pages_without_head_lines_are_unchanged():
         "text": "Notes header Hashing maps data to values. Collisions happen. Second paragraph here is long enough.",
         "char_count": 98, "word_count": 15,
     }]
+
+
+def test_back_matter_heads_match_without_spaces():
+    """Index pages whose running head is printed tightly ('AuthorIndex 745') are back matter too."""
+    pages = _book_pages(12, head=lambda i: f"AuthorIndex {i + 30}" if i >= 9 else f"Parsing {i + 30}")
+    chunks = Preprocessor.elc_chunk_document(pages)
+    assert sorted({c["page_number"] for c in chunks}) == list(range(1, 10))
