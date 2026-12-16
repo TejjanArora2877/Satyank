@@ -152,3 +152,29 @@ def test_database_from_newer_app_is_refused(db_path):
 
     with pytest.raises(migrations.SchemaTooNewError):
         migrations.migrate()
+
+
+def test_answer_type_migration_defaults_existing_criteria_to_auto(db_path, monkeypatch):
+    # A database at version 2, with a criterion written before answer_type existed
+    monkeypatch.setattr(migrations, "MIGRATIONS", [m for m in migrations.MIGRATIONS if m.version <= 2])
+    migrations.migrate()
+    conn = sqlite3.connect(str(db_path))
+    conn.executescript("""
+        INSERT INTO assessments (id, title, question, model_answer, total_marks, doc_scope, created_at, updated_at)
+        VALUES ('a1', 'Lines', 'Equation of a line?', 'y = mx + c', 2, 'ALL', '2026-01-01', '2026-01-01');
+        INSERT INTO rubric_criteria (id, assessment_id, order_index, name, description, max_marks)
+        VALUES ('c1', 'a1', 1, 'Equation', 'States y = mx + c.', 2);
+    """)
+    conn.commit()
+    conn.close()
+    monkeypatch.undo()
+    monkeypatch.setattr(settings, "SQLITE_DB_PATH", db_path)
+
+    assert migrations.migrate() == [3]
+    assert _query(db_path, "SELECT answer_type FROM rubric_criteria WHERE id = 'c1'")[0]["answer_type"] == "auto"
+    conn = sqlite3.connect(str(db_path))
+    try:
+        with pytest.raises(sqlite3.IntegrityError):
+            conn.execute("UPDATE rubric_criteria SET answer_type = 'algebra' WHERE id = 'c1'")
+    finally:
+        conn.close()

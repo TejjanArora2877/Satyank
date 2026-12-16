@@ -10,9 +10,18 @@ from typing import List, Dict, Any, Tuple, Optional, Set
 import numpy as np
 from sklearn.metrics.pairwise import cosine_similarity
 
+from backend.app.config import settings
 from backend.app.services.models_loader import ModelsLoader
 from backend.app.services.llm_feedback import LLMFeedbackService
 from backend.app.services.table_linearizer import TableLinearizer
+from backend.app.services.grading.math_equivalence import extract_math, has_substantive_math
+
+def _opens_with_math(text: str) -> bool:
+    """'y = mx + c' or 'f(x) = 2x' opens with math; 'a (rough) estimate' and 'x-axis' do not."""
+    if not re.match(r'^[a-z](?:_?\d+)?\s*(?:[=+\-*/^(<>]|$)', text):
+        return False
+    items = extract_math(text)
+    return bool(items) and items[0].pos == 0 and has_substantive_math(items[0].text)
 
 
 class PropositionsMixin:
@@ -161,7 +170,11 @@ class PropositionsMixin:
         s = s.strip()
 
         if s:
-            s = s[0].upper() + s[1:]
+            # Capitalise prose, but not a statement that opens with math (y = mx + c,
+            # f(x) = ...), unless the math checker is off and the old behaviour applies.
+            # "a (rough) estimate" and "x-axis shows time" are prose and are capitalised.
+            if not (settings.MATH_EQUIVALENCE_ENABLED and _opens_with_math(s)):
+                s = s[0].upper() + s[1:]
             s = s.rstrip(' ;,')
             s = re.sub(r'[;,]\s*([;,])', r'\1', s)
             s = re.sub(r'\.\s*;', ';', s)
@@ -229,7 +242,8 @@ class PropositionsMixin:
     def _extract_propositions(
         cls,
         criterion_description: str,
-        model_answer: str = ""
+        model_answer: str = "",
+        keep_math_only: bool = True,
     ) -> List[str]:
         """
         Extracts substantive, factual target propositions from the rubric criterion description.
@@ -278,7 +292,13 @@ class PropositionsMixin:
         for i, s in enumerate(expanded_sents):
             prev = expanded_sents[i-1] if i > 0 else ""
             c = cls._clean_proposition(s, prev)
-            if c and not cls._is_administrative_sentence(c) and len(c.strip()) > 6 and len(cls._extract_content_tokens(c)) > 0:
+            # A statement that is only math ("States that y = mx + c") has no content words
+            # but is still something to grade, by the math checker. With that checker off
+            # (or the criterion marked as text) such statements are dropped, as before.
+            if c and not cls._is_administrative_sentence(c) and len(c.strip()) > 6 and (
+                len(cls._extract_content_tokens(c)) > 0
+                or (keep_math_only and settings.MATH_EQUIVALENCE_ENABLED and has_substantive_math(c))
+            ):
                 cleaned.append(c)
 
         # If all sentences were filtered or empty, fall back to cleaned whole description
@@ -407,7 +427,10 @@ class PropositionsMixin:
         cand_embs = ModelsLoader.encode_texts(sentences)
         crit_sims = {}
         for crit in criteria:
-            props = cls._extract_propositions(crit.description, None)
+            props = cls._extract_propositions(
+                crit.description, None,
+                keep_math_only=(getattr(crit, "answer_type", "auto") or "auto") != "prose",
+            )
             if not props:
                 props = [crit.description]
             prop_embs = ModelsLoader.encode_texts(props)

@@ -1370,6 +1370,36 @@ input[type='radio'] {
 .note-warn { background: var(--warn-soft); color: #7c3a06; }
 .note-fail { background: var(--fail-soft); color: #8f1717; }
 
+/* How each expected equation or number was matched */
+.math-checks {
+  list-style: none;
+  margin-top: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-width: 78ch;
+}
+
+.math-check {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  font-size: 13.5px;
+  color: var(--ink-2);
+}
+
+.math-check svg { flex: none; position: relative; top: 2px; }
+.math-check code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 13px;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+.math-pass svg { color: var(--pass); }
+.math-warn svg { color: var(--warn); }
+.math-fail svg { color: var(--fail); }
+.math-detail { color: var(--ink-3); }
+
 .criterion-feedback {
   margin-top: 10px;
   font-size: 15px;
@@ -1571,8 +1601,13 @@ details.disclosure[open] > summary svg { transform: rotate(90deg); }
 
 .editor-criterion-grid {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 120px;
+  grid-template-columns: minmax(0, 1fr) 110px 120px;
   gap: 10px;
+}
+
+.rubric-type {
+  margin-left: 8px;
+  vertical-align: 1px;
 }
 
 .balance {
