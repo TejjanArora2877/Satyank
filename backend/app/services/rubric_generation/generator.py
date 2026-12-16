@@ -10,7 +10,8 @@ Four cases, by what the paper already gave:
 - both: returned unchanged, nothing is called.
 
 Every point is checked by the NLI model against the part's passages and paragraph. A failed check
-gets one retry of the criterion call, then a warning (or, for an unbacked point, removal).
+gets one retry of the criterion call, then a warning (or, for an unbacked point or an instruction,
+removal).
 GenerationTimeout and GenerationUnavailable propagate: a question is generated whole or not at all.
 """
 import re
@@ -35,7 +36,7 @@ OVERLAPS = "Overlaps with criterion {}"
 NO_SENTENCE = "No sentence of the model answer addresses this part"
 NOT_COVERED_BY_ANSWER = "The generated model answer may not cover this criterion"
 NO_CRITERION = "The model did not return a usable criterion for this part; write it by hand"
-NOT_A_FACT = "Not a factual statement a student can make: {}"
+NO_FACTS = "No factual point was left after the checks; write this criterion by hand"
 
 MARKS_MISSING = "Enter the question's total marks first."
 NO_TEXTBOOK = "Upload a textbook first."
@@ -230,6 +231,14 @@ def _build_criterion(part: _Part, teacher_answer: bool) -> Tuple[GeneratedCriter
             reply, points = retry, retry["points"]
             ungrounded, unstated, wording, not_facts = _problems(points, grounding, stated)
 
+    # An instruction ("Describe ...") left after the retry is not something a student can state, and the
+    # grader would mark it as if it were: it is dropped, in both cases (the wording is the model's, not
+    # the teacher's). With nothing factual left the criterion comes back blank for the teacher to write.
+    points = [p for p in points if p not in not_facts]
+    if not points:
+        return GeneratedCriterion(_short_name(reply["name"]), "", 0.0, sources, [NO_FACTS]), 1
+    ungrounded = [p for p in ungrounded if p in points]
+
     warnings: List[str] = []
     if ungrounded:
         if teacher_answer or len(ungrounded) == len(points):
@@ -237,7 +246,6 @@ def _build_criterion(part: _Part, teacher_answer: bool) -> Tuple[GeneratedCriter
         else:
             points = [p for p in points if p not in ungrounded]
     warnings += [NOT_STATED.format(p) for p in unstated if p in points]
-    warnings += [NOT_A_FACT.format(p) for p in not_facts if p in points]  # warned, never dropped
     description = "; ".join(points)
     if checks.has_item_counting_wording(description):
         warnings.append(ITEM_COUNTING)
