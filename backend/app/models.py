@@ -1,4 +1,4 @@
-from typing import List, Optional, Dict, Any
+from typing import List, Optional, Dict, Any, Literal
 from pydantic import BaseModel, Field
 
 # -------------------------------------------------------------
@@ -29,6 +29,32 @@ class RubricCriterionCreate(BaseModel):
     description: str = Field(..., min_length=1, description="Detailed concept explanation")
     max_marks: float = Field(..., gt=0, description="Max marks for this criterion")
 
+class GenerateRequest(BaseModel):
+    question_text: str = Field(..., min_length=1)
+    max_marks: Optional[float] = None
+    doc_scope: str = "ALL"
+    model_answer: Optional[str] = None
+    criteria: Optional[List[RubricCriterionCreate]] = None
+
+class GenerationSource(BaseModel):
+    document_title: str
+    page_number: Optional[int] = None
+
+class GeneratedCriterionResponse(BaseModel):
+    name: str
+    description: str
+    max_marks: Optional[float] = None
+    sources: List[GenerationSource] = []
+    warnings: List[str] = []
+
+class GenerateResponse(BaseModel):
+    model_answer: str
+    model_answer_generated: bool
+    criteria: List[GeneratedCriterionResponse]
+    uncovered_parts: List[str]
+    sources: List[GenerationSource]
+    model: str
+
 class RubricCriterionResponse(BaseModel):
     id: str
     order_index: int
@@ -37,12 +63,25 @@ class RubricCriterionResponse(BaseModel):
     max_marks: float
     question_id: Optional[str] = None
 
+class QuestionGeneration(BaseModel):
+    model_answer: Literal["generated", "teacher"]
+    rubric: Literal["generated", "teacher"]
+    edited: bool = False
+    model: str
+    generated_at: str
+    sources: List[Dict[str, Any]] = Field(default_factory=list)
+    warnings: List[str] = Field(default_factory=list)
+    uncovered_parts: List[str] = Field(default_factory=list)
+    # Warnings per criterion, by criterion name, so they are still shown after the assessment is saved
+    criterion_warnings: Dict[str, List[str]] = Field(default_factory=dict)
+
 class AssessmentQuestionCreate(BaseModel):
     question_order: Optional[int] = Field(None, description="1-indexed question order")
     question_text: str = Field(..., min_length=1, description="Question or assignment prompt")
     model_answer: Optional[str] = Field(None, description="Authoritative model answer")
     max_marks: Optional[float] = Field(None, description="Max marks for this question (summed from criteria if omitted)")
     criteria: List[RubricCriterionCreate] = Field(..., min_length=1, description="Rubric criteria for this question")
+    generation: Optional[QuestionGeneration] = None
 
 class AssessmentQuestionResponse(BaseModel):
     id: str
@@ -52,6 +91,7 @@ class AssessmentQuestionResponse(BaseModel):
     model_answer: Optional[str] = None
     max_marks: float
     criteria: List[RubricCriterionResponse] = Field(default_factory=list)
+    generation: Optional[QuestionGeneration] = None
 
 class AssessmentCreate(BaseModel):
     title: str = Field(..., min_length=1, description="Assessment title")

@@ -292,10 +292,16 @@ def _m0003_extraction_version(conn: sqlite3.Connection):
     conn.execute("ALTER TABLE documents ADD COLUMN extraction_version INTEGER NOT NULL DEFAULT 1;")
 
 
+def _m0004_question_generation(conn: sqlite3.Connection):
+    # JSON provenance of generated model answers / rubrics (models.QuestionGeneration); NULL when none.
+    conn.execute("ALTER TABLE assessment_questions ADD COLUMN generation TEXT;")
+
+
 MIGRATIONS: List[Migration] = [
     Migration(1, "baseline schema", _m0001_baseline),
     Migration(2, "BM25 index tables", _m0002_bm25_tables),
     Migration(3, "document extraction version", _m0003_extraction_version),
+    Migration(4, "question generation provenance", _m0004_question_generation),
 ]
 
 

@@ -256,66 +256,55 @@ def test_assessment_parse_document_endpoint():
     docx_bytes = bio.getvalue()
 
     # 1. Test /api/assessments/parse-document with deterministic fallback
-    with patch.object(AssessmentDocumentParser, "_call_ollama_parser", return_value=None):
-        res_api = client.post(
-            "/api/assessments/parse-document",
-            files={"file": ("Network_Security_Exam.docx", docx_bytes, "application/vnd.openxmlformats-officedocument.wordprocessingml.document")}
-        )
-        assert res_api.status_code == 200
-        data_api = res_api.json()
+    res_api = client.post(
+        "/api/assessments/parse-document",
+        files={"file": ("Network_Security_Exam.docx", docx_bytes, "application/vnd.openxmlformats-officedocument.wordprocessingml.document")}
+    )
+    assert res_api.status_code == 200
+    data_api = res_api.json()
 
-        assert "title" in data_api
-        assert "questions" in data_api
-        assert len(data_api["questions"]) == 2
-        assert data_api["total_marks"] == 10.0
+    assert "title" in data_api
+    assert "questions" in data_api
+    assert len(data_api["questions"]) == 2
+    assert data_api["total_marks"] == 10.0
 
-        q1 = data_api["questions"][0]
-        assert q1["question_order"] == 1
-        assert "passive" in q1["question_text"].lower()
-        assert "criteria" in q1
-        assert len(q1["criteria"]) >= 1
-        assert q1["criteria"][0]["max_marks"] > 0
+    q1 = data_api["questions"][0]
+    assert q1["question_order"] == 1
+    assert "passive" in q1["question_text"].lower()
+    assert "criteria" in q1
+    assert len(q1["criteria"]) >= 1
+    assert q1["criteria"][0]["max_marks"] > 0
 
-        q2 = data_api["questions"][1]
-        assert q2["question_order"] == 2
-        assert "encryption" in q2["question_text"].lower()
-        assert "criteria" in q2
-        assert len(q2["criteria"]) >= 1
-        assert q2["criteria"][0]["max_marks"] > 0
+    q2 = data_api["questions"][1]
+    assert q2["question_order"] == 2
+    assert "encryption" in q2["question_text"].lower()
+    assert "criteria" in q2
+    assert len(q2["criteria"]) >= 1
+    assert q2["criteria"][0]["max_marks"] > 0
 
-        # 2. Test /assessments/parse-document route directly
-        res_direct = client.post(
-            "/assessments/parse-document",
-            files={"file": ("Network_Security_Exam.docx", docx_bytes, "application/vnd.openxmlformats-officedocument.wordprocessingml.document")}
-        )
-        assert res_direct.status_code == 200
-        data_direct = res_direct.json()
-        assert data_direct["title"] == data_api["title"]
-        assert len(data_direct["questions"]) == len(data_api["questions"])
+    # 2. Test /assessments/parse-document route directly
+    res_direct = client.post(
+        "/assessments/parse-document",
+        files={"file": ("Network_Security_Exam.docx", docx_bytes, "application/vnd.openxmlformats-officedocument.wordprocessingml.document")}
+    )
+    assert res_direct.status_code == 200
+    data_direct = res_direct.json()
+    assert data_direct["title"] == data_api["title"]
+    assert len(data_direct["questions"]) == len(data_api["questions"])
 
-    # 3. Test with mock LLM response
-    mock_llm_payload = {
-        "title": "LLM Parsed Assessment",
-        "questions": [
-            {
-                "question_text": "What is cryptography?",
-                "model_answer": "Study of secure communications.",
-                "criteria": [
-                    {"name": "Definition", "description": "Explains cryptography.", "max_marks": 5.0}
-                ]
-            }
-        ]
-    }
-    with patch.object(AssessmentDocumentParser, "_call_ollama_parser", return_value=mock_llm_payload):
-        res_llm = client.post(
-            "/api/assessments/parse-document",
-            files={"file": ("Crypto.txt", b"What is cryptography?\nModel Answer: Study of secure communications.", "text/plain")}
-        )
-        assert res_llm.status_code == 200
-        data_llm = res_llm.json()
-        assert data_llm["title"] == "LLM Parsed Assessment"
-        assert len(data_llm["questions"]) == 1
-        assert data_llm["total_marks"] == 5.0
+    # 3. A paper with no rubric comes back empty and flagged, never invented
+    res_bare = client.post(
+        "/api/assessments/parse-document",
+        files={"file": ("Crypto.txt", b"What is cryptography?\nModel Answer: Study of secure communications.", "text/plain")}
+    )
+    assert res_bare.status_code == 200
+    data_bare = res_bare.json()
+    assert len(data_bare["questions"]) == 1
+    q_bare = data_bare["questions"][0]
+    assert q_bare["criteria"] == []
+    assert q_bare["needs_rubric"] is True
+    assert q_bare["needs_model_answer"] is False
+    assert data_bare["total_marks"] == 0.0
 
 
 def test_autofill_block_parsing_with_comparison_table_and_rubric_table():
