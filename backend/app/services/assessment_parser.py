@@ -137,15 +137,28 @@ class AssessmentDocumentParser:
                 all_criteria.extend(cls._parse_rubric_table(headers, rows))
         return all_criteria
 
+    # "(20 marks)", "[20 marks]", "(7.5 points)", "(20 pts)": bracketed, anywhere in the text.
     STATED_MARKS_PATTERN = re.compile(
-        r'(?i)(?<![\w.])(\d+(?:\.\d+)?)\s*(?:marks?|pts?|points?)\b'
+        r'(?i)[(\[]\s*(\d+(?:\.\d+)?)\s*(?:marks?|pts?|points?)\.?\s*[)\]]'
+    )
+    # "20 marks" as the very last token, optionally followed by "." or ")".
+    TRAILING_MARKS_PATTERN = re.compile(
+        r'(?i)(?<![\w.])(\d+(?:\.\d+)?)\s*marks?\s*[.)]?\s*$'
     )
 
     @classmethod
     def stated_question_marks(cls, question_text: str) -> Optional[float]:
-        """Total marks stated in the question text, e.g. "(20 marks)"; last match wins."""
-        matches = cls.STATED_MARKS_PATTERN.findall(question_text or "")
-        return float(matches[-1]) if matches else None
+        """
+        Total marks stated in the question text: a bracketed "(20 marks)" / "[20 marks]", or "20 marks"
+        ending the text. Numbers in the prose ("List 3 points") are not marks. When the matches disagree
+        (sub-part marks such as "(a) ... (5 marks) (b) ... (15 marks)") the total is unknown: None.
+        """
+        text = question_text or ""
+        values = {float(m) for m in cls.STATED_MARKS_PATTERN.findall(text)}
+        trailing = cls.TRAILING_MARKS_PATTERN.search(text)
+        if trailing:
+            values.add(float(trailing.group(1)))
+        return values.pop() if len(values) == 1 else None
 
     @classmethod
     def _start_new_question(cls, questions: List[Dict[str, Any]]) -> Dict[str, Any]:

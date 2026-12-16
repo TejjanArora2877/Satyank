@@ -76,8 +76,20 @@ def test_empty_document_has_no_questions():
     ("Explain X 20 marks", 20.0),
     ("Explain X (20 pts)", 20.0),
     ("Explain X (7.5 POINTS)", 7.5),
-    ("Part a (5 marks) and part b (15 marks)", 15.0),
+    ("Part a (5 marks) and part b (15 marks)", None),
     ("Explain X", None),
+    # Numbers in the prose are not marks; only a bracketed or final "N marks" is.
+    ("List 3 points about hashing.", None),
+    ("Describe the 4 points of failure in RAID 5.", None),
+    ("(a) Define X. (5 marks) (b) Explain Y. (15 marks)", None),
+    ("Explain X. (20 marks)", 20.0),
+    ("Explain X [12 marks]", 12.0),
+    ("Explain X 10 marks", 10.0),
+    ("Explain X 10 marks.", 10.0),
+    ("Explain the 2 marks scheme in detail.", None),
+    # Several matches with the same value give that value.
+    ("(a) Define X. (5 marks) (b) Explain Y. (5 marks)", 5.0),
+    ("Explain X (20 Marks)", 20.0),
 ])
 def test_stated_question_marks(text, expected):
     assert AssessmentDocumentParser.stated_question_marks(text) == expected
