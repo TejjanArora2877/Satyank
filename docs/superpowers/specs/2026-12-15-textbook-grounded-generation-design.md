@@ -103,6 +103,7 @@ Input: question text, question total marks, doc scope, and optionally the teache
    - **LLM fallback:** only when code finds a single part and the question is longer than 40 words. The LLM is asked to list the separate things the question asks for, one per line, as phrases quoted from the question; lines it returns that are not substrings of the question are rejected.
 2. **Retrieve per part.** `HybridRetriever.retrieve_evidence(context + part, top_k=5, doc_scope)`.
    - **Full passages.** The retriever's citation snippet is only the first 300 characters of a chunk. The generator therefore looks up each citation's full chunk text, read-only, in `document_chunks`, matching on `document_id`, `page_number` and the snippet as a text prefix (with any trailing "..." removed). It uses the full text for the LLM and for the checks. Retrieval itself is unchanged. *(Designer's call.)*
+   - **Front matter is skipped** *(added after the first runs)*. A table of contents, list of figures or tables, notes on contributors, preface, or an introduction that narrates what each chapter covers ("In Chapter 3 Chelba offers …") names every topic, so it ranks high, but it is about the book, not the subject. A passage is skipped when its page opens with one of those headings or when it narrates a chapter (citations such as "see Chapter 4" or "Chapter 5 of this book" don't count). The generator asks the retriever for 3 × 5 candidates and keeps the first 5 that are not front matter.
    - **Coverage check:** if the best passage's `similarity_score` is below a threshold, the part is *uncovered*. It gets no criterion, and the teacher is told which part it is. The threshold is calibrated on the NLP paper: every real part covered, and an off-topic part (e.g. "Explain page replacement in operating systems") uncovered.
 3. **Write the part's answer (LLM call 1).**
    - Input: the part, the context, and the passages numbered [P1]…[P5].
@@ -119,6 +120,7 @@ Input: question text, question total marks, doc scope, and optionally the teache
      - With a teacher answer, unsupported points are kept, with a warning only: the teacher's answer is the authority.
    - **Covered by the answer:** each point is entailed by the paragraph. Otherwise there is a warning (and the same single retry).
    - **No item-counting wording:** the grader's own `_extract_enumeration_items(description)` must return nothing. Otherwise call 2 is retried once with an instruction to state the points without "such as / including / e.g. / for example"; if that still fails, there is a warning.
+   - **Facts only** *(added after the first runs)*: a point that opens with an instruction verb or question word ("Describe …", "How …") or describes the marking ("… is correctly identified") gets the same single retry, with feedback asking for factual statements. Such points still there after the retry are dropped, in both cases, because the wording is the model's, not the teacher's. If no point is left, the criterion comes back with an empty description and the warning "No factual point was left after the checks; write this criterion by hand", so saving is blocked until the teacher writes it. Dropped points don't count toward the marks split.
    - **No overlap:** no two criteria's descriptions may have cosine similarity ≥ 0.85 (MiniLM). Otherwise there is a warning on the later one.
    - **Marks:** the question total is split across criteria in proportion to their number of points. Values are rounded to 0.5 by largest remainder, so they sum exactly to the total. Each criterion gets at least 0.5.
    - NLI and similarity thresholds start at 0.5 (entailment) and 0.85 (similarity). The builder calibrates them on the NLP paper.
@@ -138,15 +140,16 @@ Input: question text, question total marks, doc scope, and optionally the teache
 
 ### D. Persistence (migration 4)
 - `assessment_questions.generation TEXT NULL` holds JSON:
-  `{"model_answer": "generated" | "teacher", "rubric": "generated", "edited": bool, "model": "...", "generated_at": "...", "sources": [...], "warnings": [...], "uncovered_parts": [...]}`.
+  `{"model_answer": "generated" | "teacher", "rubric": "generated", "edited": bool, "model": "...", "generated_at": "...", "sources": [...], "warnings": [...], "uncovered_parts": [...], "criterion_warnings": {"<criterion name>": [...]}}`.
+  `criterion_warnings` keeps each criterion's warnings, so they are shown again after saving; it is empty for records saved before it was added.
   It is NULL for questions with nothing generated.
 - `AssessmentQuestionCreate` / `Response` gain an optional `generation` object. Create and update store it.
 - The form sets `edited: true` when the teacher changes a generated field.
 
 ### E. Assessment form (`AssessmentsRubrics.jsx`)
 - **Flagged questions** show "No model answer or rubric in the paper", with a **Generate from textbook** button that uses the form's textbook selection. There is also **Generate all missing** at the top.
-- **The button is disabled** when `/health` reports Ollama not ready ("Generation needs Ollama, which isn't running"), when no total marks are entered, or when no ready textbook is selected.
-- **While generating,** the question shows progress. Afterwards the fields are filled, with the note "Generated from <title>, pp. … Review before saving.", per-criterion warnings, and any uncovered parts ("Not in the selected textbooks: '<part>' — write it yourself or remove it from the question").
+- **The button is disabled** when `/health` reports Ollama not ready ("Generation needs Ollama, which isn't running"), when no total marks are entered, or when no ready textbook is selected. `/health` is checked when the form opens and every 10 seconds while it is open, so starting Ollama later enables the button.
+- **While generating,** the question shows progress. Afterwards the fields are filled, with the note "Generated from <title>, pp. … Review before saving.", per-criterion warnings (saved with the question and shown again in the form and the assessment view; editing a criterion's description clears its warnings), and any uncovered parts ("Not in the selected textbooks: '<part>' — write it yourself or remove it from the question").
 - **Saving is blocked** while any question has an empty model answer or no criteria. The form already validates this (`AssessmentsRubrics.jsx:263-267`); it now actually applies, because the parser no longer fills placeholders.
 
 ### F. Evaluation (acceptance)
