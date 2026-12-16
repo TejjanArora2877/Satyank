@@ -51,6 +51,12 @@ class Settings(BaseSettings):
     # Feedback Generation Strategy: "hybrid" (deterministic for full/zero marks, LLM for partial/contradictions) or "llm" (all LLM)
     FEEDBACK_MODE: str = "hybrid"
 
+    # Mathematical answers: rubric statements holding equations, expressions or numbers are
+    # graded by symbolic equivalence (sympy) instead of NLI. The relative tolerance applies
+    # to numbers when neither the reference's precision nor the question sets one.
+    MATH_EQUIVALENCE_ENABLED: bool = True
+    MATH_REL_TOLERANCE: float = 1e-3
+
     @field_validator("DATA_DIR", "SQLITE_DB_PATH", "CHROMA_PERSIST_DIR", "BM25_PERSIST_DIR", "UPLOADS_DIR", mode="after")
     @classmethod
     def enforce_project_rooted_paths(cls, v: Path) -> Path:

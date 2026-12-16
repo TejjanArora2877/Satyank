@@ -1,4 +1,4 @@
-from typing import List, Optional, Dict, Any
+from typing import List, Literal, Optional, Dict, Any
 from pydantic import BaseModel, Field
 
 # -------------------------------------------------------------
@@ -28,6 +28,10 @@ class RubricCriterionCreate(BaseModel):
     name: str = Field(..., min_length=1, description="Criterion name")
     description: str = Field(..., min_length=1, description="Detailed concept explanation")
     max_marks: float = Field(..., gt=0, description="Max marks for this criterion")
+    answer_type: Literal["auto", "prose", "math"] = Field(
+        "auto",
+        description="'math' grades by mathematical equivalence, 'prose' by meaning, 'auto' decides from the rubric",
+    )
 
 class RubricCriterionResponse(BaseModel):
     id: str
@@ -36,6 +40,7 @@ class RubricCriterionResponse(BaseModel):
     description: str
     max_marks: float
     question_id: Optional[str] = None
+    answer_type: Literal["auto", "prose", "math"] = "auto"
 
 class AssessmentQuestionCreate(BaseModel):
     question_order: Optional[int] = Field(None, description="1-indexed question order")
@@ -107,6 +112,18 @@ class UCEScores(BaseModel):
     clarity: float = Field(..., description="Coherence, structural lucidity [0.0 - 1.0]")
     expression: float = Field(..., description="Technical vocabulary precision, absence of noise [0.0 - 1.0]")
 
+class MathCheckResult(BaseModel):
+    """How one expected mathematical answer was matched against the student's work."""
+    status: str = Field(..., description="equivalent, equivalent_value_unit_issue or not_equivalent")
+    method: str = ""
+    reference_text: str = ""
+    student_text: str = ""
+    mapping: Dict[str, str] = Field(default_factory=dict, description="Student symbol -> reference symbol")
+    note: str = ""
+    conflicting_answers: List[str] = Field(
+        default_factory=list, description="Other answers given to the same unknown elsewhere in the work",
+    )
+
 class CriterionGradingResult(BaseModel):
     criterion_name: str
     max_marks: float
@@ -119,6 +136,7 @@ class CriterionGradingResult(BaseModel):
     present_concepts: List[str] = Field(default_factory=list)
     uce_signals: Optional[UCEScores] = None
     supporting_citations: List[EvidenceCitation] = Field(default_factory=list)
+    math_checks: List[MathCheckResult] = Field(default_factory=list)
 
 class QuestionGradingResult(BaseModel):
     question_id: str

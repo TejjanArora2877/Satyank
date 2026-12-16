@@ -286,9 +286,21 @@ def _m0002_bm25_tables(conn: sqlite3.Connection):
     conn.execute("CREATE INDEX idx_bm25_postings_doc ON bm25_postings(doc_key);")
 
 
+# ---------------------------------------------------------------------------
+# Migration 3: how each criterion is graded (auto, prose or math)
+# ---------------------------------------------------------------------------
+
+def _m0003_criterion_answer_type(conn: sqlite3.Connection):
+    conn.execute(
+        "ALTER TABLE rubric_criteria ADD COLUMN answer_type TEXT NOT NULL DEFAULT 'auto' "
+        "CHECK (answer_type IN ('auto', 'prose', 'math'));"
+    )
+
+
 MIGRATIONS: List[Migration] = [
     Migration(1, "baseline schema", _m0001_baseline),
     Migration(2, "BM25 index tables", _m0002_bm25_tables),
+    Migration(3, "criterion answer_type", _m0003_criterion_answer_type),
 ]
 
 
