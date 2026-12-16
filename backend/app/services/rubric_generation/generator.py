@@ -203,7 +203,7 @@ def _feedback(ungrounded: List[str], unstated: List[str], wording: bool) -> str:
 
 
 def _build_criterion(part: _Part, teacher_answer: bool) -> Tuple[GeneratedCriterion, int]:
-    """One checked criterion for a part, and its weight (number of points) for the marks split."""
+    """One checked criterion for a part, and its weight (number of points it is marked on) for the marks split."""
     sources = _sources(part.passages)
     reply = llm.write_criterion(part.text, part.paragraph)
     if reply is None:
@@ -234,7 +234,14 @@ def _build_criterion(part: _Part, teacher_answer: bool) -> Tuple[GeneratedCriter
     if checks.has_item_counting_wording(description):
         warnings.append(ITEM_COUNTING)
     criterion = GeneratedCriterion(_short_name(reply["name"]), description, 0.0, sources, warnings)
-    return criterion, len(points)
+    # A teacher's points are the teacher's, backed or not, so each one counts. A generated criterion is
+    # weighted by its backed points only (at least 1): one whose points are all unbacked is kept, with
+    # warnings, but must not outweigh the criteria the textbook supports.
+    if teacher_answer:
+        weight = len(points)
+    else:
+        weight = max(1, len([p for p in points if p not in ungrounded]))
+    return criterion, weight
 
 
 def _warn_overlaps(criteria: List[GeneratedCriterion]) -> None:

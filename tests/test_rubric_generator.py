@@ -535,3 +535,33 @@ def test_trailing_marks_are_stripped_before_the_llm_split(monkeypatch):
     w = FakeWorld(monkeypatch, llm_split=["say what a hash table is", "say how binary search works on its input"])
     generate_for_question(LONG_ONE_PART + " (20 marks)", 10, "ALL")
     assert w.calls["split_with_llm"] == [LONG_ONE_PART]
+
+
+# --- marks weight of unbacked criteria -----------------------------------------------------
+
+
+def test_all_unbacked_generated_criterion_weighs_one_point(monkeypatch):
+    unbacked = _crit([UNSUPPORTED, INVENTED], "Hash table history")
+    FakeWorld(monkeypatch, criteria={"hash": [unbacked, unbacked],
+                                     "binary": _crit(BIN_POINTS[:2], "Binary search method"),
+                                     "stack": _crit(STACK_POINTS, "Stack order")})
+    result = generate_for_question(THREE_PARTS, 20, "ALL")
+    hash_crit, bin_crit, stack_crit = result.criteria
+    assert hash_crit.description == f"{UNSUPPORTED}; {INVENTED}"  # kept, with warnings
+    assert f"Not backed by the selected textbooks: {UNSUPPORTED}" in hash_crit.warnings
+    # weights 1, 2, 2: the unbacked criterion gets the fewest marks, not the most
+    assert [c.max_marks for c in result.criteria] == [4.0, 8.0, 8.0]
+    assert hash_crit.max_marks < bin_crit.max_marks
+    assert sum(c.max_marks for c in result.criteria) == pytest.approx(20)
+
+
+def test_teacher_unbacked_criterion_keeps_its_point_count_as_weight(monkeypatch):
+    answer = ("A hash table stores keys in an array of buckets.\n"
+              "Binary search works on a sorted array. Binary search halves the search interval at each step.")
+    FakeWorld(monkeypatch, passages_by_key={"binary": [_passage(BIN_TEXT, 40, score=BELOW_MIN)]},
+              criteria={"hash": _crit(HASH_POINTS[:1], "Hash table storage"),
+                        "binary": _crit(BIN_POINTS[:2], "Binary search method")})
+    result = generate_for_question(TWO_PARTS, 9, "ALL", model_answer=answer)
+    hash_crit, bin_crit = result.criteria
+    assert bin_crit.warnings == [f"Not backed by the selected textbooks: {p}" for p in BIN_POINTS[:2]]
+    assert [c.max_marks for c in result.criteria] == [3.0, 6.0]  # weights 1, 2
