@@ -4,7 +4,7 @@ import pytest
 
 from backend.app.services.models_loader import ModelsLoader
 from backend.app.services.rubric_generation.checks import (
-    ENTAIL_MIN, OVERLAP_MAX, has_item_counting_wording, overlapping, split_marks, unsupported_points,
+    ENTAIL_MIN, OVERLAP_MAX, has_item_counting_wording, not_facts, overlapping, split_marks, unsupported_points,
 )
 
 PREMISE = "Regular languages are closed under intersection."
@@ -71,3 +71,35 @@ def test_overlapping_detects_near_duplicates():
     assert overlapping(descriptions) == [2]
     assert overlapping(descriptions[:2]) == []
     assert overlapping([]) == []
+
+
+@pytest.mark.parametrize("point", [
+    "Describe n-gram Markov equivalence classes",
+    "explain how a stack works",
+    "  Compare the two sorting algorithms",
+    "How does binary search halve the interval",
+    "Why hash tables need a hash function",
+    "The complexity classes P and NP are correctly identified.",
+    "The algorithm is Correctly Described",
+    "Each step is accurately described",
+    "The proof is correctly explained",
+])
+def test_not_facts_flags_instructions_and_self_referential_points(point):
+    assert not_facts([point]) == [point]
+
+
+@pytest.mark.parametrize("point", [
+    "A stack is a last in first out data structure",
+    "Teachers explain the theorem before the proof",  # "explain" not at the start
+    "Lists are ordered collections",  # "Lists" is not the verb "list"
+    "However, binary search needs a sorted array",  # "However" is not "how"
+    "The key is identified by its hash",
+])
+def test_not_facts_leaves_factual_points_alone(point):
+    assert not_facts([point]) == []
+
+
+def test_not_facts_keeps_order_and_handles_empty():
+    pts = ["A stack is a list", "Define a stack", "Explain a queue"]
+    assert not_facts(pts) == ["Define a stack", "Explain a queue"]
+    assert not_facts([]) == []

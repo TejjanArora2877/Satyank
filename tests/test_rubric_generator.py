@@ -565,3 +565,52 @@ def test_teacher_unbacked_criterion_keeps_its_point_count_as_weight(monkeypatch)
     hash_crit, bin_crit = result.criteria
     assert bin_crit.warnings == [f"Not backed by the selected textbooks: {p}" for p in BIN_POINTS[:2]]
     assert [c.max_marks for c in result.criteria] == [3.0, 6.0]  # weights 1, 2
+
+
+# --- points that are not facts -------------------------------------------------------------
+
+INSTRUCTION = "Describe how a hash function maps each key to a bucket index"  # the NLI check passes it
+
+
+def test_instruction_point_is_retried_with_feedback(monkeypatch):
+    first = _crit([HASH_POINTS[0], INSTRUCTION], "Hash table storage")
+    second = _crit(HASH_POINTS[:2], "Hash table storage")
+    w = FakeWorld(monkeypatch, criteria={"hash": [first, second]})
+    result = generate_for_question(HASH_Q, 6, "ALL")
+    calls = w.calls["write_criterion"]
+    assert len(calls) == 2
+    assert "State facts, not instructions" in calls[1]["feedback"]
+    assert INSTRUCTION in calls[1]["feedback"]
+    (crit,) = result.criteria
+    assert crit.description == "; ".join(HASH_POINTS[:2])
+    assert crit.warnings == []
+
+
+def test_instruction_point_that_persists_is_kept_with_warning(monkeypatch):
+    reply = _crit([HASH_POINTS[0], INSTRUCTION], "Hash table storage")
+    w = FakeWorld(monkeypatch, criteria={"hash": [reply, reply]})
+    result = generate_for_question(HASH_Q, 6, "ALL")
+    assert len(w.calls["write_criterion"]) == 2
+    (crit,) = result.criteria
+    assert crit.description == f"{HASH_POINTS[0]}; {INSTRUCTION}"  # not dropped
+    assert crit.warnings == [f"Not a factual statement a student can make: {INSTRUCTION}"]
+
+
+def test_teacher_case_instruction_point_is_retried_then_warned(monkeypatch):
+    answer = "A hash table stores keys in an array of buckets. A hash function maps each key to a bucket index."
+    reply = _crit([HASH_POINTS[0], INSTRUCTION], "Hash table storage")
+    w = FakeWorld(monkeypatch, criteria={"hash": [reply, reply]})
+    result = generate_for_question(HASH_Q, 6, "ALL", model_answer=answer)
+    calls = w.calls["write_criterion"]
+    assert len(calls) == 2
+    assert "State facts, not instructions" in calls[1]["feedback"] and INSTRUCTION in calls[1]["feedback"]
+    (crit,) = result.criteria
+    assert crit.description == f"{HASH_POINTS[0]}; {INSTRUCTION}"
+    assert crit.warnings == [f"Not a factual statement a student can make: {INSTRUCTION}"]
+
+
+def test_factual_points_get_no_not_a_fact_feedback_or_warning(monkeypatch):
+    w = FakeWorld(monkeypatch, criteria={"hash": _crit(HASH_POINTS, "Hash table storage")})
+    result = generate_for_question(HASH_Q, 6, "ALL")
+    assert [c["feedback"] for c in w.calls["write_criterion"]] == [None]
+    assert result.criteria[0].warnings == []

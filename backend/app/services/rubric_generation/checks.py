@@ -3,12 +3,14 @@ Code checks on generated points and the marks split. Pure functions over the pro
 existing models; no model is loaded here.
 """
 import math
+import re
 from typing import List
 
 import numpy as np
 
 from backend.app.services.grading.engine import GradingEngine
 from backend.app.services.models_loader import ModelsLoader
+from backend.app.services.rubric_generation.parts import _STARTS_INSTRUCTION
 
 # Calibrated once on the NLP paper (Task 10): 4 of the 7 generated criteria kept only 1 point at 0.5,
 # but every dropped point's best entailment against the passages was 0.007-0.138, so no value down
@@ -34,6 +36,20 @@ def unsupported_points(points: List[str], premises: List[str]) -> List[str]:
         if best < ENTAIL_MIN:
             unsupported.append(point)
     return unsupported
+
+
+# Points that describe the marking rather than the subject ("... are correctly identified").
+_SELF_REFERENTIAL = re.compile(r"(?i)\b(?:correctly identified|correctly described|accurately described"
+                               r"|correctly explained)\b")
+
+
+def not_facts(points: List[str]) -> List[str]:
+    """
+    Points that are not a fact a student can state: those opening with an instruction verb or question
+    word ("Describe ...", "How ...") and those about the marking ("... is correctly identified").
+    """
+    return [p for p in points
+            if _STARTS_INSTRUCTION.match(p.strip()) or _SELF_REFERENTIAL.search(p)]
 
 
 def has_item_counting_wording(description: str) -> bool:

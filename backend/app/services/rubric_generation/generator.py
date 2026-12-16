@@ -35,6 +35,7 @@ OVERLAPS = "Overlaps with criterion {}"
 NO_SENTENCE = "No sentence of the model answer addresses this part"
 NOT_COVERED_BY_ANSWER = "The generated model answer may not cover this criterion"
 NO_CRITERION = "The model did not return a usable criterion for this part; write it by hand"
+NOT_A_FACT = "Not a factual statement a student can make: {}"
 
 MARKS_MISSING = "Enter the question's total marks first."
 NO_TEXTBOOK = "Upload a textbook first."
@@ -183,14 +184,20 @@ def _check_marks_fit(max_marks: float, n: int) -> None:
             f"The question's marks are too few to split across its {n} {noun}.") from None
 
 
-def _problems(points: List[str], grounding: List[str], stated: List[str]) -> Tuple[List[str], List[str], bool]:
+def _problems(points: List[str], grounding: List[str],
+              stated: List[str]) -> Tuple[List[str], List[str], bool, List[str]]:
     return (checks.unsupported_points(points, grounding),
             checks.unsupported_points(points, stated),
-            checks.has_item_counting_wording("; ".join(points)))
+            checks.has_item_counting_wording("; ".join(points)),
+            checks.not_facts(points))
 
 
-def _feedback(ungrounded: List[str], unstated: List[str], wording: bool) -> str:
+def _feedback(ungrounded: List[str], unstated: List[str], wording: bool, not_facts: List[str]) -> str:
     notes = []
+    if not_facts:
+        notes.append("State facts, not instructions: "
+                     + "; ".join(f'"{p}"' for p in not_facts)
+                     + ". Rewrite each as a short factual statement a student can make.")
     if ungrounded:
         notes.append("These points are not supported by the textbook passages; remove or restate them: "
                      + "; ".join(f'"{p}"' for p in ungrounded) + ".")
@@ -212,16 +219,16 @@ def _build_criterion(part: _Part, teacher_answer: bool) -> Tuple[GeneratedCriter
     grounding = _premise_units([p.text for p in part.passages])
     stated = _premise_units([part.paragraph])
     points = reply["points"]
-    ungrounded, unstated, wording = _problems(points, grounding, stated)
+    ungrounded, unstated, wording, not_facts = _problems(points, grounding, stated)
     # With a teacher answer, unbacked points only warn (spec B.5), so they neither trigger the retry
     # nor appear in its feedback: a retry asked to remove them could silently drop the teacher's points.
     retry_ungrounded = [] if teacher_answer else ungrounded
-    if retry_ungrounded or unstated or wording:
+    if retry_ungrounded or unstated or wording or not_facts:
         retry = llm.write_criterion(part.text, part.paragraph,
-                                    _feedback(retry_ungrounded, unstated, wording))
+                                    _feedback(retry_ungrounded, unstated, wording, not_facts))
         if retry is not None:
             reply, points = retry, retry["points"]
-            ungrounded, unstated, wording = _problems(points, grounding, stated)
+            ungrounded, unstated, wording, not_facts = _problems(points, grounding, stated)
 
     warnings: List[str] = []
     if ungrounded:
@@ -230,6 +237,7 @@ def _build_criterion(part: _Part, teacher_answer: bool) -> Tuple[GeneratedCriter
         else:
             points = [p for p in points if p not in ungrounded]
     warnings += [NOT_STATED.format(p) for p in unstated if p in points]
+    warnings += [NOT_A_FACT.format(p) for p in not_facts if p in points]  # warned, never dropped
     description = "; ".join(points)
     if checks.has_item_counting_wording(description):
         warnings.append(ITEM_COUNTING)
