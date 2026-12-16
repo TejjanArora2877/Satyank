@@ -22,6 +22,7 @@ GENERATION = {
     "sources": [{"doc_id": "d1", "pages": [3, 4]}],
     "warnings": ["part 2: weak support"],
     "uncovered_parts": ["Describe X"],
+    "criterion_warnings": {"Hashing": ["Overlaps with criterion 1"]},
 }
 
 
@@ -60,3 +61,10 @@ def test_question_without_generation_reads_back_none():
     assert created["questions"][0]["generation"] is None
     got = client.get(f"/assessments/{created['id']}").json()
     assert got["questions"][0]["generation"] is None
+
+
+def test_generation_saved_before_criterion_warnings_reads_back_with_none():
+    old = {k: v for k, v in GENERATION.items() if k != "criterion_warnings"}
+    created = client.post("/assessments", json=_payload(old)).json()
+    got = client.get(f"/assessments/{created['id']}").json()
+    assert got["questions"][0]["generation"]["criterion_warnings"] == {}

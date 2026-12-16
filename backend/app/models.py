@@ -72,6 +72,8 @@ class QuestionGeneration(BaseModel):
     sources: List[Dict[str, Any]] = Field(default_factory=list)
     warnings: List[str] = Field(default_factory=list)
     uncovered_parts: List[str] = Field(default_factory=list)
+    # Warnings per criterion, by criterion name, so they are still shown after the assessment is saved
+    criterion_warnings: Dict[str, List[str]] = Field(default_factory=dict)
 
 class AssessmentQuestionCreate(BaseModel):
     question_order: Optional[int] = Field(None, description="1-indexed question order")

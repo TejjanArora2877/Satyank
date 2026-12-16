@@ -13,6 +13,7 @@ import {
 import { api, isAbortError } from '../api';
 import ConfirmModal from './ConfirmModal';
 import QuestionGeneration, {
+  criterionWarnings,
   generateBlockReason,
   generationMarks,
   givenCriteria,
@@ -33,6 +34,9 @@ import {
 // Stable React keys for questions and criteria being edited (removed before saving)
 let nextRowKey = 0;
 const rowKey = () => `row-${++nextRowKey}`;
+
+// How often an open editor re-checks whether Ollama is running (it may be started after the form opens)
+const HEALTH_RECHECK_MS = 10000;
 
 const newCriterion = (fields = {}) => ({ _key: rowKey(), name: '', description: '', max_marks: 5, ...fields });
 
@@ -102,14 +106,23 @@ export default function AssessmentsRubrics({
     return () => controller.abort();
   }, []);
 
-  // Re-check Ollama whenever the editor opens
+  // Check Ollama when the editor opens, then every few seconds while it is open
   useEffect(() => {
     if (!formMode) return undefined;
-    const controller = new AbortController();
-    api.getHealth(controller.signal)
-      .then(setHealth)
-      .catch(() => {});
-    return () => controller.abort();
+    let controller = null;
+    const check = () => {
+      controller?.abort();
+      controller = new AbortController();
+      api.getHealth(controller.signal)
+        .then(setHealth)
+        .catch(() => {});
+    };
+    check();
+    const timer = setInterval(check, HEALTH_RECHECK_MS);
+    return () => {
+      clearInterval(timer);
+      controller?.abort();
+    };
   }, [formMode, formSession]);
 
   const openCreateForm = () => {
@@ -200,7 +213,8 @@ export default function AssessmentsRubrics({
         criteria: (q.criteria && q.criteria.length > 0 ? q.criteria : []).map(c => newCriterion({
           name: c.name,
           description: c.description,
-          max_marks: c.max_marks
+          max_marks: c.max_marks,
+          warnings: q.generation?.criterion_warnings?.[c.name] || [],
         }))
       })));
     } else {
@@ -294,7 +308,11 @@ export default function AssessmentsRubrics({
     updateQuestion(qIndex, (q) => ({
       ...q,
       generation: markEdited(q, 'rubric'),
-      criteria: q.criteria.map((c, i) => (i === critIndex ? { ...c, [field]: newValue } : c)),
+      criteria: q.criteria.map((c, i) => {
+        if (i !== critIndex) return c;
+        // The warnings were about the generated points; once the teacher rewrites them they no longer apply
+        return field === 'description' ? { ...c, description: newValue, warnings: [] } : { ...c, [field]: newValue };
+      }),
     }));
   };
 
@@ -497,7 +515,7 @@ export default function AssessmentsRubrics({
         question_text: q.question_text.trim(),
         model_answer: q.model_answer.trim(),
         max_marks: q.criteria.reduce((sum, c) => sum + (parseFloat(c.max_marks) || 0), 0),
-        generation: q.generation || null,
+        generation: q.generation ? { ...q.generation, criterion_warnings: criterionWarnings(q) } : null,
         criteria: q.criteria.map(c => ({
           name: c.name.trim(),
           description: c.description.trim(),
@@ -893,6 +911,12 @@ export default function AssessmentsRubrics({
                     <div>
                       <strong>{c.name}</strong>
                       <div className="rubric-desc">{c.description}</div>
+                      {(question.generation?.criterion_warnings?.[c.name] || []).map((w) => (
+                        <p key={w} style={{ margin: '4px 0 0', fontSize: 13, color: 'var(--warn)' }}>
+                          <TriangleAlert size={14} aria-hidden="true" style={{ verticalAlign: '-2px', marginRight: 4 }} />
+                          {w}
+                        </p>
+                      ))}
                     </div>
                     <span className="rubric-marks">{formatMark(c.max_marks)} marks</span>
                   </li>

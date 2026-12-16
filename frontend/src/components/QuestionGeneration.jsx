@@ -42,6 +42,17 @@ export function generationMarks(q) {
   return given.length > 0 && sum > 0 ? sum : parseFloat(q.max_marks);
 }
 
+// Each criterion's warnings by criterion name, for the saved generation record: they are shown
+// again when the assessment is opened later
+export function criterionWarnings(q) {
+  const out = {};
+  q.criteria.forEach((c) => {
+    const name = String(c.name || '').trim();
+    if (name && (c.warnings || []).length > 0) out[name] = c.warnings;
+  });
+  return out;
+}
+
 // Why the Generate button cannot be used right now, or null when it can
 export function generateBlockReason({ ollamaReady, marks, hasReadyDocument }) {
   if (ollamaReady === false) return "Generation needs Ollama, which isn't running";
