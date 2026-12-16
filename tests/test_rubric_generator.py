@@ -52,6 +52,9 @@ def _key(part: str) -> str:
     raise AssertionError(f"unexpected part {part!r}")
 
 
+BELOW_MIN = passages.MIN_PART_SCORE - 1.0  # a best passage score the coverage rule rejects
+
+
 def _passage(text, page=10, title="Data Structures", score=2.0):
     return Passage("doc1", title, page, text, score)
 
@@ -159,7 +162,7 @@ def test_context_is_prepended_to_each_part_query(monkeypatch):
 def test_uncovered_part_is_listed_and_gets_no_criterion(monkeypatch):
     w = FakeWorld(
         monkeypatch,
-        passages_by_key={"stack": [_passage(STACK_TEXT, 55, score=-4.0)]},  # below MIN_PART_SCORE
+        passages_by_key={"stack": [_passage(STACK_TEXT, 55, score=BELOW_MIN)]},
         paragraphs={"binary": None},  # the model said NOT_COVERED
     )
     result = generate_for_question(THREE_PARTS, 10, "ALL")
@@ -172,7 +175,7 @@ def test_uncovered_part_is_listed_and_gets_no_criterion(monkeypatch):
 
 
 def test_all_parts_uncovered_raises_nothing_covered(monkeypatch):
-    w = FakeWorld(monkeypatch, passages_by_key={"hash": [], "binary": [_passage(BIN_TEXT, score=-2.0)]})
+    w = FakeWorld(monkeypatch, passages_by_key={"hash": [], "binary": [_passage(BIN_TEXT, score=BELOW_MIN)]})
     with pytest.raises(NothingCovered):
         generate_for_question(TWO_PARTS, 10, "ALL")
     assert w.calls["write_part_answer"] == []
@@ -426,7 +429,7 @@ def test_teacher_answer_first_part_with_no_sentence_warns_on_first_criterion(mon
 
 def test_teacher_answer_part_uncovered_by_textbook_still_gets_criterion(monkeypatch):
     answer = "Binary search works on a sorted array. Binary search halves the search interval at each step."
-    w = FakeWorld(monkeypatch, passages_by_key={"binary": [_passage(BIN_TEXT, 40, score=-3.0)]},
+    w = FakeWorld(monkeypatch, passages_by_key={"binary": [_passage(BIN_TEXT, 40, score=BELOW_MIN)]},
                   criteria={"binary": [_crit(BIN_POINTS[:2], "Binary search method"),
                                        _crit(["Binary search is fast"] * 2, "Would-be retry")]})
     result = generate_for_question(BIN_Q, 4, "ALL", model_answer=answer)

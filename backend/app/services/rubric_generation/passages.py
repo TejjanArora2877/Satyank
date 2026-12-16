@@ -11,8 +11,12 @@ from typing import List, Optional
 from backend.app.database import get_db
 from backend.app.services.retriever import HybridRetriever
 
-# Cross-encoder score scale (raw output, can be negative). Calibrated in Task 10.
-MIN_PART_SCORE: float = 0.0
+# Cross-encoder score scale (raw output, can be negative). Calibrated once on the NLP paper
+# (Documents/test/NLP_Questions_Only.txt) against the Clark/Wiley textbook indexed with PR #6:
+# best passage score of the 7 real question parts 2.261 to 4.213 (lowest: Q3 "compare the tabular
+# parsing algorithms"); off-topic "Explain page replacement in operating systems." -9.296.
+# Midpoint -3.517, rounded to -3.5.
+MIN_PART_SCORE: float = -3.5
 
 
 @dataclass

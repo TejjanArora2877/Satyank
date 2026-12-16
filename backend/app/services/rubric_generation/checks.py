@@ -10,6 +10,9 @@ import numpy as np
 from backend.app.services.grading.engine import GradingEngine
 from backend.app.services.models_loader import ModelsLoader
 
+# Calibrated once on the NLP paper (Task 10): 4 of the 7 generated criteria kept only 1 point at 0.5,
+# but every dropped point's best entailment against the passages was 0.007-0.138, so no value down
+# to the 0.35 floor would keep a second point. Kept at 0.5; the cause is ungrounded points, not this.
 ENTAIL_MIN = 0.5
 OVERLAP_MAX = 0.85
 
