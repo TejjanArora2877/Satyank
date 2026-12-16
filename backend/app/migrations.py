@@ -297,10 +297,44 @@ def _m0003_criterion_answer_type(conn: sqlite3.Connection):
     )
 
 
+# ---------------------------------------------------------------------------
+# Migration 4: school connections (Google Classroom, Microsoft Teams)
+# ---------------------------------------------------------------------------
+
+def _m0004_school_connections(conn: sqlite3.Connection):
+    # The signed-in account per provider. Tokens are never stored here: they are kept
+    # in the operating system's credential store (connectors/token_store.py).
+    conn.execute("""
+        CREATE TABLE connector_accounts (
+            provider TEXT PRIMARY KEY,
+            account_label TEXT NOT NULL,
+            connected_at TEXT NOT NULL,
+            scopes TEXT
+        );
+    """)
+    # A school's own app ID, used instead of Satyank's (its secret, if any, is in the
+    # credential store too)
+    conn.execute("""
+        CREATE TABLE connector_apps (
+            provider TEXT PRIMARY KEY,
+            client_id TEXT NOT NULL,
+            tenant TEXT,
+            updated_at TEXT NOT NULL
+        );
+    """)
+    # Where an imported batch came from, so its grades can be sent back
+    conn.execute("ALTER TABLE batch_jobs ADD COLUMN source TEXT;")
+    conn.execute("ALTER TABLE batch_jobs ADD COLUMN external_assignment TEXT;")
+    conn.execute("ALTER TABLE batch_jobs ADD COLUMN grades_sent_at TEXT;")
+    conn.execute("ALTER TABLE batch_items ADD COLUMN external_ref TEXT;")
+    conn.execute("CREATE INDEX idx_batch_jobs_source ON batch_jobs(source);")
+
+
 MIGRATIONS: List[Migration] = [
     Migration(1, "baseline schema", _m0001_baseline),
     Migration(2, "BM25 index tables", _m0002_bm25_tables),
     Migration(3, "criterion answer_type", _m0003_criterion_answer_type),
+    Migration(4, "school connections", _m0004_school_connections),
 ]
 
 

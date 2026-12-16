@@ -170,7 +170,7 @@ def test_answer_type_migration_defaults_existing_criteria_to_auto(db_path, monke
     monkeypatch.undo()
     monkeypatch.setattr(settings, "SQLITE_DB_PATH", db_path)
 
-    assert migrations.migrate() == [3]
+    assert migrations.migrate() == [m.version for m in migrations.MIGRATIONS if m.version > 2]
     assert _query(db_path, "SELECT answer_type FROM rubric_criteria WHERE id = 'c1'")[0]["answer_type"] == "auto"
     conn = sqlite3.connect(str(db_path))
     try:
@@ -178,3 +178,25 @@ def test_answer_type_migration_defaults_existing_criteria_to_auto(db_path, monke
             conn.execute("UPDATE rubric_criteria SET answer_type = 'algebra' WHERE id = 'c1'")
     finally:
         conn.close()
+
+
+def test_school_connections_migration_keeps_existing_batches(db_path, monkeypatch):
+    # A database at version 3 with a ZIP batch
+    monkeypatch.setattr(migrations, "MIGRATIONS", [m for m in migrations.MIGRATIONS if m.version <= 3])
+    migrations.migrate()
+    conn = sqlite3.connect(str(db_path))
+    conn.executescript("""
+        INSERT INTO batch_jobs (batch_id, assessment_title, status, created_at)
+        VALUES ('b1', 'Quiz', 'completed', '2026-01-01');
+        INSERT INTO batch_items (batch_id, seq, filename, file_path, status) VALUES ('b1', 0, 'a.txt', 'a.txt', 'completed');
+    """)
+    conn.commit()
+    conn.close()
+    monkeypatch.undo()
+    monkeypatch.setattr(settings, "SQLITE_DB_PATH", db_path)
+
+    assert 4 in migrations.migrate()
+    job = _query(db_path, "SELECT source, external_assignment, grades_sent_at FROM batch_jobs WHERE batch_id = 'b1'")[0]
+    assert (job["source"], job["external_assignment"], job["grades_sent_at"]) == (None, None, None)
+    assert _query(db_path, "SELECT external_ref FROM batch_items")[0]["external_ref"] is None
+    assert _query(db_path, "SELECT COUNT(*) AS n FROM connector_accounts")[0]["n"] == 0

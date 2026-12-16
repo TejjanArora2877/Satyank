@@ -57,6 +57,16 @@ class Settings(BaseSettings):
     MATH_EQUIVALENCE_ENABLED: bool = True
     MATH_REL_TOLERANCE: float = 1e-3
 
+    # "Connect your school": import answers from Google Classroom and Microsoft Teams.
+    # Optional; nothing happens until a teacher signs in. These are Satyank's own app IDs;
+    # a school can enter its own on the connector page instead. A Google "Desktop app"
+    # client secret is not confidential (Google documents this for installed apps).
+    GOOGLE_CLIENT_ID: str = ""
+    GOOGLE_CLIENT_SECRET: str = ""
+    MICROSOFT_CLIENT_ID: str = ""
+    # Seconds to wait for Google / Microsoft before giving up on a request
+    CONNECTOR_TIMEOUT_SECONDS: float = 60.0
+
     @field_validator("DATA_DIR", "SQLITE_DB_PATH", "CHROMA_PERSIST_DIR", "BM25_PERSIST_DIR", "UPLOADS_DIR", mode="after")
     @classmethod
     def enforce_project_rooted_paths(cls, v: Path) -> Path:

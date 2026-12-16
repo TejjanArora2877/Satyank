@@ -24,7 +24,7 @@ const VIEWPORTS = {
   mobile: { viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, isMobile: true, hasTouch: true },
 };
 
-// The app's four sections: the sidebar label to click, and what to do once it is open
+// The app's sections: the sidebar label to click, and what to do once it is open
 const APP_SCREENS = [
   { name: 'app-materials', nav: 'Reference materials', ready: 'text=Biology for Year 10' },
   { name: 'app-assessments', nav: 'Assessments & rubrics', ready: '.detail-title' },
@@ -37,6 +37,7 @@ const APP_SCREENS = [
       await page.locator('.detail-title').waitFor();
     },
   },
+  { name: 'app-school', nav: 'Connect your school', ready: '.connector-card' },
 ];
 
 // Landing page sections, each saved as its own screenshot so a change in one

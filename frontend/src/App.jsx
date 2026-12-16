@@ -4,6 +4,7 @@ import ReferenceMaterials from './components/ReferenceMaterials';
 import AssessmentsRubrics from './components/AssessmentsRubrics';
 import GradeSubmissions from './components/GradeSubmissions';
 import ResultsReview from './components/ResultsReview';
+import SchoolConnections from './components/SchoolConnections';
 import { api, isAbortError } from './api';
 
 const HEALTH_POLL_MS = 30000;
@@ -162,6 +163,7 @@ export default function App() {
             onGoTo={setActiveSection}
           />
         )}
+        {activeSection === 'school' && <SchoolConnections />}
       </main>
       </div>
     </div>

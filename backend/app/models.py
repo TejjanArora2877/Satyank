@@ -241,6 +241,82 @@ class BatchJobResponse(BaseModel):
     # Batches run one at a time: 0 = running (or finished), n = n batches ahead in the queue
     queue_position: int = 0
     results: List[BatchItemResult] = []
+    # Set for a batch imported from Google Classroom or Microsoft Teams
+    source: Optional[str] = None  # "classroom" | "teams"
+    external_assignment: Optional[Dict[str, Any]] = None
+    grades_sent_at: Optional[str] = None
 
 class BatchJobListResponse(BaseModel):
     batches: List[BatchJobResponse]
+
+# ─── Connect your school (Google Classroom, Microsoft Teams) ─────────────────────
+
+class ConnectorStatus(BaseModel):
+    provider: str                     # "classroom" | "teams"
+    name: str                         # "Google Classroom"
+    configured: bool                  # an app ID is available (Satyank's or the school's)
+    connected: bool
+    account_label: Optional[str] = None
+    connected_at: Optional[str] = None
+    client_id: Optional[str] = None   # the app ID in use (not secret: admins allow-list it)
+    uses_school_app: bool = False
+    school_client_id: Optional[str] = None
+    school_tenant: Optional[str] = None
+    redirect_uri: str
+    admin_consent_url: Optional[str] = None
+
+class ConnectorStatusList(BaseModel):
+    connectors: List[ConnectorStatus]
+
+class StartSignInResponse(BaseModel):
+    auth_url: str
+
+class SchoolAppRequest(BaseModel):
+    client_id: str = Field(..., min_length=1, max_length=200)
+    client_secret: Optional[str] = Field(None, max_length=500)  # Google only
+    tenant: Optional[str] = Field(None, max_length=100)         # Microsoft only
+
+class ExternalClass(BaseModel):
+    id: str
+    name: str
+    section: Optional[str] = None
+
+class ExternalClassList(BaseModel):
+    classes: List[ExternalClass]
+
+class ExternalAssignment(BaseModel):
+    id: str
+    title: str
+    max_points: Optional[float] = None
+    due: Optional[str] = None
+    can_send_grades: bool = True
+    send_grades_note: Optional[str] = None
+
+class ExternalAssignmentList(BaseModel):
+    assignments: List[ExternalAssignment]
+
+class ImportSubmissionsRequest(BaseModel):
+    assessment_id: str
+    class_id: str
+    class_name: Optional[str] = None
+    assignment_id: str
+    feedback_mode: Optional[str] = None
+    regrade_all: bool = False
+
+class ImportNote(BaseModel):
+    student: str
+    reason: str
+
+class ImportSubmissionsResponse(BaseModel):
+    batch: BatchJobResponse
+    imported: int
+    already_graded: int = 0
+    not_imported: List[ImportNote] = []
+
+class SendGradesRequest(BaseModel):
+    include_needs_review: bool = False
+
+class SendGradesResponse(BaseModel):
+    sent: int
+    not_sent: List[ImportNote] = []
+    grades_sent_at: Optional[str] = None

@@ -1692,6 +1692,111 @@ details.disclosure[open] > summary svg { transform: rotate(90deg); }
   gap: 10px;
 }
 
+/* ════════ Connect your school ════════ */
+.connector-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr));
+  gap: 16px;
+  margin-bottom: 16px;
+}
+
+.connector-card {
+  display: flex;
+  align-items: flex-start;
+  gap: 14px;
+  margin-bottom: 0;
+  text-align: left;
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+  transition: border-color var(--m-out) var(--ease), box-shadow var(--m-out) var(--ease);
+}
+
+.connector-card:hover {
+  border-color: var(--line-strong);
+  box-shadow: var(--shadow);
+  transition-duration: var(--m-in);
+}
+
+.connector-card:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+.connector-icon {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 42px;
+  height: 42px;
+  border-radius: 11px;
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.connector-text {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  flex: 1;
+  min-width: 0;
+}
+
+.connector-status { margin-top: 8px; }
+.connector-chevron { flex: none; margin-top: 10px; color: var(--ink-3); }
+
+.steps {
+  margin: 0 0 16px;
+  padding-left: 22px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 14.5px;
+  color: var(--ink-2);
+  line-height: 1.5;
+}
+
+.steps li::marker { color: var(--ink-3); font-weight: 600; }
+
+.copy-field-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.copy-field-row code {
+  flex: 1;
+  min-width: 0;
+  padding: 7px 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-sm);
+  background: var(--surface);
+  font-size: 12.5px;
+  overflow-wrap: anywhere;
+}
+
+.form-row-3 {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr));
+  gap: 0 14px;
+}
+
+.check-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 14px;
+  color: var(--ink-2);
+  cursor: pointer;
+}
+
+.check-row input { width: 16px; height: 16px; accent-color: var(--accent); }
+
+.inset .alert { margin: 12px 0 0; }
+
+.note-list {
+  margin: 6px 0 0;
+  padding-left: 18px;
+  font-size: 13.5px;
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,

@@ -33,6 +33,12 @@
    - Generates grounded explanations via local **Ollama** (`llama3.2:latest`) in `hybrid` mode (invoking the LLM on partial or contradictory criteria while using deterministic templates for full-credit and skipped criteria, guarded by an anti-hallucination consistency check).
    - Supports background `.zip` batch evaluation (up to 50 files / 50 MB with path-traversal protection), live progress tracking, and downloadable criterion-by-criterion **CSV gradebook reports**.
 
+7. **Connect your school (optional): Google Classroom and Microsoft Teams**
+   - A teacher signs in once from **Connect your school**, then picks a class and an assignment under **Grade answers → From Classroom / Teams**. Satyank downloads the turned-in PDF, Word and text files (Google Docs are exported as Word) and grades them as an ordinary batch, so progress, results and the CSV work as for a ZIP.
+   - **Send grades** writes the percentage scored, scaled to the assignment's points, back as Classroom draft grades or Teams points. Answers marked Needs review are held back unless the teacher includes them. Google allows draft grades only on coursework created by the same Google Cloud project; for assignments made in Classroom the CSV is the way back.
+   - A later import skips submissions already imported and unchanged since. Nothing happens until a teacher signs in, and **Disconnect** removes the sign-in.
+   - Sign-in is OAuth 2.0 with PKCE through the backend's loopback address. Refresh tokens are kept in the operating system's credential store (`keyring`), never in SQLite. Set `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` (an OAuth client of type *Desktop app*) and `MICROSOFT_CLIENT_ID` (a public client with redirect URI `http://localhost/connections/teams/callback`) in `.env`, or let a school enter its own app on the connector page. Google's `drive.readonly` is a restricted scope: until the app passes Google's verification, sign-in shows an "unverified app" warning, unless the school's admin marks the app as trusted. Teams needs a Microsoft 365 Education tenant and an admin's one-time approval.
+
 ### Mathematical answers
 
 A correct answer can be written in many ways, so rubric statements that hold an equation, an expression or a number with a decimal point or a unit are graded by **mathematical equivalence** (sympy), not by NLI. Prose statements in the same criterion still go through NLI.
@@ -77,7 +83,8 @@ Satyank/
 │   │   │   ├── health.py            # System health, model & Ollama readiness checks
 │   │   │   ├── documents.py         # Reference material upload, status & deletion
 │   │   │   ├── assessments.py       # Assessment/rubric CRUD & document auto-parser
-│   │   │   └── grading.py           # Text, file, ZIP batch grading, CSV & audit logs
+│   │   │   ├── grading.py           # Text, file, ZIP batch grading, CSV & audit logs
+│   │   │   └── connections.py       # Connect your school: sign-in, classes, import, send grades
 │   │   └── services/
 │   │       ├── text_extractor.py    # Unified PDF, DOCX & TXT extraction entry point
 │   │       ├── table_linearizer.py  # 2D table extraction & propositional linearization
@@ -102,6 +109,8 @@ Satyank/
 │   │       ├── grading_engine.py    # Old import path for GradingEngine (kept for compatibility)
 │   │       ├── llm_feedback.py      # Local Ollama feedback & consistency guard
 │   │       ├── batch_manager.py     # Asynchronous ZIP batch worker & CSV exporter
+│   │       ├── school_import.py     # Classroom/Teams answers into a batch; grades back
+│   │       ├── connectors/          # Google Classroom & Microsoft Teams (OAuth + PKCE, keyring tokens)
 │   │       ├── storage_reconciler.py# Startup repair of ChromaDB / BM25 against SQLite (source of truth)
 │   │       ├── grading_records.py   # Persistence of graded submissions (audit history)
 │   │       └── lru_cache.py         # Bounded LRU cache used for embedding / NLI / retrieval caches
@@ -187,6 +196,10 @@ The frontend calls the backend at `/api` on its own address, and the Vite server
 | `GET` | `/grading/records` | Retrieves persisted grading audit records with provenance and citations (all, or a page with `limit`/`offset`) |
 | `GET` | `/grading/records/summary` | One page of the grading history (scores and metadata only) with the total count |
 | `GET` | `/grading/records/{record_id}` | One full grading record with breakdown, citations and provenance |
+| `GET` | `/connections` | Status of the Google Classroom and Microsoft Teams connections |
+| `POST` | `/connections/{provider}/start` | Starts the browser sign-in (`classroom` or `teams`) |
+| `POST` | `/connections/{provider}/import` | Imports an assignment's turned-in answers as a batch |
+| `POST` | `/connections/batches/{batch_id}/send-grades` | Sends an imported batch's grades back to Classroom or Teams |
 
 ---
 
