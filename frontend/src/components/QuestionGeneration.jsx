@@ -30,6 +30,18 @@ export function formatSources(sources) {
   }).join('; ');
 }
 
+// A criterion row with no name and no description is an empty row the teacher added, not a criterion
+export const isBlankCriterion = (c) => !String(c.name || '').trim() && !String(c.description || '').trim();
+export const givenCriteria = (q) => q.criteria.filter((c) => !isBlankCriterion(c));
+
+// The total marks a generation request uses: the criteria's sum when criteria with marks exist,
+// otherwise the question's Marks box
+export function generationMarks(q) {
+  const given = givenCriteria(q);
+  const sum = given.reduce((s, c) => s + (parseFloat(c.max_marks) || 0), 0);
+  return given.length > 0 && sum > 0 ? sum : parseFloat(q.max_marks);
+}
+
 // Why the Generate button cannot be used right now, or null when it can
 export function generateBlockReason({ ollamaReady, marks, hasReadyDocument }) {
   if (ollamaReady === false) return "Generation needs Ollama, which isn't running";
@@ -51,7 +63,8 @@ export default function QuestionGeneration({
   const status = state?.status || 'idle';
   const busy = status === 'running' || status === 'queued';
   const noAnswer = question.needs_model_answer && !question.model_answer.trim();
-  const noRubric = question.needs_rubric && question.criteria.length === 0;
+  const noCriteria = givenCriteria(question).length === 0;
+  const noRubric = question.needs_rubric && noCriteria;
   const flagged = noAnswer || noRubric;
   const generation = question.generation;
   const generated = generation && (generation.model_answer === 'generated' || generation.rubric === 'generated');
@@ -75,7 +88,7 @@ export default function QuestionGeneration({
         <>
           <Alert tone="warning">{missing}.</Alert>
           <div className="row" style={{ marginTop: 10, alignItems: 'flex-end', flexWrap: 'wrap', gap: 12 }}>
-            {question.criteria.length === 0 && (
+            {noCriteria && (
               <div className="form-group" style={{ marginBottom: 0, maxWidth: 140 }}>
                 <label className="form-label" htmlFor={markId}>Marks</label>
                 <input

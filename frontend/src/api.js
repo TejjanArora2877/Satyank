@@ -14,7 +14,14 @@ async function handleResponse(response) {
     try {
       const data = await response.json();
       if (data.detail) {
-        errorDetail = typeof data.detail === 'string' ? data.detail : JSON.stringify(data.detail);
+        if (typeof data.detail === 'string') {
+          errorDetail = data.detail;
+        } else if (Array.isArray(data.detail) && data.detail[0]?.msg) {
+          // FastAPI validation error (422): a list of problems; show the first
+          errorDetail = data.detail[0].msg;
+        } else {
+          errorDetail = JSON.stringify(data.detail);
+        }
       } else if (data.error) {
         errorDetail = data.error;
       }

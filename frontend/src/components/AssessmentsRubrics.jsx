@@ -12,7 +12,12 @@ import {
 } from 'lucide-react';
 import { api, isAbortError } from '../api';
 import ConfirmModal from './ConfirmModal';
-import QuestionGeneration, { generateBlockReason } from './QuestionGeneration';
+import QuestionGeneration, {
+  generateBlockReason,
+  generationMarks,
+  givenCriteria,
+  isBlankCriterion,
+} from './QuestionGeneration';
 import {
   Alert,
   CardHeader,
@@ -228,9 +233,15 @@ export default function AssessmentsRubrics({
       setError('An assessment must have at least one question.');
       return;
     }
+    const removedKey = questions[qIndex]._key;
     setQuestions((prev) => prev
       .filter((_, i) => i !== qIndex)
       .map((q, idx) => ({ ...q, question_order: idx + 1 })));
+    setGenState((prev) => {
+      const next = { ...prev };
+      delete next[removedKey];
+      return next;
+    });
   };
 
   // All edits below copy the question / criterion they change instead of mutating it
@@ -262,8 +273,12 @@ export default function AssessmentsRubrics({
     }));
   };
 
+  // A question flagged as missing its rubric, or whose rubric was generated, may be left with none
+  // (to generate again); any other question keeps at least one criterion
+  const canRemoveLastCriterion = (q) => Boolean(q.needs_rubric) || q.generation?.rubric === 'generated';
+
   const handleRemoveCriterion = (qIndex, critIndex) => {
-    if (questions[qIndex].criteria.length <= 1) {
+    if (questions[qIndex].criteria.length <= 1 && !canRemoveLastCriterion(questions[qIndex])) {
       setError(`Question #${qIndex + 1} must have at least one rubric criterion.`);
       return;
     }
@@ -299,27 +314,33 @@ export default function AssessmentsRubrics({
     ? 'all indexed documents'
     : docScope.split(',').map((id) => documents.find((d) => d.id === id.trim())?.title || id).join(', ');
   const ollamaReady = health ? health.ollama_ready : undefined;
-  const blockReasonFor = (q) => generateBlockReason({ ollamaReady, marks: q.max_marks, hasReadyDocument });
+  const blockReasonFor = (q) => generateBlockReason({ ollamaReady, marks: generationMarks(q), hasReadyDocument });
 
   // Runs one question; resolves when finished. Errors are shown on that question only.
   const generateQuestion = async (key) => {
     const q = questionsRef.current.find((x) => x._key === key);
-    if (!q) return;
+    if (!q) {
+      // Removed while queued: clear its state so the form is not left waiting on it
+      setGen(key, { status: 'idle', error: null });
+      return;
+    }
     const reason = blockReasonFor(q);
     if (reason) {
       setGen(key, { status: 'idle', error: `${reason}.` });
       return;
     }
     const hadAnswer = Boolean(q.model_answer.trim());
-    const hadRubric = q.criteria.length > 0;
+    // Empty criterion rows are not sent: they would fail the request and are not a rubric
+    const given = givenCriteria(q);
+    const hadRubric = given.length > 0;
     const body = {
       question_text: q.question_text,
-      max_marks: parseFloat(q.max_marks),
+      max_marks: generationMarks(q),
       doc_scope: docScope,
     };
     if (hadAnswer) body.model_answer = q.model_answer;
     if (hadRubric) {
-      body.criteria = q.criteria.map((c) => ({
+      body.criteria = given.map((c) => ({
         name: c.name, description: c.description, max_marks: parseFloat(c.max_marks) || 0,
       }));
     }
@@ -329,7 +350,8 @@ export default function AssessmentsRubrics({
       updateByKey(key, (cur) => {
         // Decide against the current state: text the teacher typed during the run is never replaced
         const fillAnswer = !cur.model_answer.trim() && Boolean((res.model_answer || '').trim());
-        const fillRubric = cur.criteria.length === 0 && (res.criteria || []).length > 0;
+        // Only empty rows (or none) count as no rubric; generated criteria replace the empty rows
+        const fillRubric = cur.criteria.every(isBlankCriterion) && (res.criteria || []).length > 0;
         const prev = cur.generation;
         const generation = {
           model_answer: fillAnswer ? 'generated' : (prev?.model_answer || 'teacher'),
@@ -349,8 +371,12 @@ export default function AssessmentsRubrics({
             max_marks: c.max_marks,
             warnings: c.warnings || [],
           }));
-        } else if (hadRubric && res.criteria?.length === cur.criteria.length) {
-          criteria = cur.criteria.map((c, i) => ({ ...c, warnings: res.criteria[i].warnings || [] }));
+        } else if (hadRubric && res.criteria?.length === givenCriteria(cur).length) {
+          // The reply's criteria are the non-empty rows that were sent, in order
+          let i = 0;
+          criteria = cur.criteria.map((c) => (
+            isBlankCriterion(c) ? c : { ...c, warnings: res.criteria[i++].warnings || [] }
+          ));
         }
         return {
           ...cur,
@@ -366,7 +392,7 @@ export default function AssessmentsRubrics({
   };
 
   const isFlagged = (q) =>
-    (q.needs_model_answer && !q.model_answer.trim()) || (q.needs_rubric && q.criteria.length === 0);
+    (q.needs_model_answer && !q.model_answer.trim()) || (q.needs_rubric && givenCriteria(q).length === 0);
   const flaggedKeys = questions.filter(isFlagged).map((q) => q._key);
   const generatingAny = Object.values(genState).some((g) => g.status === 'running' || g.status === 'queued');
 
@@ -784,7 +810,7 @@ export default function AssessmentsRubrics({
                         {w}
                       </p>
                     ))}
-                    {question.criteria.length > 1 && (
+                    {(question.criteria.length > 1 || canRemoveLastCriterion(question)) && (
                       <div style={{ textAlign: 'right', marginTop: 6 }}>
                         <button type="button" className="btn btn-ghost danger btn-sm" disabled={genBusy} onClick={() => handleRemoveCriterion(qIdx, cIdx)}>
                           Remove criterion
