@@ -109,6 +109,7 @@ export default function AssessmentsRubrics({
 
   const openCreateForm = () => {
     setGenState({});
+    setFormError(null);
     setTitle('');
     setTotalMarks(10);
     setDocScope('ALL');
@@ -159,6 +160,7 @@ export default function AssessmentsRubrics({
           }))
         })));
         setGenState({});
+    setFormError(null);
       }
 
       setAutofillSuccess(
@@ -176,6 +178,7 @@ export default function AssessmentsRubrics({
 
   const openEditForm = (assessment) => {
     setGenState({});
+    setFormError(null);
     setTitle(assessment.title);
     setTotalMarks(assessment.total_marks);
     setDocScope(assessment.doc_scope || 'ALL');
@@ -323,12 +326,14 @@ export default function AssessmentsRubrics({
     setGen(key, { status: 'running', error: null });
     try {
       const res = await api.generateQuestion(body);
-      const answerGenerated = !hadAnswer && Boolean(res.model_answer_generated);
       updateByKey(key, (cur) => {
+        // Decide against the current state: text the teacher typed during the run is never replaced
+        const fillAnswer = !cur.model_answer.trim() && Boolean((res.model_answer || '').trim());
+        const fillRubric = cur.criteria.length === 0 && (res.criteria || []).length > 0;
         const prev = cur.generation;
         const generation = {
-          model_answer: answerGenerated ? 'generated' : (prev?.model_answer || 'teacher'),
-          rubric: !hadRubric ? 'generated' : (prev?.rubric || 'teacher'),
+          model_answer: fillAnswer ? 'generated' : (prev?.model_answer || 'teacher'),
+          rubric: fillRubric ? 'generated' : (prev?.rubric || 'teacher'),
           edited: prev?.edited || false,
           model: res.model,
           generated_at: new Date().toISOString(),
@@ -337,19 +342,19 @@ export default function AssessmentsRubrics({
           uncovered_parts: res.uncovered_parts || [],
         };
         let criteria = cur.criteria;
-        if (!hadRubric) {
-          criteria = (res.criteria || []).map((c) => newCriterion({
+        if (fillRubric) {
+          criteria = res.criteria.map((c) => newCriterion({
             name: c.name,
             description: c.description,
             max_marks: c.max_marks,
             warnings: c.warnings || [],
           }));
-        } else if ((res.criteria || []).length === cur.criteria.length) {
+        } else if (hadRubric && res.criteria?.length === cur.criteria.length) {
           criteria = cur.criteria.map((c, i) => ({ ...c, warnings: res.criteria[i].warnings || [] }));
         }
         return {
           ...cur,
-          model_answer: hadAnswer ? cur.model_answer : (res.model_answer || ''),
+          model_answer: fillAnswer ? res.model_answer : cur.model_answer,
           criteria,
           generation,
         };
@@ -385,54 +390,66 @@ export default function AssessmentsRubrics({
   );
   const marksMatch = Math.abs(totalCriteriaSum - parseFloat(totalMarks || 0)) < 0.01;
 
+  // A save problem is shown at the top and again beside the Save button, and scrolled into view
+  const [formError, setFormError] = useState(null);
+  const formErrorRef = useRef(null);
+  const fail = (message) => {
+    setError(message);
+    setFormError(message);
+  };
+  useEffect(() => {
+    if (formError) formErrorRef.current?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+  }, [formError]);
+
   const handleSubmit = async (e) => {
     e.preventDefault();
     setError(null);
+    setFormError(null);
     setSuccessMsg(null);
 
     // Validation
     if (!title.trim()) {
-      setError('Assessment title is required.');
+      fail('Assessment title is required.');
       return;
     }
     if (questions.length === 0) {
-      setError('At least one question is required.');
+      fail('At least one question is required.');
       return;
     }
 
     for (let qIdx = 0; qIdx < questions.length; qIdx++) {
       const q = questions[qIdx];
       if (!q.question_text.trim()) {
-        setError(`Question #${qIdx + 1}: Question text / prompt is required.`);
+        fail(`Question #${qIdx + 1}: Question text / prompt is required.`);
         return;
       }
       if (!q.model_answer.trim()) {
-        setError(`Question #${qIdx + 1}: Authoritative model answer is required.`);
+        fail(`Question #${qIdx + 1}: Authoritative model answer is required.`);
         return;
       }
       if (!q.criteria || q.criteria.length === 0) {
-        setError(`Question #${qIdx + 1}: At least one rubric criterion is required.`);
+        fail(`Question #${qIdx + 1}: At least one rubric criterion is required.`);
         return;
       }
       for (let cIdx = 0; cIdx < q.criteria.length; cIdx++) {
         const c = q.criteria[cIdx];
         if (!c.name.trim()) {
-          setError(`Question #${qIdx + 1}, Criterion #${cIdx + 1}: Name is required.`);
+          fail(`Question #${qIdx + 1}, Criterion #${cIdx + 1}: Name is required.`);
           return;
         }
         if (!c.description.trim()) {
-          setError(`Question #${qIdx + 1}, Criterion #${cIdx + 1}: Description is required.`);
+          fail(`Question #${qIdx + 1}, Criterion #${cIdx + 1}: Description is required.`);
           return;
         }
         if (c.max_marks <= 0) {
-          setError(`Question #${qIdx + 1}, Criterion #${cIdx + 1}: Marks must be greater than 0.`);
+          fail(`Question #${qIdx + 1}, Criterion #${cIdx + 1}: Marks must be greater than 0.`);
           return;
         }
       }
     }
 
     if (!marksMatch) {
-      setError(
+      fail(
         `Sum of criterion marks (${totalCriteriaSum.toFixed(2)}) must equal total maximum marks (${parseFloat(totalMarks).toFixed(2)}).`
       );
       return;
@@ -477,7 +494,7 @@ export default function AssessmentsRubrics({
       setFormMode(null);
       await refreshAssessments();
     } catch (err) {
-      setError(err.message || 'Failed to save assessment.');
+      fail(err.message || 'Failed to save assessment.');
     } finally {
       setLoading(false);
     }
@@ -656,6 +673,7 @@ export default function AssessmentsRubrics({
 
           {questions.map((question, qIdx) => {
             const critSum = question.criteria.reduce((s2, c) => s2 + (parseFloat(c.max_marks) || 0), 0);
+            const genBusy = ['running', 'queued'].includes(genState[question._key]?.status);
             const qSubtotal = question.criteria.length > 0 ? critSum : (parseFloat(question.max_marks) || 0);
             return (
               <div key={question._key} className="editor-question">
@@ -702,6 +720,7 @@ export default function AssessmentsRubrics({
                     rows="4"
                     placeholder="The full answer you expect, with every concept a student should cover."
                     value={question.model_answer}
+                    disabled={genBusy}
                     onChange={(e) => handleQuestionChange(qIdx, 'model_answer', e.target.value)}
                     required
                   />
@@ -709,7 +728,7 @@ export default function AssessmentsRubrics({
 
                 <div className="flex-between" style={{ margin: '4px 0 8px' }}>
                   <span className="form-label" style={{ margin: 0 }}>Rubric criteria ({question.criteria.length})</span>
-                  <button type="button" className="btn btn-ghost btn-sm" onClick={() => handleAddCriterion(qIdx)}>
+                  <button type="button" className="btn btn-ghost btn-sm" disabled={genBusy} onClick={() => handleAddCriterion(qIdx)}>
                     <Plus size={15} aria-hidden="true" />
                     Add criterion
                   </button>
@@ -726,6 +745,7 @@ export default function AssessmentsRubrics({
                           className="form-input"
                           placeholder="e.g. Definition of cybersecurity"
                           value={crit.name}
+                          disabled={genBusy}
                           onChange={(e) => handleCriterionChange(qIdx, cIdx, 'name', e.target.value)}
                           required
                         />
@@ -739,6 +759,7 @@ export default function AssessmentsRubrics({
                           min="0.5"
                           className="form-input"
                           value={crit.max_marks}
+                          disabled={genBusy}
                           onChange={(e) => handleCriterionChange(qIdx, cIdx, 'max_marks', e.target.value)}
                           required
                         />
@@ -752,7 +773,8 @@ export default function AssessmentsRubrics({
                         rows="2"
                         placeholder="The facts or steps a student must state to earn these marks."
                         value={crit.description}
-                        onChange={(e) => handleCriterionChange(qIdx, cIdx, 'description', e.target.value)}
+                        disabled={genBusy}
+                          onChange={(e) => handleCriterionChange(qIdx, cIdx, 'description', e.target.value)}
                         required
                       />
                     </div>
@@ -764,7 +786,7 @@ export default function AssessmentsRubrics({
                     ))}
                     {question.criteria.length > 1 && (
                       <div style={{ textAlign: 'right', marginTop: 6 }}>
-                        <button type="button" className="btn btn-ghost danger btn-sm" onClick={() => handleRemoveCriterion(qIdx, cIdx)}>
+                        <button type="button" className="btn btn-ghost danger btn-sm" disabled={genBusy} onClick={() => handleRemoveCriterion(qIdx, cIdx)}>
                           Remove criterion
                         </button>
                       </div>
@@ -775,6 +797,11 @@ export default function AssessmentsRubrics({
             );
           })}
 
+          {formError && (
+            <div ref={formErrorRef} style={{ marginTop: 14 }}>
+              <Alert tone="danger">{formError}</Alert>
+            </div>
+          )}
           <div className="submit-row" style={{ justifyContent: 'flex-end' }}>
             <button type="button" className="btn btn-secondary" onClick={() => leaveEditor(() => setFormMode(null))}>Cancel</button>
             <button type="submit" className="btn btn-primary" disabled={loading}>
