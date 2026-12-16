@@ -2,16 +2,18 @@
 Generate one question's model answer and rubric from the selected textbooks, one part at a time.
 
 Four cases, by what the paper already gave:
-- neither: an answer paragraph per covered part (LLM), then one criterion per part (LLM);
+- neither: an answer paragraph per covered part (LLM), then one criterion per part;
 - model answer only: the teacher's sentences are assigned to parts and each part's criterion is
-  built from them; the answer is returned unchanged and unsupported points only warn;
+  built from them; the answer is returned unchanged and unbacked sentences only warn;
 - criteria only: the model answer is generated, the criteria are returned unchanged, each with a
   warning if the generated answer does not cover it;
 - both: returned unchanged, nothing is called.
 
-Every point is checked by the NLI model against the part's passages and paragraph. A failed check
-gets one retry of the criterion call, then a warning (or, for an unbacked point or an instruction,
-removal).
+A criterion's facts are the sentences of its part's answer paragraph, so the grader, which marks a
+criterion fact by fact, gives credit for each one a student states; the LLM only names the criterion.
+In a generated answer, sentences the textbook passages don't back (NLI), instructions, and sentences
+the grader would mark by counting listed items are left out of the criterion (unless nothing else is
+left). A teacher's sentences are all kept, with warnings.
 GenerationTimeout and GenerationUnavailable propagate: a question is generated whole or not at all.
 """
 import re
@@ -30,12 +32,10 @@ from backend.app.services.rubric_generation.passages import Passage
 MAX_NAME_WORDS = 8
 
 NOT_BACKED = "Not backed by the selected textbooks: {}"
-NOT_STATED = "The model answer does not state: {}"
 ITEM_COUNTING = "Uses 'such as'-style wording, which is marked by counting items"
 OVERLAPS = "Overlaps with criterion {}"
 NO_SENTENCE = "No sentence of the model answer addresses this part"
 NOT_COVERED_BY_ANSWER = "The generated model answer may not cover this criterion"
-NO_CRITERION = "The model did not return a usable criterion for this part; write it by hand"
 NO_FACTS = "No factual point was left after the checks; write this criterion by hand"
 
 MARKS_MISSING = "Enter the question's total marks first."
@@ -185,78 +185,38 @@ def _check_marks_fit(max_marks: float, n: int) -> None:
             f"The question's marks are too few to split across its {n} {noun}.") from None
 
 
-def _problems(points: List[str], grounding: List[str],
-              stated: List[str]) -> Tuple[List[str], List[str], bool, List[str]]:
-    return (checks.unsupported_points(points, grounding),
-            checks.unsupported_points(points, stated),
-            checks.has_item_counting_wording("; ".join(points)),
-            checks.not_facts(points))
-
-
-def _feedback(ungrounded: List[str], unstated: List[str], wording: bool, not_facts: List[str]) -> str:
-    notes = []
-    if not_facts:
-        notes.append("State facts, not instructions: "
-                     + "; ".join(f'"{p}"' for p in not_facts)
-                     + ". Rewrite each as a short factual statement a student can make.")
-    if ungrounded:
-        notes.append("These points are not supported by the textbook passages; remove or restate them: "
-                     + "; ".join(f'"{p}"' for p in ungrounded) + ".")
-    if unstated:
-        notes.append("These points are not stated in the model answer; use only what it says: "
-                     + "; ".join(f'"{p}"' for p in unstated) + ".")
-    if wording:
-        notes.append('Do not use "such as", "including", "e.g." or "for example"; state each point directly.')
-    return " ".join(notes)
-
-
 def _build_criterion(part: _Part, teacher_answer: bool) -> Tuple[GeneratedCriterion, int]:
-    """One checked criterion for a part, and its weight (number of points it is marked on) for the marks split."""
+    """One checked criterion for a part, and its weight (number of facts it is marked on) for the marks split."""
     sources = _sources(part.passages)
-    reply = llm.write_criterion(part.text, part.paragraph)
-    if reply is None:
-        return GeneratedCriterion(_short_name(part.text), "", 0.0, sources, [NO_CRITERION]), 1
+    facts = _sentences(part.paragraph)
+    ungrounded = checks.unsupported_points(facts, _premise_units([p.text for p in part.passages]))
+    listing = [f for f in facts if checks.has_item_counting_wording(f)]
+    if not teacher_answer:
+        # The paragraph is the model's: an instruction is not a fact a student can state, an unbacked
+        # sentence is not the textbook's, and a listing sentence would make the grader count items
+        # instead of checking facts. Unbacked or listing sentences stay only if nothing else would.
+        facts = [f for f in facts if f not in checks.not_facts(facts)]
+        if not facts:
+            return GeneratedCriterion(_short_name(part.text), "", 0.0, sources, [NO_FACTS]), 1
+        for left_out in (ungrounded, listing):
+            kept = [f for f in facts if f not in left_out]
+            if kept:
+                facts = kept
+    ungrounded = [f for f in ungrounded if f in facts]
 
-    grounding = _premise_units([p.text for p in part.passages])
-    stated = _premise_units([part.paragraph])
-    points = reply["points"]
-    ungrounded, unstated, wording, not_facts = _problems(points, grounding, stated)
-    # With a teacher answer, unbacked points only warn (spec B.5), so they neither trigger the retry
-    # nor appear in its feedback: a retry asked to remove them could silently drop the teacher's points.
-    retry_ungrounded = [] if teacher_answer else ungrounded
-    if retry_ungrounded or unstated or wording or not_facts:
-        retry = llm.write_criterion(part.text, part.paragraph,
-                                    _feedback(retry_ungrounded, unstated, wording, not_facts))
-        if retry is not None:
-            reply, points = retry, retry["points"]
-            ungrounded, unstated, wording, not_facts = _problems(points, grounding, stated)
-
-    # An instruction ("Describe ...") left after the retry is not something a student can state, and the
-    # grader would mark it as if it were: it is dropped, in both cases (the wording is the model's, not
-    # the teacher's). With nothing factual left the criterion comes back blank for the teacher to write.
-    points = [p for p in points if p not in not_facts]
-    if not points:
-        return GeneratedCriterion(_short_name(reply["name"]), "", 0.0, sources, [NO_FACTS]), 1
-    ungrounded = [p for p in ungrounded if p in points]
-
-    warnings: List[str] = []
-    if ungrounded:
-        if teacher_answer or len(ungrounded) == len(points):
-            warnings += [NOT_BACKED.format(p) for p in ungrounded]
-        else:
-            points = [p for p in points if p not in ungrounded]
-    warnings += [NOT_STATED.format(p) for p in unstated if p in points]
-    description = "; ".join(points)
+    description = " ".join(facts)
+    warnings = [NOT_BACKED.format(f) for f in ungrounded]
     if checks.has_item_counting_wording(description):
         warnings.append(ITEM_COUNTING)
-    criterion = GeneratedCriterion(_short_name(reply["name"]), description, 0.0, sources, warnings)
-    # A teacher's points are the teacher's, backed or not, so each one counts. A generated criterion is
-    # weighted by its backed points only (at least 1): one whose points are all unbacked is kept, with
+    name = llm.name_criterion(part.text, facts)
+    criterion = GeneratedCriterion(_short_name(name or part.text), description, 0.0, sources, warnings)
+    # A teacher's sentences are the teacher's, backed or not, so each one counts. A generated criterion is
+    # weighted by its backed facts only (at least 1): one whose facts are all unbacked is kept, with
     # warnings, but must not outweigh the criteria the textbook supports.
     if teacher_answer:
-        weight = len(points)
+        weight = len(facts)
     else:
-        weight = max(1, len([p for p in points if p not in ungrounded]))
+        weight = max(1, len([f for f in facts if f not in ungrounded]))
     return criterion, weight
 
 

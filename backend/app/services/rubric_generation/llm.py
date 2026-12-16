@@ -1,7 +1,8 @@
 """
 Ollama calls for textbook-grounded generation. This is the only module that talks to the LLM
-for generation: one answer paragraph per part, one criterion per part, and an LLM fallback for
-splitting a question into parts. Every call is deterministic (temperature 0, seed 42).
+for generation: one answer paragraph per part, a short name for each part's criterion, and an LLM
+fallback for splitting a question into parts. The criterion's facts are not written here: they are
+the answer's own sentences, chosen by code. Every call is deterministic (temperature 0, seed 42).
 """
 import json
 import re
@@ -107,44 +108,30 @@ def write_part_answer(part: str, context: str, passages: List[Passage],
     return reply
 
 
-def _criterion_from(text: str) -> Optional[Dict[str, Any]]:
+def _name_from(text: str) -> Optional[str]:
     try:
         data = json.loads(text)
     except (ValueError, TypeError):
         return None
-    if not isinstance(data, dict):
-        return None
-    name, points = data.get("name"), data.get("points")
+    name = data.get("name") if isinstance(data, dict) else None
     if not isinstance(name, str) or not name.strip():
         return None
-    if not isinstance(points, list) or not 2 <= len(points) <= 4:
-        return None
-    if not all(isinstance(p, str) and p.strip() for p in points):
-        return None
-    return {"name": name.strip(), "points": [p.strip() for p in points]}
+    return name.strip()
 
 
-def write_criterion(part: str, paragraph: str, feedback: Optional[str] = None) -> Optional[Dict[str, Any]]:
-    """A rubric criterion {"name", "points"} for a part, from its answer paragraph; None if the model
-    twice returns something unusable."""
+def name_criterion(part: str, facts: List[str]) -> Optional[str]:
+    """A short name for the criterion marking these facts; None if the model twice returns something
+    unusable (the caller then names it from the part's own wording)."""
     prompt = (
-        "You are writing one marking criterion for an exam question part, from its model answer.\n"
-        "Reply with JSON only, in exactly this shape: "
-        '{"name": "<short name, at most 8 words>", "points": ["<point 1>", "<point 2>"]}\n'
-        "Rules:\n"
-        "- Give 2 to 4 points. Each point is one short, self-contained, checkable statement taken "
-        "from the model answer.\n"
-        "- Do not add facts that are not in the model answer.\n"
-        "- Never use the phrases \"such as\", \"including\", \"e.g.\" or \"for example\" in a point. "
-        "State each item directly.\n\n"
-        f"Question part: {part.strip()}\n\nModel answer:\n{paragraph.strip()}\n"
+        "Name this marking criterion for an exam question part.\n"
+        'Reply with JSON only, in exactly this shape: {"name": "<short name, at most 8 words>"}\n\n'
+        f"Question part: {part.strip()}\n\nThe facts it marks:\n"
+        + "\n".join(f"- {f.strip()}" for f in facts) + "\n"
     )
-    if feedback:
-        prompt += f"\nA previous attempt was rejected. Fix this: {feedback.strip()}\n"
     for _ in range(2):
-        criterion = _criterion_from(_generate(prompt, json_format=True))
-        if criterion:
-            return criterion
+        name = _name_from(_generate(prompt, json_format=True))
+        if name:
+            return name
     return None
 
 

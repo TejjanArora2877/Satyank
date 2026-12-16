@@ -111,18 +111,18 @@ Input: question text, question total marks, doc scope, and optionally the teache
    - Settings: temperature 0 with a fixed seed, so repeated runs on the same paper agree.
    - A `NOT_COVERED` reply makes the part uncovered.
    - **With a teacher answer:** no call. The teacher's sentences are assigned to the part they are most similar to (MiniLM embeddings), and those sentences become the part's paragraph. A part with no sentences assigned gets a warning.
-4. **Write the criterion (LLM call 2).**
-   - Input: the part and its paragraph.
-   - Output, using Ollama's JSON format: `{"name": ≤ 8 words, "points": [2–4 short factual statements the answer must make]}`.
-   - The description is the points joined by "; ".
+4. **Build the criterion from the answer's sentences** *(changed after the first runs)*.
+   - **Facts:** each sentence of the part's paragraph is one fact. The description is those sentences, in order. The grader marks a criterion fact by fact, so a student who words one fact differently loses only that fact's share of the marks.
+     - *Why not ask the LLM for the points:* asked for 2–4 points, llama3.2 gave 1–2, often reworded, so one missed wording cost a whole criterion. Asked for 4–6, it still gave exactly 2, on every call. The number of facts now comes from the answer itself; there is no fixed count.
+   - **Name (the only LLM call here):** the LLM names the criterion from the part and its facts (at most 8 words). If it twice returns something unusable, the name is the part's own first 8 words.
 5. **Code checks.**
-   - **Grounded:** each point must be entailed (DeBERTa NLI, `ModelsLoader.predict_nli_batch`) by at least one of the part's passages. Unsupported points trigger one retry of call 2, with feedback naming them. Points still unsupported are dropped. If no points remain, the criterion is kept with the warning "not backed by the textbook".
-     - With a teacher answer, unsupported points are kept, with a warning only: the teacher's answer is the authority.
-   - **Covered by the answer:** each point is entailed by the paragraph. Otherwise there is a warning (and the same single retry).
-   - **No item-counting wording:** the grader's own `_extract_enumeration_items(description)` must return nothing. Otherwise call 2 is retried once with an instruction to state the points without "such as / including / e.g. / for example"; if that still fails, there is a warning.
-   - **Facts only** *(added after the first runs)*: a point that opens with an instruction verb or question word ("Describe …", "How …") or describes the marking ("… is correctly identified") gets the same single retry, with feedback asking for factual statements. Such points still there after the retry are dropped, in both cases, because the wording is the model's, not the teacher's. If no point is left, the criterion comes back with an empty description and the warning "No factual point was left after the checks; write this criterion by hand", so saving is blocked until the teacher writes it. Dropped points don't count toward the marks split.
+   - **Generated answers:** a sentence is left out of the criterion (it stays in the model answer) when:
+     - it is an instruction (opens with an instruction verb or question word) or describes the marking; if nothing else is left, the criterion is blank with "No factual point was left after the checks; write this criterion by hand", so saving is blocked until the teacher writes it;
+     - no passage entails it (DeBERTa NLI, `ModelsLoader.predict_nli_batch`, ≥ 0.5) — unless every sentence is unbacked, then all are kept with "Not backed by the selected textbooks" warnings;
+     - the grader's own `_extract_enumeration_items` would mark it by counting listed items — unless it is the only fact left, then it is kept with a warning.
+   - **Teacher answers:** the teacher's sentences are all kept; unbacked or listing ones only warn.
    - **No overlap:** no two criteria's descriptions may have cosine similarity ≥ 0.85 (MiniLM). Otherwise there is a warning on the later one.
-   - **Marks:** the question total is split across criteria in proportion to their number of points. Values are rounded to 0.5 by largest remainder, so they sum exactly to the total. Each criterion gets at least 0.5.
+   - **Marks:** the question total is split across criteria in proportion to their number of facts (a generated criterion counts only its backed facts, at least 1). Values are rounded to 0.5 by largest remainder, so they sum exactly to the total. Each criterion gets at least 0.5.
    - NLI and similarity thresholds start at 0.5 (entailment) and 0.85 (similarity). The builder calibrates them on the NLP paper.
 6. **Assemble.** The model answer is the parts' paragraphs, in order, separated by blank lines. If the teacher gave the model answer, it is unchanged. Criteria follow part order. Each criterion carries `sources` (document title + page numbers of its passages) and `warnings`. The response also lists `uncovered_parts`.
 

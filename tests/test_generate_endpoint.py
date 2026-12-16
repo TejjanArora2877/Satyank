@@ -54,7 +54,7 @@ def test_scope_without_ready_document_is_400():
     _insert_doc("gen-proc-doc", "processing")
     with patch.object(llm, "ollama_ready", return_value=True), \
             patch.object(llm, "write_part_answer") as a, \
-            patch.object(llm, "write_criterion") as c, \
+            patch.object(llm, "name_criterion") as c, \
             patch.object(llm, "split_with_llm") as s:
         r = client.post("/assessments/generate", json=_body(doc_scope="gen-proc-doc"))
     assert r.status_code == 400

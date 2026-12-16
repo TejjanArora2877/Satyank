@@ -12,7 +12,7 @@ from backend.app.services.rubric_generation import llm
 from backend.app.services.rubric_generation.passages import Passage
 
 OPTIONS = {"temperature": 0, "seed": 42}
-GOOD_CRITERION = {"name": "Hash collisions", "points": ["Two keys map to one bucket", "Chaining resolves it"]}
+FACTS = ["Two keys can map to one bucket.", "Chaining keeps a list per bucket."]
 
 
 def _resp(body, status=200):
@@ -72,49 +72,44 @@ def test_not_covered_reply_returns_none(reply):
         assert llm.write_part_answer("Explain hashing", "", _passages(), []) is None
 
 
-def test_criterion_call_retries_once_on_bad_json():
-    sent, fake = _capture([_reply("not json"), _reply(json.dumps(GOOD_CRITERION))])
+def test_name_call_sends_part_and_facts_and_returns_the_name():
+    sent, fake = _capture([_reply(json.dumps({"name": "Hash collisions"}))])
     with patch.object(httpx.Client, "post", fake):
-        out = llm.write_criterion("Explain hashing", "A paragraph.")
-    assert out == GOOD_CRITERION
+        assert llm.name_criterion("Explain hashing", FACTS) == "Hash collisions"
+    body = sent[0]["json"]
+    assert body["format"] == "json"
+    assert body["options"]["seed"] == 42
+    assert "Explain hashing" in body["prompt"]
+    assert all(f in body["prompt"] for f in FACTS)
+
+
+def test_name_call_retries_once_on_bad_json():
+    sent, fake = _capture([_reply("not json"), _reply(json.dumps({"name": " Hash collisions "}))])
+    with patch.object(httpx.Client, "post", fake):
+        assert llm.name_criterion("Explain hashing", FACTS) == "Hash collisions"
     assert len(sent) == 2
-    assert sent[0]["json"]["format"] == "json"
-    assert sent[0]["json"]["options"]["seed"] == 42
 
 
 @pytest.mark.parametrize("bad", [
     "not json",
-    json.dumps({"name": "x"}),
-    json.dumps({"name": "x", "points": "a; b"}),
-    json.dumps({"name": 3, "points": ["a", "b"]}),
-    json.dumps({"name": "x", "points": ["only one"]}),
-    json.dumps({"name": "x", "points": ["a", "b", "c", "d", "e"]}),
-    json.dumps({"name": "x", "points": ["a", ""]}),
-    json.dumps({"name": "x", "points": ["a", 2]}),
-    json.dumps(["a", "b"]),
+    json.dumps({}),
+    json.dumps({"name": ""}),
+    json.dumps({"name": "   "}),
+    json.dumps({"name": 3}),
+    json.dumps(["Hash collisions"]),
 ])
-def test_criterion_returns_none_after_two_bad_replies(bad):
+def test_name_call_returns_none_after_two_bad_replies(bad):
     sent, fake = _capture([_reply(bad), _reply(bad)])
     with patch.object(httpx.Client, "post", fake):
-        assert llm.write_criterion("Explain hashing", "A paragraph.") is None
+        assert llm.name_criterion("Explain hashing", FACTS) is None
     assert len(sent) == 2
 
 
-def test_criterion_prompt_has_feedback_and_no_example_phrases_rule():
-    sent, fake = _capture([_reply(json.dumps(GOOD_CRITERION))])
-    with patch.object(httpx.Client, "post", fake):
-        llm.write_criterion("Explain hashing", "A paragraph.", feedback="Point 2 is unsupported.")
-    prompt = sent[0]["json"]["prompt"]
-    assert "Point 2 is unsupported." in prompt
-    for phrase in ("such as", "including", "e.g.", "for example"):
-        assert phrase in prompt
-
-
-def test_criterion_non_200_is_unavailable_not_bad_reply():
+def test_name_call_non_200_is_unavailable_not_bad_reply():
     sent, fake = _capture([_resp({"error": "boom"}, status=500)])
     with patch.object(httpx.Client, "post", fake):
         with pytest.raises(llm.GenerationUnavailable):
-            llm.write_criterion("Explain hashing", "A paragraph.")
+            llm.name_criterion("Explain hashing", FACTS)
     assert len(sent) == 1
 
 
