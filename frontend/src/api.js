@@ -112,6 +112,16 @@ export const api = {
     return handleResponse(res);
   },
 
+  // Generate a question's missing model answer and/or rubric from the selected textbooks
+  async generateQuestion(body) {
+    const res = await fetch(`${API_BASE}/assessments/generate`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    return handleResponse(res);
+  },
+
   // Section 3: Grade Student Answers
   async gradePastedText(assessmentId, studentText, feedbackMode = 'hybrid') {
     const payload = {

@@ -5,12 +5,14 @@ import {
   FileUp,
   Pencil,
   Plus,
+  Sparkles,
   Trash2,
   TriangleAlert,
   X,
 } from 'lucide-react';
 import { api, isAbortError } from '../api';
 import ConfirmModal from './ConfirmModal';
+import QuestionGeneration, { generateBlockReason } from './QuestionGeneration';
 import {
   Alert,
   CardHeader,
@@ -34,6 +36,8 @@ const newQuestion = (questionOrder, criteria) => ({
   question_order: questionOrder,
   question_text: '',
   model_answer: '',
+  max_marks: '',
+  generation: null,
   criteria: criteria || [newCriterion()],
 });
 
@@ -46,6 +50,10 @@ export default function AssessmentsRubrics({
   onSelectAssessment
 }) {
   const [documents, setDocuments] = useState([]);
+  // /health: generation needs Ollama
+  const [health, setHealth] = useState(null);
+  // Per-question generation progress and errors, by question _key
+  const [genState, setGenState] = useState({});
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(null);
   const [successMsg, setSuccessMsg] = useState(null);
@@ -89,7 +97,18 @@ export default function AssessmentsRubrics({
     return () => controller.abort();
   }, []);
 
+  // Re-check Ollama whenever the editor opens
+  useEffect(() => {
+    if (!formMode) return undefined;
+    const controller = new AbortController();
+    api.getHealth(controller.signal)
+      .then(setHealth)
+      .catch(() => {});
+    return () => controller.abort();
+  }, [formMode, formSession]);
+
   const openCreateForm = () => {
+    setGenState({});
     setTitle('');
     setTotalMarks(10);
     setDocScope('ALL');
@@ -127,14 +146,19 @@ export default function AssessmentsRubrics({
           question_order: q.question_order || idx + 1,
           question_text: q.question_text || '',
           model_answer: q.model_answer || '',
-          criteria: (q.criteria && q.criteria.length > 0 ? q.criteria : [
-            { name: 'Core Requirement', description: 'Accurately addresses the question prompt.', max_marks: 5 }
-          ]).map(c => newCriterion({
+          needs_model_answer: Boolean(q.needs_model_answer),
+          needs_rubric: Boolean(q.needs_rubric),
+          stated_marks: q.stated_marks ?? null,
+          max_marks: q.max_marks ?? q.stated_marks ?? '',
+          generation: q.generation || null,
+          // No placeholder criterion: a question without a rubric stays empty and flagged
+          criteria: (q.criteria || []).map(c => newCriterion({
             name: c.name || '',
             description: c.description || '',
             max_marks: parseFloat(c.max_marks) || 5
           }))
         })));
+        setGenState({});
       }
 
       setAutofillSuccess(
@@ -151,6 +175,7 @@ export default function AssessmentsRubrics({
   };
 
   const openEditForm = (assessment) => {
+    setGenState({});
     setTitle(assessment.title);
     setTotalMarks(assessment.total_marks);
     setDocScope(assessment.doc_scope || 'ALL');
@@ -162,6 +187,8 @@ export default function AssessmentsRubrics({
         question_order: q.question_order || idx + 1,
         question_text: q.question_text || '',
         model_answer: q.model_answer || '',
+        max_marks: q.max_marks ?? '',
+        generation: q.generation || null,
         criteria: (q.criteria && q.criteria.length > 0 ? q.criteria : []).map(c => newCriterion({
           name: c.name,
           description: c.description,
@@ -208,12 +235,28 @@ export default function AssessmentsRubrics({
     setQuestions((prev) => prev.map((q, i) => (i === qIndex ? change(q) : q)));
   };
 
+  // Editing generated text marks the generation record as edited
+  const markEdited = (q, field) => {
+    const g = q.generation;
+    if (!g || g.edited) return g;
+    const touched = field === 'model_answer' ? g.model_answer === 'generated' : g.rubric === 'generated';
+    return touched ? { ...g, edited: true } : g;
+  };
+
   const handleQuestionChange = (qIndex, field, value) => {
-    updateQuestion(qIndex, (q) => ({ ...q, [field]: value }));
+    updateQuestion(qIndex, (q) => ({
+      ...q,
+      [field]: value,
+      ...(field === 'model_answer' ? { generation: markEdited(q, 'model_answer') } : {}),
+    }));
   };
 
   const handleAddCriterion = (qIndex) => {
-    updateQuestion(qIndex, (q) => ({ ...q, criteria: [...q.criteria, newCriterion()] }));
+    updateQuestion(qIndex, (q) => ({
+      ...q,
+      generation: markEdited(q, 'rubric'),
+      criteria: [...q.criteria, newCriterion()],
+    }));
   };
 
   const handleRemoveCriterion = (qIndex, critIndex) => {
@@ -221,15 +264,118 @@ export default function AssessmentsRubrics({
       setError(`Question #${qIndex + 1} must have at least one rubric criterion.`);
       return;
     }
-    updateQuestion(qIndex, (q) => ({ ...q, criteria: q.criteria.filter((_, i) => i !== critIndex) }));
+    updateQuestion(qIndex, (q) => ({
+      ...q,
+      generation: markEdited(q, 'rubric'),
+      criteria: q.criteria.filter((_, i) => i !== critIndex),
+    }));
   };
 
   const handleCriterionChange = (qIndex, critIndex, field, value) => {
     const newValue = field === 'max_marks' ? (parseFloat(value) || 0) : value;
     updateQuestion(qIndex, (q) => ({
       ...q,
+      generation: markEdited(q, 'rubric'),
       criteria: q.criteria.map((c, i) => (i === critIndex ? { ...c, [field]: newValue } : c)),
     }));
+  };
+
+  // ---- Generation from the textbook ----
+  const questionsRef = useRef(questions);
+  questionsRef.current = questions;
+  const updateByKey = (key, change) => {
+    setQuestions((prev) => prev.map((q) => (q._key === key ? change(q) : q)));
+  };
+  const setGen = (key, value) => setGenState((prev) => ({ ...prev, [key]: value }));
+
+  const readyDocs = documents.filter((d) => d.status === 'ready');
+  const hasReadyDocument = docScope === 'ALL'
+    ? readyDocs.length > 0
+    : docScope.split(',').some((id) => readyDocs.some((d) => d.id === id.trim()));
+  const scopeLabel = docScope === 'ALL'
+    ? 'all indexed documents'
+    : docScope.split(',').map((id) => documents.find((d) => d.id === id.trim())?.title || id).join(', ');
+  const ollamaReady = health ? health.ollama_ready : undefined;
+  const blockReasonFor = (q) => generateBlockReason({ ollamaReady, marks: q.max_marks, hasReadyDocument });
+
+  // Runs one question; resolves when finished. Errors are shown on that question only.
+  const generateQuestion = async (key) => {
+    const q = questionsRef.current.find((x) => x._key === key);
+    if (!q) return;
+    const reason = blockReasonFor(q);
+    if (reason) {
+      setGen(key, { status: 'idle', error: `${reason}.` });
+      return;
+    }
+    const hadAnswer = Boolean(q.model_answer.trim());
+    const hadRubric = q.criteria.length > 0;
+    const body = {
+      question_text: q.question_text,
+      max_marks: parseFloat(q.max_marks),
+      doc_scope: docScope,
+    };
+    if (hadAnswer) body.model_answer = q.model_answer;
+    if (hadRubric) {
+      body.criteria = q.criteria.map((c) => ({
+        name: c.name, description: c.description, max_marks: parseFloat(c.max_marks) || 0,
+      }));
+    }
+    setGen(key, { status: 'running', error: null });
+    try {
+      const res = await api.generateQuestion(body);
+      const answerGenerated = !hadAnswer && Boolean(res.model_answer_generated);
+      updateByKey(key, (cur) => {
+        const prev = cur.generation;
+        const generation = {
+          model_answer: answerGenerated ? 'generated' : (prev?.model_answer || 'teacher'),
+          rubric: !hadRubric ? 'generated' : (prev?.rubric || 'teacher'),
+          edited: prev?.edited || false,
+          model: res.model,
+          generated_at: new Date().toISOString(),
+          sources: res.sources || [],
+          warnings: (res.criteria || []).flatMap((c) => c.warnings || []),
+          uncovered_parts: res.uncovered_parts || [],
+        };
+        let criteria = cur.criteria;
+        if (!hadRubric) {
+          criteria = (res.criteria || []).map((c) => newCriterion({
+            name: c.name,
+            description: c.description,
+            max_marks: c.max_marks,
+            warnings: c.warnings || [],
+          }));
+        } else if ((res.criteria || []).length === cur.criteria.length) {
+          criteria = cur.criteria.map((c, i) => ({ ...c, warnings: res.criteria[i].warnings || [] }));
+        }
+        return {
+          ...cur,
+          model_answer: hadAnswer ? cur.model_answer : (res.model_answer || ''),
+          criteria,
+          generation,
+        };
+      });
+      setGen(key, { status: 'idle', error: null });
+    } catch (err) {
+      setGen(key, { status: 'idle', error: err.message || 'Generation failed.' });
+    }
+  };
+
+  const isFlagged = (q) =>
+    (q.needs_model_answer && !q.model_answer.trim()) || (q.needs_rubric && q.criteria.length === 0);
+  const flaggedKeys = questions.filter(isFlagged).map((q) => q._key);
+  const generatingAny = Object.values(genState).some((g) => g.status === 'running' || g.status === 'queued');
+
+  // One question after another: a local model is the bottleneck
+  const generateAllMissing = async () => {
+    const keys = flaggedKeys;
+    setGenState((prev) => {
+      const next = { ...prev };
+      keys.forEach((k) => { next[k] = { status: 'queued', error: null }; });
+      return next;
+    });
+    for (const key of keys) {
+      await generateQuestion(key);
+    }
   };
 
   // Overall criteria sum across all questions
@@ -308,6 +454,7 @@ export default function AssessmentsRubrics({
         question_text: q.question_text.trim(),
         model_answer: q.model_answer.trim(),
         max_marks: q.criteria.reduce((sum, c) => sum + (parseFloat(c.max_marks) || 0), 0),
+        generation: q.generation || null,
         criteria: q.criteria.map(c => ({
           name: c.name.trim(),
           description: c.description.trim(),
@@ -416,7 +563,7 @@ export default function AssessmentsRubrics({
           </div>
         )}
 
-        <form onSubmit={handleSubmit}>
+        <form onSubmit={handleSubmit} noValidate>
           <div className="form-group">
             <label className="form-label" htmlFor="assessment-title">Title</label>
             <input
@@ -480,14 +627,36 @@ export default function AssessmentsRubrics({
                 {marksMatch ? '' : ': they must match the total'}
               </span>
             </div>
-            <button type="button" className="btn btn-secondary btn-sm" onClick={handleAddQuestion}>
-              <Plus size={15} aria-hidden="true" />
-              Add question
-            </button>
+            <div className="row">
+              {flaggedKeys.length > 0 && (
+                <span
+                  title={
+                    !hasReadyDocument ? 'Upload a textbook first'
+                      : ollamaReady === false ? "Generation needs Ollama, which isn't running" : undefined
+                  }
+                  style={{ display: 'inline-flex' }}
+                >
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    disabled={generatingAny || !hasReadyDocument || ollamaReady === false}
+                    onClick={generateAllMissing}
+                  >
+                    <Sparkles size={15} aria-hidden="true" />
+                    Generate all missing ({flaggedKeys.length})
+                  </button>
+                </span>
+              )}
+              <button type="button" className="btn btn-secondary btn-sm" onClick={handleAddQuestion}>
+                <Plus size={15} aria-hidden="true" />
+                Add question
+              </button>
+            </div>
           </div>
 
           {questions.map((question, qIdx) => {
-            const qSubtotal = question.criteria.reduce((s2, c) => s2 + (parseFloat(c.max_marks) || 0), 0);
+            const critSum = question.criteria.reduce((s2, c) => s2 + (parseFloat(c.max_marks) || 0), 0);
+            const qSubtotal = question.criteria.length > 0 ? critSum : (parseFloat(question.max_marks) || 0);
             return (
               <div key={question._key} className="editor-question">
                 <div className="editor-question-head">
@@ -515,6 +684,15 @@ export default function AssessmentsRubrics({
                     required
                   />
                 </div>
+
+                <QuestionGeneration
+                  question={question}
+                  state={genState[question._key]}
+                  scopeLabel={scopeLabel}
+                  blockReason={blockReasonFor(question)}
+                  onMarksChange={(v) => handleQuestionChange(qIdx, 'max_marks', v)}
+                  onGenerate={() => generateQuestion(question._key)}
+                />
 
                 <div className="form-group">
                   <label className="form-label" htmlFor={`q-${question._key}-model`}>Model answer</label>
@@ -578,6 +756,12 @@ export default function AssessmentsRubrics({
                         required
                       />
                     </div>
+                    {(crit.warnings || []).map((w) => (
+                      <p key={w} style={{ margin: '6px 0 0', fontSize: 13, color: 'var(--warn)' }}>
+                        <TriangleAlert size={14} aria-hidden="true" style={{ verticalAlign: '-2px', marginRight: 4 }} />
+                        {w}
+                      </p>
+                    ))}
                     {question.criteria.length > 1 && (
                       <div style={{ textAlign: 'right', marginTop: 6 }}>
                         <button type="button" className="btn btn-ghost danger btn-sm" onClick={() => handleRemoveCriterion(qIdx, cIdx)}>
@@ -593,7 +777,7 @@ export default function AssessmentsRubrics({
 
           <div className="submit-row" style={{ justifyContent: 'flex-end' }}>
             <button type="button" className="btn btn-secondary" onClick={() => leaveEditor(() => setFormMode(null))}>Cancel</button>
-            <button type="submit" className="btn btn-primary" disabled={loading || !marksMatch}>
+            <button type="submit" className="btn btn-primary" disabled={loading}>
               {loading ? 'Saving…' : formMode === 'create' ? 'Save assessment' : 'Save changes'}
             </button>
           </div>

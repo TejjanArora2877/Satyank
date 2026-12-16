@@ -1,0 +1,29 @@
+Question 1:
+Analyze the mathematical foundations of Formal Language Theory and the Chomsky Hierarchy as presented by Shuly Wintner. Explain the equivalence and closure properties of Regular Languages, Finite State Automata (FSA), and Finite State Transducers (FST), and compare the formal grammar classes summarized in the reference table below across their computational models, closure properties, and adequacy for natural language syntax (including weak versus strong generative capacity and mildly context-sensitive formalisms).
+
+For Language Class Regular Languages, Grammar Formalism is Right-Linear Grammars, Automaton Model is Finite State Automata, and Recognition Complexity is Linear Time O(n).
+For Language Class Context-Free Languages, Grammar Formalism is Context-Free Grammars, Automaton Model is Push-Down Automata, and Recognition Complexity is Cubic Time O(n^3).
+For Language Class Mildly Context-Sensitive Languages, Grammar Formalism is Tree Adjoining Grammars, Automaton Model is Embedded Push-Down Automata, and Recognition Complexity is Polynomial Time O(n^6).
+For Language Class Context-Sensitive Languages, Grammar Formalism is Context-Sensitive Grammars, Automaton Model is Linear Bounded Turing Machines, and Recognition Complexity is PSPACE-Complete. (20 marks)
+
+Question 2:
+Examine the Computational Complexity of Natural Language recognition and semantic inference as formulated by Ian Pratt-Hartmann. Distinguish between the universal recognition
+
+problem and the fixed-language recognition problem, analyze how grammatical constraints
+
+restore decidability in Definite Clause Grammars (DCGs), and compare the complexity classes of the grammar and semantic fragments shown in the table below.
+
+For Formalism or Fragment Non-Deterministic FSA, Linguistic Features is Regular string recognition, Universal / Satisfiability Complexity is NLOGSPACE-Complete, and Fixed-Grammar Complexity is Constant Space SPACE(c).
+For Formalism or Fragment Context-Free Grammars, Linguistic Features is Recursive phrase structure, Universal / Satisfiability Complexity is PTIME-Complete, and Fixed-Grammar Complexity is SPACE((log n)²).
+For Formalism or Fragment Consuming DCGs, Linguistic Features is Unification with length-increasing rules, Universal / Satisfiability Complexity is NPTIME-Complete, and Fixed-Grammar Complexity is In NPTIME.
+For Formalism or Fragment Function-Free DCGs, Linguistic Features is Unification without function symbols, Universal / Satisfiability Complexity is EXPTIME-Complete, and Fixed-Grammar Complexity is In PTIME.
+For Formalism or Fragment Cop+Rel+TV+RA Fragment, Linguistic Features is Copula, relative clauses, transitive verbs, restricted anaphora, Universal / Satisfiability Complexity is NEXPTIME-Complete, and Fixed-Grammar Complexity is Not Applicable. (20 marks)
+
+Question 3:
+Synthesize the core architectures of Statistical Language Modeling (Ciprian Chelba) and Tabular Parsing Algorithms (Mark-Jan Nederhof and Giorgio Satta). Explain n-gram Markov equivalence classes, perplexity, smoothing techniques, and the three-module architecture of the Structured Language Model (SLM), and compare the tabular parsing algorithms detailed in the table below.
+
+For Parsing Algorithm CKY Algorithm, Grammar Input Requirement is Chomsky Normal Form CFG, Time Complexity is O(|G| n³), Space Complexity is O(|G| n²), and Disambiguation or Forest Extraction is Bottom-up chart; tree extraction in O(n) from parse forest.
+For Parsing Algorithm Earley Algorithm, Grammar Input Requirement is Arbitrary Context-Free Grammar, Time Complexity is O(|G| n³), Space Complexity is O(|G| n²), and Disambiguation or Forest Extraction is Dotted rules with Initializer, Predictor, Scanner, Completer.
+For Parsing Algorithm Knuth PCFG Search, Grammar Input Requirement is Weighted Parse Forest PCFG, Time Complexity is O(|G| + |N| log |N|), Space Complexity is O(|G|), and Disambiguation or Forest Extraction is Generalizes Dijkstra's shortest-path algorithm to find the most probable parse.
+For Parsing Algorithm Bilexical 2-LCFG Parser, Grammar Input Requirement is Lexicalized Binary CFG, Time Complexity is O(|V_D|³ n⁴), Space Complexity is O(|V_D|² n³), and Disambiguation or Forest Extraction is Hook items temporarily omit boundary index to save an O(n) factor.
+For Parsing Algorithm Projective Dependency PPDG, Grammar Input Requirement is Edge-Factored Dependency Model, Time Complexity is O(n³), Space Complexity is O(n²), and Disambiguation or Forest Extraction is Split-head left and right dependents; independent of grammar size. (20 marks)
