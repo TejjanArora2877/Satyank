@@ -79,6 +79,18 @@ class _Part:
 _SENTENCE_END = re.compile(r"(?<=[.?!])\s+(?=[A-Z0-9(\[\"'])")
 
 
+# "(20 marks)", "[20 marks]", "20 marks" (optionally with a trailing ".") ending the question. It is the
+# question's total, not its wording, so it is kept out of the parts, the search queries and the prompts.
+_TRAILING_MARKS = re.compile(
+    r"(?i)\s*(?:[(\[]\s*\d+(?:\.\d+)?\s*(?:marks?|pts?|points?)\s*[)\]]"
+    r"|(?<![\w.])\d+(?:\.\d+)?\s*marks?)\s*\.?\s*$"
+)
+
+
+def _without_trailing_marks(question_text: str) -> str:
+    return _TRAILING_MARKS.sub("", question_text or "")
+
+
 def _sentences(text: str) -> List[str]:
     out: List[str] = []
     for line in (text or "").splitlines():
@@ -349,6 +361,7 @@ def generate_for_question(question_text: str, max_marks: float, doc_scope: str,
         return GenerationResult(model_answer, False, [_given_criteria(c) for c in criteria], [], [], "")
 
     doc_ids = _validate(max_marks, doc_scope)
+    question_text = _without_trailing_marks(question_text)
     if has_answer:
         return _teacher_answer(question_text, max_marks, doc_ids, model_answer)
     if has_criteria:

@@ -509,3 +509,29 @@ def test_both_given_are_returned_unchanged_with_no_calls(monkeypatch):
     assert [(c.name, c.description, c.max_marks, c.warnings) for c in result.criteria] == [
         (g["name"], g["description"], g["max_marks"], []) for g in GIVEN_CRITERIA]
     assert w.llm_calls() == 0 and w.calls["passages_for"] == [] and w.calls["ready"] == []
+
+
+# --- trailing marks token ------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("suffix", [" (20 marks)", " [20 marks]", " 20 marks", " (20 marks).", " 20 marks."])
+def test_trailing_marks_token_is_not_part_of_the_generation_text(monkeypatch, suffix):
+    w = FakeWorld(monkeypatch)
+    result = generate_for_question(TWO_PARTS + suffix, 10, "ALL")
+    assert w.calls["write_part_answer"] == [HASH_Q, BIN_Q]
+    assert [q for q, _ in w.calls["passages_for"]] == [HASH_Q, BIN_Q]
+    assert [c["part"] for c in w.calls["write_criterion"]] == [HASH_Q, BIN_Q]
+    assert len(result.criteria) == 2
+
+
+def test_split_of_question_with_trailing_marks_has_clean_last_part():
+    from backend.app.services.rubric_generation import generator, parts as parts_mod
+    qp = parts_mod.split_question(generator._without_trailing_marks("Explain X, and compare Y. (20 marks)"))
+    assert qp.parts[-1] == "compare Y."
+    assert generator._without_trailing_marks("Explain the 20 marks scheme.") == "Explain the 20 marks scheme."
+
+
+def test_trailing_marks_are_stripped_before_the_llm_split(monkeypatch):
+    w = FakeWorld(monkeypatch, llm_split=["say what a hash table is", "say how binary search works on its input"])
+    generate_for_question(LONG_ONE_PART + " (20 marks)", 10, "ALL")
+    assert w.calls["split_with_llm"] == [LONG_ONE_PART]
