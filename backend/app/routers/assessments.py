@@ -19,7 +19,6 @@ from backend.app.config import settings
 from backend.app.errors import public_error_message
 from backend.app.uploads import read_upload_limited, mb_to_bytes
 from backend.app.auth import UserRole, require_role, require_csrf
-import sqlite3
 
 logger = logging.getLogger(__name__)
 

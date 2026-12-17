@@ -3,7 +3,7 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, Field, field_validator
 
 from backend.app.auth import (
@@ -13,7 +13,6 @@ from backend.app.auth import (
     verify_password,
     strong_password,
     create_access_token,
-    decode_access_token,
     csrf_token,
     get_current_user,
     require_csrf,

@@ -9,7 +9,7 @@ from enum import Enum
 from typing import Optional
 
 import bcrypt
-from fastapi import Depends, HTTPException, Request, status
+from fastapi import Depends, HTTPException, Request
 
 from backend.app.config import settings
 from backend.app.database import get_db
