@@ -59,6 +59,8 @@ class AssessmentCreate(BaseModel):
     model_answer: Optional[str] = Field(None, description="Authoritative model answer")
     total_marks: Optional[float] = Field(None, description="Total maximum marks")
     doc_scope: str = Field("ALL", description="'ALL' or comma-separated document IDs")
+    deadline: Optional[str] = None
+    status: str = Field("active", description="draft or active")
     criteria: Optional[List[RubricCriterionCreate]] = Field(None, description="Rubric criteria")
     questions: Optional[List[AssessmentQuestionCreate]] = Field(None, description="Multi-question assessment questions")
 
@@ -68,6 +70,8 @@ class AssessmentUpdate(BaseModel):
     model_answer: Optional[str] = None
     total_marks: Optional[float] = None
     doc_scope: str = "ALL"
+    deadline: Optional[str] = None
+    status: str = "active"
     criteria: Optional[List[RubricCriterionCreate]] = None
     questions: Optional[List[AssessmentQuestionCreate]] = None
 
@@ -82,6 +86,9 @@ class AssessmentResponse(BaseModel):
     questions: Optional[List[AssessmentQuestionResponse]] = None
     created_at: str
     updated_at: str
+    owner_id: Optional[str] = None
+    status: str = "active"
+    deadline: Optional[str] = None
 
 class AssessmentListResponse(BaseModel):
     assessments: List[AssessmentResponse]
@@ -154,6 +161,10 @@ class GradingResponse(BaseModel):
     citations: List[EvidenceCitation]
     provenance: Dict[str, Any]
     question_results: Optional[List[QuestionGradingResult]] = None
+    # Set when the record grades a student's submission
+    submission_id: Optional[str] = None
+    evaluation_status: Optional[str] = None  # draft | published
+    published_at: Optional[str] = None
 
 class GradingRecordSummary(BaseModel):
     """One row of the grading history list: no student text, breakdown or citations."""
@@ -167,6 +178,9 @@ class GradingRecordSummary(BaseModel):
     max_score: float
     percentage: float
     requires_teacher_review: bool
+    submission_id: Optional[str] = None
+    evaluation_status: Optional[str] = None
+    published_at: Optional[str] = None
 
 class GradingRecordPage(BaseModel):
     items: List[GradingRecordSummary]
@@ -194,6 +208,9 @@ class HealthResponse(BaseModel):
 class BatchItemResult(BaseModel):
     filename: str
     status: str  # "completed", "failed", "skipped"
+    submission_id: Optional[str] = None
+    student_name: Optional[str] = None
+    grading_record_id: Optional[str] = None
     total_score: Optional[float] = None
     max_score: Optional[float] = None
     percentage: Optional[float] = None
@@ -216,6 +233,7 @@ class BatchJobResponse(BaseModel):
     completed: int = 0
     failed: int = 0
     skipped: int = 0
+    pending: int = 0
     status: str = "processing"  # "processing", "completed", "failed"
     created_at: str
     completed_at: Optional[str] = None
@@ -226,3 +244,25 @@ class BatchJobResponse(BaseModel):
 
 class BatchJobListResponse(BaseModel):
     batches: List[BatchJobResponse]
+
+
+class BatchGradeSubmissionsRequest(BaseModel):
+    assessment_id: str
+    submission_ids: Optional[List[str]] = Field(None, description="Submissions to grade; omit with all_eligible=true")
+    all_eligible: bool = False
+    feedback_mode: Optional[str] = None
+
+
+class GradeSubmissionRequest(BaseModel):
+    feedback_mode: Optional[str] = None
+
+
+class MarkChange(BaseModel):
+    question_id: str
+    criterion_index: int = Field(..., ge=0)
+    awarded_marks: float
+
+
+class MarksUpdateRequest(BaseModel):
+    changes: List[MarkChange] = Field(..., min_length=1)
+    reason: Optional[str] = Field(None, max_length=500)

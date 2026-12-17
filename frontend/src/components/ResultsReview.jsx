@@ -383,6 +383,7 @@ export default function ResultsReview({ assessments, result, onNewEvaluation }) 
                     <span className="record-meta">
                       {rec.assessment_title}
                       {rec.created_at ? `, ${new Date(rec.created_at).toLocaleDateString()}` : ''}
+                      {rec.evaluation_status === 'published' ? ' · Published' : rec.submission_id ? ' · Draft' : ''}
                     </span>
                   </span>
                   <span className={`record-score score-${scoreBand(pct)}`}>

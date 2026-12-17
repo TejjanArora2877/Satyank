@@ -28,7 +28,9 @@ class VectorStore:
         document_id: str,
         document_title: str,
         chunks: List[Dict[str, Any]],
-        embeddings: List[List[float]]
+        embeddings: List[List[float]],
+        owner_id: Optional[str] = None,
+        assessment_id: Optional[str] = None
     ):
         """Adds embedded chunks with metadata to the persistent ChromaDB collection."""
         if not chunks:
@@ -42,7 +44,9 @@ class VectorStore:
                 "document_id": document_id,
                 "document_title": document_title,
                 "page_number": c.get("page_number") if c.get("page_number") is not None else -1,
-                "chunk_index": c["chunk_index"]
+                "chunk_index": c["chunk_index"],
+                "owner_id": owner_id or "",
+                "assessment_id": assessment_id or ""
             }
             for c in chunks
         ]
@@ -62,7 +66,9 @@ class VectorStore:
         cls,
         query_embedding: List[float],
         top_k: int = 15,
-        doc_scope: Optional[List[str]] = None
+        doc_scope: Optional[List[str]] = None,
+        owner_id: Optional[str] = None,
+        assessment_id: Optional[str] = None
     ) -> List[Dict[str, Any]]:
         """Dense semantic search across institutional documents."""
         collection = cls.get_collection()
@@ -70,12 +76,22 @@ class VectorStore:
         if count == 0:
             return []
 
-        where_filter = None
+        filters = []
         if doc_scope and len(doc_scope) > 0 and "ALL" not in doc_scope:
             if len(doc_scope) == 1:
-                where_filter = {"document_id": doc_scope[0]}
+                filters.append({"document_id": doc_scope[0]})
             else:
-                where_filter = {"document_id": {"$in": doc_scope}}
+                filters.append({"document_id": {"$in": doc_scope}})
+        if owner_id:
+            filters.append({"owner_id": owner_id})
+        if assessment_id:
+            filters.append({"assessment_id": assessment_id})
+        if len(filters) == 1:
+            where_filter = filters[0]
+        elif len(filters) > 1:
+            where_filter = {"$and": filters}
+        else:
+            where_filter = None
 
         actual_k = min(top_k, count)
         query_args = {

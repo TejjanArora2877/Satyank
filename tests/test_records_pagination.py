@@ -33,8 +33,8 @@ def _insert_records(assessment_id, title, count, start=0):
                 """INSERT INTO grading_records (
                     id, assessment_id, assessment_title, submission_type, submission_filename,
                     student_text, total_score, max_score, percentage, requires_teacher_review,
-                    review_reasons, criterion_results, evidence_citations, provenance, created_at
-                ) VALUES (?, ?, ?, 'file', ?, ?, ?, 5.0, ?, ?, '[]', '[]', '[]', ?, ?)""",
+                    review_reasons, criterion_results, evidence_citations, provenance, created_at, owner_id
+                ) VALUES (?, ?, ?, 'file', ?, ?, ?, 5.0, ?, ?, '[]', '[]', '[]', ?, ?, 'test-teacher')""",
                 (
                     f"rec-{n:03d}", assessment_id, title, f"student_{n:03d}.txt",
                     f"answer {n}", n % 6, (n % 6) * 20.0, n % 2,

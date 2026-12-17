@@ -205,7 +205,7 @@ class BM25Service:
             return cls._stats
 
     @classmethod
-    def search(cls, query: str, top_k: int = 15, doc_scope: Optional[List[str]] = None) -> List[Dict[str, Any]]:
+    def search(cls, query: str, top_k: int = 15, doc_scope: Optional[List[str]] = None, owner_id: Optional[str] = None, assessment_id: Optional[str] = None) -> List[Dict[str, Any]]:
         query_tokens = cls.tokenize(query)
         if not query_tokens:
             return []
@@ -269,7 +269,7 @@ class BM25Service:
             details = {
                 r["doc_key"]: r for r in conn.execute(f"""
                     SELECT b.doc_key, b.chunk_id, b.document_id, d.title AS document_title,
-                           c.page_number, c.chunk_index, c.text
+                           d.owner_id, d.assessment_id, c.page_number, c.chunk_index, c.text
                     FROM bm25_docs b
                     JOIN document_chunks c ON c.id = b.chunk_id
                     JOIN documents d ON d.id = b.document_id
@@ -289,4 +289,6 @@ class BM25Service:
             }
             for doc_key, score_value in ranked
             if doc_key in details
+            and (not owner_id or details[doc_key]["owner_id"] == owner_id)
+            and (not assessment_id or details[doc_key]["assessment_id"] == assessment_id)
         ]

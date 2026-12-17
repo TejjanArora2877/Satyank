@@ -53,8 +53,8 @@ def _files(tmp_path, names):
 
 def test_job_is_stored_and_queued_jobs_report_position(tmp_path, no_worker):
     a = _assessment()
-    first = BatchManager.start_batch_job(a, _files(tmp_path, ["a.txt", "b.txt"]), str(tmp_path), "none")
-    second = BatchManager.start_batch_job(a, _files(tmp_path, ["c.txt"]), str(tmp_path), "none")
+    first = BatchManager.start_batch_job(a, _files(tmp_path, ["a.txt", "b.txt"]), str(tmp_path), "none", owner_id="test-teacher")
+    second = BatchManager.start_batch_job(a, _files(tmp_path, ["c.txt"]), str(tmp_path), "none", owner_id="test-teacher")
 
     assert first.status == "processing" and first.total_files == 2 and first.results == []
     assert first.queue_position == 0
@@ -68,7 +68,7 @@ def test_job_is_stored_and_queued_jobs_report_position(tmp_path, no_worker):
 
 def test_results_survive_restart_and_unfinished_batches_resume(tmp_path, no_worker):
     a = _assessment()
-    job = BatchManager.start_batch_job(a, _files(tmp_path, ["a.txt", "b.txt"]), str(tmp_path), "none")
+    job = BatchManager.start_batch_job(a, _files(tmp_path, ["a.txt", "b.txt"]), str(tmp_path), "none", owner_id="test-teacher")
     BatchManager._finish_item(job.batch_id, 0, BatchItemResult(
         filename="a.txt", status="completed", total_score=4.0, max_score=5.0, percentage=80.0
     ))
@@ -86,7 +86,7 @@ def test_results_survive_restart_and_unfinished_batches_resume(tmp_path, no_work
 
 def test_worker_marks_missing_files_failed_and_csv_still_exports(tmp_path, no_worker):
     a = _assessment()
-    job = BatchManager.start_batch_job(a, _files(tmp_path, ["gone1.txt", "gone2.txt"]), str(tmp_path / "x"), "none")
+    job = BatchManager.start_batch_job(a, _files(tmp_path, ["gone1.txt", "gone2.txt"]), str(tmp_path / "x"), "none", owner_id="test-teacher")
 
     BatchManager.process_batch_worker(job.batch_id)
 
@@ -103,7 +103,7 @@ def test_worker_marks_missing_files_failed_and_csv_still_exports(tmp_path, no_wo
 
 def test_batch_fails_cleanly_if_assessment_was_deleted(tmp_path, no_worker):
     a = _assessment()
-    job = BatchManager.start_batch_job(a, _files(tmp_path, ["a.txt"]), str(tmp_path), "none")
+    job = BatchManager.start_batch_job(a, _files(tmp_path, ["a.txt"]), str(tmp_path), "none", owner_id="test-teacher")
     assert client.delete(f"/assessments/{a.id}").status_code == 200
 
     BatchManager.process_batch_worker(job.batch_id)
@@ -116,8 +116,8 @@ def test_batch_fails_cleanly_if_assessment_was_deleted(tmp_path, no_worker):
 
 def test_list_batches_newest_first_without_results(tmp_path, no_worker):
     a = _assessment()
-    older = BatchManager.start_batch_job(a, _files(tmp_path, ["a.txt"]), str(tmp_path), "none")
-    newer = BatchManager.start_batch_job(a, _files(tmp_path, ["b.txt"]), str(tmp_path), "none")
+    older = BatchManager.start_batch_job(a, _files(tmp_path, ["a.txt"]), str(tmp_path), "none", owner_id="test-teacher")
+    newer = BatchManager.start_batch_job(a, _files(tmp_path, ["b.txt"]), str(tmp_path), "none", owner_id="test-teacher")
 
     batches = client.get("/grading/batches?limit=5").json()["batches"]
     assert [b["batch_id"] for b in batches] == [newer.batch_id, older.batch_id]
@@ -154,7 +154,7 @@ def test_record_and_item_status_are_saved_together(tmp_path, no_worker, monkeypa
     _fake_grading(monkeypatch)
     a = _assessment()
     (tmp_path / "a.txt").write_text("A hash function maps data to a fixed-size string.", encoding="utf-8")
-    job = BatchManager.start_batch_job(a, _files(tmp_path, ["a.txt"]), str(tmp_path / "x"), "none")
+    job = BatchManager.start_batch_job(a, _files(tmp_path, ["a.txt"]), str(tmp_path / "x"), "none", owner_id="test-teacher")
 
     original = BatchManager._finish_item.__func__
 

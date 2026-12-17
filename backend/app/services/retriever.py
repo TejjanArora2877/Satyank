@@ -25,7 +25,9 @@ class HybridRetriever:
         query: str,
         top_k: int = 4,
         doc_scope: Optional[List[str]] = None,
-        candidate_pool_size: int = 15
+        candidate_pool_size: int = 15,
+        owner_id: Optional[str] = None,
+        assessment_id: Optional[str] = None
     ) -> List[EvidenceCitation]:
         """
         Executes the full RAG Retrieval & Evidence Selection Pipeline:
@@ -43,7 +45,9 @@ class HybridRetriever:
             query.strip(),
             top_k,
             tuple(sorted(doc_scope)) if doc_scope else None,
-            candidate_pool_size
+            candidate_pool_size,
+            owner_id,
+            assessment_id
         )
         cached = cls._cache.get(cache_key)
         if cached is not None:
@@ -56,14 +60,18 @@ class HybridRetriever:
         dense_results = VectorStore.search(
             query_embedding=query_embedding,
             top_k=candidate_pool_size,
-            doc_scope=doc_scope
+            doc_scope=doc_scope,
+            owner_id=owner_id,
+            assessment_id=assessment_id
         )
 
         # 2. Lexical Retrieval (BM25)
         lexical_results = BM25Service.search(
             query=query,
             top_k=candidate_pool_size,
-            doc_scope=doc_scope
+            doc_scope=doc_scope,
+            owner_id=owner_id,
+            assessment_id=assessment_id
         )
 
         # If both empty, return empty list

@@ -4,7 +4,7 @@ import logging
 from collections import defaultdict
 from datetime import datetime, timezone
 from typing import List
-from fastapi import APIRouter, HTTPException, UploadFile, File, status
+from fastapi import APIRouter, HTTPException, UploadFile, File, status, Depends
 from backend.app.database import get_db
 from backend.app.models import (
     AssessmentCreate,
@@ -18,6 +18,8 @@ from backend.app.services.assessment_parser import AssessmentDocumentParser
 from backend.app.config import settings
 from backend.app.errors import public_error_message
 from backend.app.uploads import read_upload_limited, mb_to_bytes
+from backend.app.auth import UserRole, require_role, require_csrf
+import sqlite3
 
 logger = logging.getLogger(__name__)
 
@@ -79,6 +81,9 @@ def _build_assessment(a_row, c_rows, q_rows) -> AssessmentResponse:
         doc_scope=a_row["doc_scope"],
         criteria=criteria,
         questions=questions,
+        owner_id=a_row["owner_id"] if "owner_id" in a_row.keys() else None,
+        status=a_row["status"] if "status" in a_row.keys() else "active",
+        deadline=a_row["deadline"] if "deadline" in a_row.keys() else None,
         created_at=a_row["created_at"],
         updated_at=a_row["updated_at"]
     )
@@ -104,8 +109,36 @@ def _fetch_assessment_by_id(assessment_id: str) -> AssessmentResponse:
         q_rows = cursor.fetchall()
     return _build_assessment(a_row, c_rows, q_rows)
 
+def _student_view(a: AssessmentResponse) -> AssessmentResponse:
+    """What a student may see of an assessment: questions and marks, never the model answers or rubric details."""
+    def crit(c: RubricCriterionResponse) -> RubricCriterionResponse:
+        return c.model_copy(update={"description": ""})
+    return a.model_copy(update={
+        "model_answer": "",
+        "doc_scope": "ALL",
+        "owner_id": None,
+        "criteria": [crit(c) for c in a.criteria],
+        "questions": [
+            q.model_copy(update={"model_answer": None, "criteria": [crit(c) for c in q.criteria]})
+            for q in (a.questions or [])
+        ],
+    })
+
+
+def _require_assessment_access(assessment_id: str, current: dict):
+    with get_db() as conn:
+        row = conn.execute("SELECT * FROM assessments WHERE id = ?", (assessment_id,)).fetchone()
+    if not row:
+        raise HTTPException(status_code=404, detail="Assessment not found")
+    if current["role"] == UserRole.TEACHER.value:
+        if row["owner_id"] != current["user_id"]:
+            raise HTTPException(status_code=404, detail="Assessment not found")
+    elif row["status"] != "active":
+        raise HTTPException(status_code=404, detail="Assessment not found")
+    return row
+
 @router.post("", response_model=AssessmentResponse, status_code=status.HTTP_201_CREATED)
-def create_assessment(data: AssessmentCreate):
+def create_assessment(data: AssessmentCreate, current=Depends(require_csrf), teacher=Depends(require_role(UserRole.TEACHER))):
     if not data.title.strip():
         raise HTTPException(status_code=400, detail="Assessment title is required.")
 
@@ -143,8 +176,8 @@ def create_assessment(data: AssessmentCreate):
         with get_db() as conn:
             conn.execute("""
                 INSERT INTO assessments (
-                    id, title, question, model_answer, total_marks, doc_scope, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    id, title, question, model_answer, total_marks, doc_scope, owner_id, status, deadline, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """, (
                 assessment_id,
                 data.title.strip(),
@@ -152,6 +185,9 @@ def create_assessment(data: AssessmentCreate):
                 primary_model_answer,
                 total_marks,
                 data.doc_scope.strip() if data.doc_scope else "ALL",
+                teacher["user_id"],
+                data.status if data.status in ("draft", "active") else "active",
+                data.deadline,
                 now_iso,
                 now_iso
             ))
@@ -207,8 +243,8 @@ def create_assessment(data: AssessmentCreate):
         with get_db() as conn:
             conn.execute("""
                 INSERT INTO assessments (
-                    id, title, question, model_answer, total_marks, doc_scope, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    id, title, question, model_answer, total_marks, doc_scope, owner_id, status, deadline, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """, (
                 assessment_id,
                 data.title.strip(),
@@ -216,6 +252,9 @@ def create_assessment(data: AssessmentCreate):
                 data.model_answer.strip(),
                 total_marks,
                 data.doc_scope.strip() if data.doc_scope else "ALL",
+                teacher["user_id"],
+                data.status if data.status in ("draft", "active") else "active",
+                data.deadline,
                 now_iso,
                 now_iso
             ))
@@ -252,11 +291,13 @@ def create_assessment(data: AssessmentCreate):
     return _fetch_assessment_by_id(assessment_id)
 
 @router.get("", response_model=AssessmentListResponse)
-def list_assessments():
-    # Three queries in total, instead of three per assessment
+def list_assessments(current=Depends(require_role(UserRole.TEACHER, UserRole.STUDENT))):
     with get_db() as conn:
         cursor = conn.cursor()
-        cursor.execute("SELECT * FROM assessments ORDER BY created_at DESC")
+        if current["role"] == UserRole.TEACHER.value:
+            cursor.execute("SELECT * FROM assessments WHERE owner_id = ? ORDER BY created_at DESC", (current["user_id"],))
+        else:
+            cursor.execute("SELECT * FROM assessments WHERE status = 'active' ORDER BY created_at DESC")
         a_rows = cursor.fetchall()
         cursor.execute("SELECT * FROM rubric_criteria ORDER BY assessment_id, order_index ASC")
         c_rows = cursor.fetchall()
@@ -274,14 +315,19 @@ def list_assessments():
         _build_assessment(a, crits_by_assessment[a["id"]], questions_by_assessment[a["id"]])
         for a in a_rows
     ]
+    if current["role"] != UserRole.TEACHER.value:
+        assessments = [_student_view(a) for a in assessments]
     return AssessmentListResponse(assessments=assessments, total=len(assessments))
 
 @router.get("/{assessment_id}", response_model=AssessmentResponse)
-def get_assessment(assessment_id: str):
-    return _fetch_assessment_by_id(assessment_id)
+def get_assessment(assessment_id: str, current=Depends(require_role(UserRole.TEACHER, UserRole.STUDENT))):
+    _require_assessment_access(assessment_id, current)
+    assessment = _fetch_assessment_by_id(assessment_id)
+    return assessment if current["role"] == UserRole.TEACHER.value else _student_view(assessment)
 
 @router.put("/{assessment_id}", response_model=AssessmentResponse)
-def update_assessment(assessment_id: str, data: AssessmentUpdate):
+def update_assessment(assessment_id: str, data: AssessmentUpdate, current=Depends(require_csrf), teacher=Depends(require_role(UserRole.TEACHER))):
+    _require_assessment_access(assessment_id, teacher)
     # Check exists
     _fetch_assessment_by_id(assessment_id)
 
@@ -326,6 +372,8 @@ def update_assessment(assessment_id: str, data: AssessmentUpdate):
                     model_answer = ?,
                     total_marks = ?,
                     doc_scope = ?,
+                    status = ?,
+                    deadline = ?,
                     updated_at = ?
                 WHERE id = ?
             """, (
@@ -334,6 +382,8 @@ def update_assessment(assessment_id: str, data: AssessmentUpdate):
                 primary_model_answer,
                 total_marks,
                 data.doc_scope.strip() if data.doc_scope else "ALL",
+                data.status if data.status in ["active", "draft"] else "active",
+                data.deadline,
                 now_iso,
                 assessment_id
             ))
@@ -396,6 +446,8 @@ def update_assessment(assessment_id: str, data: AssessmentUpdate):
                     model_answer = ?,
                     total_marks = ?,
                     doc_scope = ?,
+                    status = ?,
+                    deadline = ?,
                     updated_at = ?
                 WHERE id = ?
             """, (
@@ -404,6 +456,8 @@ def update_assessment(assessment_id: str, data: AssessmentUpdate):
                 data.model_answer.strip(),
                 total_marks,
                 data.doc_scope.strip() if data.doc_scope else "ALL",
+                data.status if data.status in ["active", "draft"] else "active",
+                data.deadline,
                 now_iso,
                 assessment_id
             ))
@@ -443,7 +497,8 @@ def update_assessment(assessment_id: str, data: AssessmentUpdate):
     return _fetch_assessment_by_id(assessment_id)
 
 @router.delete("/{assessment_id}", status_code=status.HTTP_200_OK)
-def delete_assessment(assessment_id: str):
+def delete_assessment(assessment_id: str, current=Depends(require_csrf), teacher=Depends(require_role(UserRole.TEACHER))):
+    _require_assessment_access(assessment_id, teacher)
     with get_db() as conn:
         cursor = conn.cursor()
         cursor.execute("SELECT title FROM assessments WHERE id = ?", (assessment_id,))
@@ -459,7 +514,7 @@ def delete_assessment(assessment_id: str):
 
 
 @router.post("/parse-document", status_code=status.HTTP_200_OK)
-def parse_assessment_document(file: UploadFile = File(...)):
+def parse_assessment_document(file: UploadFile = File(...), current=Depends(require_csrf), teacher=Depends(require_role(UserRole.TEACHER))):
     """
     Parses an uploaded question paper or rubric document (.pdf, .docx, .txt, .md),
     linearizing tables and extracting assessment title, questions, model answers,

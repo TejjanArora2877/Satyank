@@ -51,6 +51,15 @@ class Settings(BaseSettings):
     # Feedback Generation Strategy: "hybrid" (deterministic for full/zero marks, LLM for partial/contradictions) or "llm" (all LLM)
     FEEDBACK_MODE: str = "hybrid"
 
+    # Authentication
+    JWT_SECRET: str = "change-this-secret-in-production"
+    ACCESS_TOKEN_MINUTES: int = 15
+    REFRESH_TOKEN_DAYS: int = 14
+    AUTH_COOKIE_SECURE: bool = False
+    AUTH_COOKIE_SAMESITE: str = "lax"
+    AUTH_LOGIN_MAX_ATTEMPTS: int = 10
+    AUTH_LOGIN_WINDOW_MINUTES: int = 15
+
     @field_validator("DATA_DIR", "SQLITE_DB_PATH", "CHROMA_PERSIST_DIR", "BM25_PERSIST_DIR", "UPLOADS_DIR", mode="after")
     @classmethod
     def enforce_project_rooted_paths(cls, v: Path) -> Path:
@@ -65,8 +74,42 @@ class Settings(BaseSettings):
         "extra": "ignore"
     }
 
+DEFAULT_JWT_SECRET = "change-this-secret-in-production"
+
 settings = Settings()
 
 # Ensure directories exist
 for path in [settings.DATA_DIR, settings.CHROMA_PERSIST_DIR, settings.BM25_PERSIST_DIR, settings.UPLOADS_DIR]:
     path.mkdir(parents=True, exist_ok=True)
+
+
+def _load_or_create_jwt_secret() -> str:
+    """
+    The built-in default secret is public (it is in the source), so anyone could sign a
+    teacher token with it. Without JWT_SECRET in the environment, a random secret is
+    generated once and kept in DATA_DIR/.jwt_secret, so sessions survive restarts.
+    """
+    import logging
+    import os
+    import secrets as _secrets
+
+    secret_file = settings.DATA_DIR / ".jwt_secret"
+    try:
+        existing = secret_file.read_text(encoding="utf-8").strip()
+        if len(existing) >= 32:
+            return existing
+    except FileNotFoundError:
+        pass
+    value = _secrets.token_urlsafe(64)
+    fd = os.open(str(secret_file), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        fh.write(value)
+    logging.getLogger(__name__).warning(
+        "JWT_SECRET is not set; generated a random signing secret in %s. "
+        "Set JWT_SECRET in .env to manage it yourself.", secret_file
+    )
+    return value
+
+
+if not settings.JWT_SECRET or settings.JWT_SECRET == DEFAULT_JWT_SECRET or len(settings.JWT_SECRET) < 32:
+    settings.JWT_SECRET = _load_or_create_jwt_secret()

@@ -329,7 +329,7 @@ export default function GradeSubmissions({
     <div>
       <PageHeader
         title="Grade answers"
-        subtitle="Grade one answer, or a ZIP of up to 50 answers, against an assessment’s rubric."
+        subtitle="Try the rubric on a pasted or uploaded answer, or grade a ZIP of scanned copies mapped to student submissions."
       />
 
       {error && <Alert tone="danger">{error}</Alert>}
@@ -413,8 +413,11 @@ export default function GradeSubmissions({
                       disabled={grading}
                       icon={FileArchive}
                       title="Drop a ZIP file here or browse"
-                      hint="Up to 50 files and 50 MB unpacked. PDF, DOCX and TXT inside; system files such as __MACOSX are ignored."
+                      hint="Up to 50 files and 50 MB unpacked. Name each PDF, DOCX or TXT after the student's submission ID (e.g. 1f0c…e7.pdf), copied from Student submissions. Other files are reported, not graded."
                     />
+                    <p className="form-hint">
+                      To grade answers students already submitted, use Student submissions: no ZIP is needed.
+                    </p>
                   </div>
                   <div className="submit-row">
                     <button type="submit" className="btn btn-primary" disabled={grading || !batchZipFile || !selectedAssessmentId}>
@@ -481,7 +484,7 @@ export default function GradeSubmissions({
             <div className="stat-grid">
               <StatTile label="Files" value={batchJob.total_files} />
               <StatTile label="Graded" value={batchJob.completed} tone="pass" />
-              <StatTile label="Skipped (empty)" value={batchJob.skipped} tone={batchJob.skipped ? 'warn' : undefined} />
+              <StatTile label="Skipped" value={batchJob.skipped} tone={batchJob.skipped ? 'warn' : undefined} />
               <StatTile label="Failed" value={batchJob.failed} tone={batchJob.failed ? 'fail' : undefined} />
               <StatTile
                 label="Time taken"
@@ -523,7 +526,7 @@ export default function GradeSubmissions({
                             <StatusIcon item={item} />
                           </span>
                           <span className="record-text">
-                            <span className="record-name">{item.filename}</span>
+                            <span className="record-name">{item.student_name ? `${item.student_name} · ${item.filename}` : item.filename}</span>
                             <span className="record-meta">
                               {done
                                 ? item.requires_teacher_review ? 'Needs review' : 'Graded'
