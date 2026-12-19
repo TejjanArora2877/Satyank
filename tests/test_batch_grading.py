@@ -12,6 +12,16 @@ from backend.app.services.llm_feedback import LLMFeedbackService
 
 client = TestClient(app)
 
+
+def _submission_ids(assessment_id, answers):
+    """One student submission per answer; ZIP entries are named after these submission ids."""
+    from submission_helpers import make_user, submit_file
+    ids = {}
+    for n, (key, text) in enumerate(answers.items()):
+        student = make_user(f"zip-student-{n}", "student", f"Student {n}")
+        ids[key] = submit_file(client, student, assessment_id, f"{key}.txt", text.encode("utf-8") or b" ", "text/plain")
+    return ids
+
 @pytest.fixture(autouse=True)
 def setup_database():
     init_db()
@@ -138,11 +148,13 @@ def test_batch_zip_execution_and_isolation(sample_assessment, monkeypatch):
     student_empty = "   "  # Whitespace only
     macos_metadata = "Macintosh metadata"
 
+    ids = _submission_ids(aid, {"student_1": student_1, "student_2": student_2, "student_empty": student_empty})
+    names = {key: f"{sid}.txt" for key, sid in ids.items()}
     zip_bytes = create_zip_in_memory({
-        "student_1.txt": student_1,
-        "student_2.txt": student_2,
-        "student_empty.txt": student_empty,
-        "__MACOSX/._student_1.txt": macos_metadata,
+        names["student_1"]: student_1,
+        names["student_2"]: student_2,
+        names["student_empty"]: student_empty,
+        f"__MACOSX/._{names['student_1']}": macos_metadata,
         ".DS_Store": "system junk"
     })
 
@@ -187,18 +199,18 @@ def test_batch_zip_execution_and_isolation(sample_assessment, monkeypatch):
     results_by_name = {r["filename"]: r for r in final_job["results"]}
 
     # Student 1: High quality
-    r1 = results_by_name["student_1.txt"]
+    r1 = results_by_name[names["student_1"]]
     assert r1["status"] == "completed"
     assert r1["total_score"] > 6.0
     assert len(r1["criterion_breakdown"]) == 3
 
     # Student 2: Partial
-    r2 = results_by_name["student_2.txt"]
+    r2 = results_by_name[names["student_2"]]
     assert r2["status"] == "completed"
     assert r2["total_score"] < r1["total_score"]
 
     # Student Empty: Skipped
-    r3 = results_by_name["student_empty.txt"]
+    r3 = results_by_name[names["student_empty"]]
     assert r3["status"] == "skipped"
     assert "empty or contains no readable text" in r3["error_message"].lower()
 
@@ -225,9 +237,8 @@ def test_batch_zip_execution_and_isolation(sample_assessment, monkeypatch):
     assert "Algorithm Mechanism (Awarded)" in header
     assert "Time Quantum (Awarded)" in header
     assert "Duration (s)" in header
-    assert "student_1.txt" in csv_res.text
-    assert "student_2.txt" in csv_res.text
-    assert "student_empty.txt" in csv_res.text
+    for name in names.values():
+        assert name in csv_res.text
 
 
 def test_individual_vs_batch_parity_and_isolation(sample_assessment, monkeypatch):
@@ -275,11 +286,10 @@ def test_individual_vs_batch_parity_and_isolation(sample_assessment, monkeypatch
     indiv_partial = indiv_partial_res.json()
 
     # 2. Run batch evaluation with identical answers and an empty file
-    zip_bytes = create_zip_in_memory({
-        "student_high.txt": ans_high,
-        "student_partial.txt": ans_partial,
-        "empty_doc.txt": ans_empty
-    })
+    ids = _submission_ids(aid, {"student_high": ans_high, "student_partial": ans_partial, "empty_doc": ans_empty})
+    names = {key: f"{sid}.txt" for key, sid in ids.items()}
+    zip_bytes = create_zip_in_memory({names[key]: text for key, text in (
+        ("student_high", ans_high), ("student_partial", ans_partial), ("empty_doc", ans_empty))})
 
     batch_post_res = client.post(
         "/grading/batch-zip",
@@ -310,7 +320,7 @@ def test_individual_vs_batch_parity_and_isolation(sample_assessment, monkeypatch
     batch_results = {r["filename"]: r for r in final_job["results"]}
 
     # Verify strict parity for student_high.txt
-    b_high = batch_results["student_high.txt"]
+    b_high = batch_results[names["student_high"]]
     assert b_high["status"] == "completed"
     assert b_high["total_score"] == indiv_high["total_score"], f"Total score mismatch: {b_high['total_score']} vs {indiv_high['total_score']}"
     assert b_high["percentage"] == indiv_high["percentage"]
@@ -323,7 +333,7 @@ def test_individual_vs_batch_parity_and_isolation(sample_assessment, monkeypatch
         assert b_crit["contradictions_detected"] == i_crit["contradictions_detected"]
 
     # Verify strict parity for student_partial.txt
-    b_part = batch_results["student_partial.txt"]
+    b_part = batch_results[names["student_partial"]]
     assert b_part["status"] == "completed"
     assert b_part["total_score"] == indiv_partial["total_score"], f"Total score mismatch: {b_part['total_score']} vs {indiv_partial['total_score']}"
     assert b_part["percentage"] == indiv_partial["percentage"]
@@ -336,7 +346,7 @@ def test_individual_vs_batch_parity_and_isolation(sample_assessment, monkeypatch
         assert b_crit["contradictions_detected"] == i_crit["contradictions_detected"]
 
     # Verify empty file was safely skipped without fabricated marks
-    b_empty = batch_results["empty_doc.txt"]
+    b_empty = batch_results[names["empty_doc"]]
     assert b_empty["status"] == "skipped"
     assert b_empty["total_score"] is None
     assert b_empty["max_score"] is None

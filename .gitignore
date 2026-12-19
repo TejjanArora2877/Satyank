@@ -23,6 +23,11 @@ backend/data/bm25/*
 *.db
 *.sqlite3
 
+# Packaged backend and Tauri build output
+/backend/build/
+/backend/dist/
+/src-tauri/target/
+
 # Node / Frontend
 node_modules/
 frontend/node_modules/

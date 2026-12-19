@@ -3,7 +3,7 @@ import uuid
 import logging
 from datetime import datetime, timezone
 from typing import Optional
-from fastapi import APIRouter, UploadFile, File, Form, HTTPException, status
+from fastapi import APIRouter, UploadFile, File, Form, HTTPException, status, Depends
 from backend.app.config import settings
 from backend.app.errors import UserFacingError, public_error_message
 from backend.app.uploads import save_upload_limited, mb_to_bytes
@@ -15,6 +15,7 @@ from backend.app.services.models_loader import ModelsLoader
 from backend.app.services.vector_store import VectorStore
 from backend.app.services.bm25_index import BM25Service
 from backend.app.services.retriever import HybridRetriever
+from backend.app.auth import UserRole, require_role, require_csrf
 
 logger = logging.getLogger(__name__)
 
@@ -34,7 +35,10 @@ def _remove_file(file_path: Optional[str]):
 def upload_document(
     file: UploadFile = File(...),
     title: str = Form(...),
-    doc_type: str = Form(...)
+    doc_type: str = Form(...),
+    assessment_id: Optional[str] = Form(None),
+    current=Depends(require_csrf),
+    teacher=Depends(require_role(UserRole.TEACHER)),
 ):
     if not title or not title.strip():
         raise HTTPException(status_code=400, detail="Document title cannot be empty.")
@@ -73,9 +77,9 @@ def upload_document(
         conn.execute("""
             INSERT INTO documents (
                 id, title, doc_type, filename, file_path, file_size,
-                total_pages, total_chunks, status, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        """, (doc_id, title.strip(), doc_type.strip(), clean_filename, file_path, file_size, None, 0, "processing", now_iso))
+                total_pages, total_chunks, status, owner_id, assessment_id, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """, (doc_id, title.strip(), doc_type.strip(), clean_filename, file_path, file_size, None, 0, "processing", teacher["user_id"], assessment_id, now_iso))
 
     # Process and index document
     try:
@@ -108,7 +112,9 @@ def upload_document(
             document_id=doc_id,
             document_title=title.strip(),
             chunks=chunks,
-            embeddings=embeddings
+            embeddings=embeddings,
+            owner_id=teacher["user_id"],
+            assessment_id=assessment_id
         )
 
         # 5. BM25 Lexical Indexing
@@ -178,10 +184,10 @@ def upload_document(
         )
 
 @router.get("", response_model=DocumentListResponse)
-def list_documents():
+def list_documents(teacher=Depends(require_role(UserRole.TEACHER))):
     with get_db() as conn:
         cursor = conn.cursor()
-        cursor.execute("SELECT * FROM documents ORDER BY created_at DESC")
+        cursor.execute("SELECT * FROM documents WHERE owner_id = ? ORDER BY created_at DESC", (teacher["user_id"],))
         rows = cursor.fetchall()
         docs = [
             DocumentResponse(
@@ -202,10 +208,10 @@ def list_documents():
         return DocumentListResponse(documents=docs, total=len(docs))
 
 @router.get("/{doc_id}/status", response_model=DocumentResponse)
-def get_document_status(doc_id: str):
+def get_document_status(doc_id: str, teacher=Depends(require_role(UserRole.TEACHER))):
     with get_db() as conn:
         cursor = conn.cursor()
-        cursor.execute("SELECT * FROM documents WHERE id = ?", (doc_id,))
+        cursor.execute("SELECT * FROM documents WHERE id = ? AND owner_id = ?", (doc_id, teacher["user_id"]))
         r = cursor.fetchone()
         if not r:
             raise HTTPException(status_code=404, detail="Document not found.")
@@ -224,10 +230,10 @@ def get_document_status(doc_id: str):
         )
 
 @router.delete("/{doc_id}", status_code=status.HTTP_200_OK)
-def delete_document(doc_id: str):
+def delete_document(doc_id: str, current=Depends(require_csrf), teacher=Depends(require_role(UserRole.TEACHER))):
     with get_db() as conn:
         cursor = conn.cursor()
-        cursor.execute("SELECT * FROM documents WHERE id = ?", (doc_id,))
+        cursor.execute("SELECT * FROM documents WHERE id = ? AND owner_id = ?", (doc_id, teacher["user_id"]))
         doc = cursor.fetchone()
     if not doc:
         raise HTTPException(status_code=404, detail="Document not found.")

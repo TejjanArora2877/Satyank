@@ -1,5 +1,6 @@
 import React from 'react';
-import { BookCopy, ChartColumn, ClipboardList, Menu, PenLine, ChevronRight } from 'lucide-react';
+import { BookCopy, ChartColumn, ClipboardList, Inbox, Menu, PenLine, ChevronRight, LogOut } from 'lucide-react';
+import BrandLogo from './BrandLogo';
 
 // Grouped in the order a teacher works: set up once, then grade and review.
 export const NAV_GROUPS = [
@@ -13,6 +14,7 @@ export const NAV_GROUPS = [
   {
     label: 'Grading',
     items: [
+      { id: 'submissions', label: 'Student submissions', icon: Inbox },
       { id: 'grade', label: 'Grade answers', icon: PenLine },
       { id: 'results', label: 'Results & review', icon: ChartColumn },
     ],
@@ -39,7 +41,7 @@ export function BrandMark() {
   );
 }
 
-export default function Sidebar({ activeSection, onSelectSection, healthStatus, open, onClose }) {
+export default function Sidebar({ activeSection, onSelectSection, healthStatus, open, onClose, user, onLogout }) {
   const health = healthOf(healthStatus);
 
   return (
@@ -47,7 +49,7 @@ export default function Sidebar({ activeSection, onSelectSection, healthStatus, 
       <div className={`sidebar-scrim${open ? ' open' : ''}`} onClick={onClose} aria-hidden="true" />
       <aside className={`sidebar${open ? ' open' : ''}`} id="app-sidebar" aria-label="Main">
         <div className="sidebar-brand">
-          <BrandMark />
+          <BrandLogo compact />
           <div>
             <div className="brand-name">Satyank</div>
             <div className="brand-sub">Explainable grading</div>
@@ -78,6 +80,13 @@ export default function Sidebar({ activeSection, onSelectSection, healthStatus, 
         </nav>
 
         <div className="sidebar-footer">
+          {user && (
+            <div className="profile-card">
+              <div className="profile-avatar" aria-hidden="true">{(user.full_name || user.email || 'U').trim().charAt(0).toUpperCase()}</div>
+              <div className="profile-meta"><strong>{user.full_name}</strong><span className="profile-role">{user.role}</span></div>
+              <button type="button" className="profile-logout" onClick={onLogout} title="Logout" aria-label="Logout"><LogOut size={16} aria-hidden="true" /></button>
+            </div>
+          )}
           <div className="system-status" role="status">
             <span className={`status-dot ${health.dot}`} aria-hidden="true" />
             <span>{health.text}</span>

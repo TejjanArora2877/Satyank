@@ -286,9 +286,217 @@ def _m0002_bm25_tables(conn: sqlite3.Connection):
     conn.execute("CREATE INDEX idx_bm25_postings_doc ON bm25_postings(doc_key);")
 
 
+# ---------------------------------------------------------------------------
+# Migration 3: users, refresh sessions, ownership and audit records
+# ---------------------------------------------------------------------------
+
+def _m0003_auth_and_resource_ownership(conn: sqlite3.Connection):
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS users (
+            id TEXT PRIMARY KEY,
+            full_name TEXT NOT NULL,
+            email TEXT NOT NULL UNIQUE,
+            password_hash TEXT NOT NULL,
+            role TEXT NOT NULL CHECK(role IN ('teacher', 'student')),
+            is_active INTEGER NOT NULL DEFAULT 1,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+    """)
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_users_role ON users(role);")
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS teacher_profiles (
+            id TEXT PRIMARY KEY,
+            user_id TEXT NOT NULL UNIQUE,
+            department TEXT,
+            additional_profile TEXT,
+            FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+        );
+    """)
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS student_profiles (
+            id TEXT PRIMARY KEY,
+            user_id TEXT NOT NULL UNIQUE,
+            enrollment_number TEXT,
+            department TEXT,
+            additional_profile TEXT,
+            FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+        );
+    """)
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS refresh_sessions (
+            id TEXT PRIMARY KEY,
+            user_id TEXT NOT NULL,
+            hashed_refresh_token TEXT NOT NULL UNIQUE,
+            expires_at TEXT NOT NULL,
+            revoked_at TEXT,
+            replaced_by TEXT,
+            created_at TEXT NOT NULL,
+            FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+        );
+    """)
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_refresh_user ON refresh_sessions(user_id, revoked_at);")
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS auth_attempts (
+            id TEXT PRIMARY KEY,
+            email TEXT NOT NULL,
+            ip_address TEXT,
+            succeeded INTEGER NOT NULL DEFAULT 0,
+            attempted_at TEXT NOT NULL
+        );
+    """)
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_auth_attempt_email ON auth_attempts(email, attempted_at);")
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS security_audit_log (
+            id TEXT PRIMARY KEY,
+            user_id TEXT,
+            event TEXT NOT NULL,
+            resource_type TEXT,
+            resource_id TEXT,
+            ip_address TEXT,
+            created_at TEXT NOT NULL
+        );
+    """)
+
+    for table in ("documents", "assessments", "grading_records", "batch_jobs"):
+        cols = _columns(conn, table)
+        if "owner_id" not in cols:
+            conn.execute(f"ALTER TABLE {table} ADD COLUMN owner_id TEXT")
+    if "assessment_id" not in _columns(conn, "documents"):
+        conn.execute("ALTER TABLE documents ADD COLUMN assessment_id TEXT")
+    if "status" not in _columns(conn, "assessments"):
+        conn.execute("ALTER TABLE assessments ADD COLUMN status TEXT NOT NULL DEFAULT 'active'")
+    if "deadline" not in _columns(conn, "assessments"):
+        conn.execute("ALTER TABLE assessments ADD COLUMN deadline TEXT")
+
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_documents_owner ON documents(owner_id);")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_assessments_owner ON assessments(owner_id);")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_records_owner ON grading_records(owner_id);")
+
+
+# ---------------------------------------------------------------------------
+# Migration 4: submissions and evaluation publication workflow
+# ---------------------------------------------------------------------------
+
+def _m0004_submissions_and_results(conn: sqlite3.Connection):
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS submissions (
+            id TEXT PRIMARY KEY,
+            assessment_id TEXT NOT NULL,
+            student_id TEXT NOT NULL,
+            file_reference TEXT,
+            submission_status TEXT NOT NULL DEFAULT 'submitted',
+            submitted_at TEXT NOT NULL,
+            FOREIGN KEY (assessment_id) REFERENCES assessments(id) ON DELETE CASCADE,
+            FOREIGN KEY (student_id) REFERENCES users(id) ON DELETE CASCADE
+        );
+    """)
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_submissions_assessment ON submissions(assessment_id);")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_submissions_student ON submissions(student_id);")
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS evaluation_results (
+            id TEXT PRIMARY KEY,
+            submission_id TEXT NOT NULL UNIQUE,
+            grading_record_id TEXT,
+            total_marks REAL,
+            feedback TEXT,
+            evaluation_status TEXT NOT NULL DEFAULT 'draft',
+            published_at TEXT,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            FOREIGN KEY (submission_id) REFERENCES submissions(id) ON DELETE CASCADE,
+            FOREIGN KEY (grading_record_id) REFERENCES grading_records(id) ON DELETE SET NULL
+        );
+    """)
+
+    cols = _columns(conn, "grading_records")
+    for column, definition in (
+        ("student_id", "TEXT"),
+        ("submission_id", "TEXT"),
+        ("teacher_id", "TEXT"),
+        ("evaluation_status", "TEXT NOT NULL DEFAULT 'draft'"),
+        ("published_at", "TEXT"),
+    ):
+        if column not in cols:
+            conn.execute(f"ALTER TABLE grading_records ADD COLUMN {column} {definition}")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_records_student ON grading_records(student_id);")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_records_teacher ON grading_records(teacher_id);")
+
+
+# ---------------------------------------------------------------------------
+# Migration 5: one answer per student per assessment
+# ---------------------------------------------------------------------------
+
+def _m0005_single_submission_per_assignment(conn: sqlite3.Connection):
+    conn.execute("""
+        DELETE FROM submissions
+        WHERE id IN (
+            SELECT id
+            FROM (
+                SELECT id,
+                       ROW_NUMBER() OVER (
+                           PARTITION BY assessment_id, student_id
+                           ORDER BY submitted_at DESC, rowid DESC
+                       ) AS submission_rank
+                FROM submissions
+            )
+            WHERE submission_rank > 1
+        )
+    """)
+    conn.execute("""
+        CREATE UNIQUE INDEX IF NOT EXISTS ux_submissions_student_assessment
+        ON submissions(student_id, assessment_id)
+    """)
+
+
+# ---------------------------------------------------------------------------
+# Migration 6: grading lifecycle of submissions
+# ---------------------------------------------------------------------------
+
+def _m0006_submission_grading_lifecycle(conn: sqlite3.Connection):
+    # submissions.submission_status now follows the grading lifecycle:
+    #   submitted -> queued -> grading -> graded -> published
+    #   failures: extraction_failed, grading_failed (reason in grading_error)
+    cols = _columns(conn, "submissions")
+    for column in ("grading_error", "grading_started_at", "graded_at"):
+        if column not in cols:
+            conn.execute(f"ALTER TABLE submissions ADD COLUMN {column} TEXT")
+    # Batch items that grade an existing student submission point at it
+    if "submission_id" not in _columns(conn, "batch_items"):
+        conn.execute("ALTER TABLE batch_items ADD COLUMN submission_id TEXT")
+    # Submissions graded by the old code path got a 'draft' evaluation_results row; keep
+    # the newest grading record per submission linked so the unique index below holds.
+    conn.execute("""
+        UPDATE grading_records SET submission_id = NULL
+        WHERE submission_id IS NOT NULL AND rowid NOT IN (
+            SELECT MAX(rowid) FROM grading_records WHERE submission_id IS NOT NULL GROUP BY submission_id
+        )
+    """)
+    # One grading record per student submission: a re-grade replaces it
+    conn.execute("""
+        CREATE UNIQUE INDEX IF NOT EXISTS ux_records_submission
+        ON grading_records(submission_id) WHERE submission_id IS NOT NULL
+    """)
+
+
+# ---------------------------------------------------------------------------
+# Migration 7: login rate limit per (email, client IP)
+# ---------------------------------------------------------------------------
+
+def _m0007_login_attempts_by_ip(conn: sqlite3.Connection):
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_auth_attempt_email_ip ON auth_attempts(email, ip_address, attempted_at);"
+    )
+
+
 MIGRATIONS: List[Migration] = [
     Migration(1, "baseline schema", _m0001_baseline),
     Migration(2, "BM25 index tables", _m0002_bm25_tables),
+    Migration(3, "authentication and resource ownership", _m0003_auth_and_resource_ownership),
+    Migration(4, "submissions and evaluation publication", _m0004_submissions_and_results),
+    Migration(5, "one answer per student per assessment", _m0005_single_submission_per_assignment),
+    Migration(6, "submission grading lifecycle", _m0006_submission_grading_lifecycle),
+    Migration(7, "login attempts counted per email and IP", _m0007_login_attempts_by_ip),
 ]
 
 

@@ -21,6 +21,8 @@ from backend.app.services.bm25_index import BM25Service
 from backend.app.services.retriever import HybridRetriever
 from backend.app.services.llm_feedback import LLMFeedbackService
 from backend.app.services import assessment_parser as assessment_parser_module
+from backend.app.main import app
+from backend.app.auth import get_current_user, require_csrf
 from backend.app.routers import health as health_module
 
 # Opt-in golden-output check for behaviour-preserving refactors (EIOS_GOLDEN=record|verify)
@@ -178,6 +180,12 @@ def clean_database():
         conn.execute("DELETE FROM assessments")
         conn.execute("DELETE FROM document_chunks")
         conn.execute("DELETE FROM documents")
+        conn.execute("DELETE FROM refresh_sessions")
+        conn.execute("DELETE FROM auth_attempts")
+        conn.execute("DELETE FROM security_audit_log")
+        conn.execute("DELETE FROM student_profiles")
+        conn.execute("DELETE FROM teacher_profiles")
+        conn.execute("DELETE FROM users")
     _clear_vector_store()
     _clear_bm25()
     HybridRetriever.clear_cache()
@@ -188,3 +196,14 @@ def clean_state_fixture():
     clean_database()
     yield
     clean_database()
+
+
+@pytest.fixture(autouse=True)
+def authenticated_test_user():
+    def fake_current_user():
+        return {"user_id": "test-teacher", "full_name": "Test Teacher", "email": "teacher@test.local", "role": "teacher"}
+    app.dependency_overrides[get_current_user] = fake_current_user
+    app.dependency_overrides[require_csrf] = fake_current_user
+    yield
+    app.dependency_overrides.pop(get_current_user, None)
+    app.dependency_overrides.pop(require_csrf, None)

@@ -497,7 +497,8 @@ def test_stored_grading_records_history_and_api():
         res=mock_response,
         student_text="Digital evidence comprises data in binary format.",
         sub_type="file",
-        sub_filename="Student_Submission_Record.txt"
+        sub_filename="Student_Submission_Record.txt",
+        owner_id="test-teacher",
     )
 
     # 1. Fetch via /api/grading/records
@@ -609,8 +610,8 @@ def test_delete_grading_record_endpoints():
         provenance={"test": True}
     )
 
-    _save_grading_record(mock1, "Sample answer 1", "text")
-    _save_grading_record(mock2, "Sample answer 2", "text")
+    _save_grading_record(mock1, "Sample answer 1", "text", owner_id="test-teacher")
+    _save_grading_record(mock2, "Sample answer 2", "text", owner_id="test-teacher")
 
     # 1. Verify both records exist
     res_list = client.get(f"/api/grading/records?assessment_id={aid}")
@@ -797,7 +798,7 @@ def test_delete_grading_records_batch_endpoint():
             citations=[],
             provenance={"test": True}
         )
-        _save_grading_record(mock_resp, f"Answer for {rid}", "text")
+        _save_grading_record(mock_resp, f"Answer for {rid}", "text", owner_id="test-teacher")
 
     # 1. Verify 3 records exist
     res_list = client.get(f"/api/grading/records?assessment_id={aid}")

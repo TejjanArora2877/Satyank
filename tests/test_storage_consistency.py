@@ -188,7 +188,7 @@ def test_interrupted_upload_marked_failed_on_startup():
 def test_deleting_assessment_keeps_grading_records():
     aid = _create_assessment("Retention Assessment")
     rec = _mock_response(aid, "Retention Assessment")
-    grading_router._save_grading_record(rec, "Student answer", "text")
+    grading_router._save_grading_record(rec, "Student answer", "text", owner_id="test-teacher")
 
     assert client.delete(f"/assessments/{aid}").status_code == 200
 

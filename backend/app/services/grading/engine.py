@@ -77,6 +77,8 @@ class GradingEngine(
         feedback_mode: Optional[str] = None,
         feedback_stats: Optional[Dict[str, Any]] = None,
         citations: Optional[List[EvidenceCitation]] = None,
+        owner_id: Optional[str] = None,
+        assessment_id: Optional[str] = None,
         defer_llm_feedback: bool = False
     ) -> Tuple[CriterionGradingResult, List[EvidenceCitation]]:
         """
@@ -89,7 +91,9 @@ class GradingEngine(
             citations = HybridRetriever.retrieve_evidence(
                 query=evidence_query,
                 top_k=2,
-                doc_scope=doc_scope
+                doc_scope=doc_scope,
+                owner_id=owner_id,
+                assessment_id=assessment_id
             )
         t_ret_ms = (time.perf_counter() - t_ret0) * 1000
 
@@ -413,6 +417,8 @@ class GradingEngine(
                 precomputed_cand_embs=cand_embs,
                 stage_timings=crit_timings,
                 feedback_mode=effective_feedback_mode,
+                # Evidence comes only from the assessment owner's own reference material
+                owner_id=getattr(assessment, "owner_id", None),
                 defer_llm_feedback=True
             )
             total_retrieval_ms += crit_timings.get("retrieval_ms", 0.0)
@@ -709,7 +715,8 @@ class GradingEngine(
                 created_at=assessment.created_at,
                 updated_at=assessment.updated_at,
                 criteria=q_criteria,
-                questions=None
+                questions=None,
+                owner_id=getattr(assessment, "owner_id", None)
             )
 
             sub_res = cls.grade_submission(

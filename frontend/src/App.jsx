@@ -4,13 +4,16 @@ import ReferenceMaterials from './components/ReferenceMaterials';
 import AssessmentsRubrics from './components/AssessmentsRubrics';
 import GradeSubmissions from './components/GradeSubmissions';
 import ResultsReview from './components/ResultsReview';
+import SubmissionsReview from './components/SubmissionsReview';
 import { api, isAbortError } from './api';
+import AuthPage from './components/AuthPage';
+import StudentDashboard from './components/StudentDashboard';
 
 const HEALTH_POLL_MS = 30000;
 const HEALTH_TIMEOUT_MS = 10000;
 const OFFLINE_STATUS = { status: 'offline', ollama_ready: false };
 
-export default function App() {
+export function WorkspaceApp({ user, onLogout }) {
   const [activeSection, setActiveSection] = useState('materials');
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const closeSidebar = useCallback(() => setSidebarOpen(false), []);
@@ -124,6 +127,8 @@ export default function App() {
         healthStatus={healthStatus}
         open={sidebarOpen}
         onClose={closeSidebar}
+        user={user}
+        onLogout={onLogout}
       />
 
       <div className="main-col">
@@ -140,6 +145,14 @@ export default function App() {
             {...assessmentProps}
             selectedAssessmentId={selectedAssessmentId}
             onSelectAssessment={setSelectedAssessmentId}
+          />
+        )}
+        {activeSection === 'submissions' && (
+          <SubmissionsReview
+            {...assessmentProps}
+            selectedAssessmentId={selectedAssessmentId}
+            onSelectAssessment={setSelectedAssessmentId}
+            onGoTo={setActiveSection}
           />
         )}
         {activeSection === 'grade' && (
@@ -166,4 +179,26 @@ export default function App() {
       </div>
     </div>
   );
+}
+
+export default function App() {
+  const [user, setUser] = useState(null);
+  const [checking, setChecking] = useState(true);
+
+  useEffect(() => {
+    api.me()
+      .then(setUser)
+      .catch(() => setUser(null))
+      .finally(() => setChecking(false));
+  }, []);
+
+  const logout = async () => {
+    try { await api.logout(); } catch (_) {}
+    setUser(null);
+  };
+
+  if (checking) return <div className="auth-page"><div className="auth-card">Loading…</div></div>;
+  if (!user) return <AuthPage onAuthenticated={setUser} />;
+  if (user.role === 'student') return <StudentDashboard user={user} onLogout={logout} />;
+  return <WorkspaceApp user={user} onLogout={logout} />;
 }
