@@ -184,7 +184,7 @@ def upload_document(
         )
 
 @router.get("", response_model=DocumentListResponse)
-def list_documents(current=Depends(require_csrf), teacher=Depends(require_role(UserRole.TEACHER))):
+def list_documents(teacher=Depends(require_role(UserRole.TEACHER))):
     with get_db() as conn:
         cursor = conn.cursor()
         cursor.execute("SELECT * FROM documents WHERE owner_id = ? ORDER BY created_at DESC", (teacher["user_id"],))
@@ -208,7 +208,7 @@ def list_documents(current=Depends(require_csrf), teacher=Depends(require_role(U
         return DocumentListResponse(documents=docs, total=len(docs))
 
 @router.get("/{doc_id}/status", response_model=DocumentResponse)
-def get_document_status(doc_id: str, current=Depends(require_csrf), teacher=Depends(require_role(UserRole.TEACHER))):
+def get_document_status(doc_id: str, teacher=Depends(require_role(UserRole.TEACHER))):
     with get_db() as conn:
         cursor = conn.cursor()
         cursor.execute("SELECT * FROM documents WHERE id = ? AND owner_id = ?", (doc_id, teacher["user_id"]))

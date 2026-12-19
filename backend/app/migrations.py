@@ -479,6 +479,16 @@ def _m0006_submission_grading_lifecycle(conn: sqlite3.Connection):
     """)
 
 
+# ---------------------------------------------------------------------------
+# Migration 7: login rate limit per (email, client IP)
+# ---------------------------------------------------------------------------
+
+def _m0007_login_attempts_by_ip(conn: sqlite3.Connection):
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_auth_attempt_email_ip ON auth_attempts(email, ip_address, attempted_at);"
+    )
+
+
 MIGRATIONS: List[Migration] = [
     Migration(1, "baseline schema", _m0001_baseline),
     Migration(2, "BM25 index tables", _m0002_bm25_tables),
@@ -486,6 +496,7 @@ MIGRATIONS: List[Migration] = [
     Migration(4, "submissions and evaluation publication", _m0004_submissions_and_results),
     Migration(5, "one answer per student per assessment", _m0005_single_submission_per_assignment),
     Migration(6, "submission grading lifecycle", _m0006_submission_grading_lifecycle),
+    Migration(7, "login attempts counted per email and IP", _m0007_login_attempts_by_ip),
 ]
 
 

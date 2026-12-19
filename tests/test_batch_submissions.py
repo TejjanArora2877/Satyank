@@ -122,9 +122,9 @@ def test_zip_files_are_mapped_to_submissions_by_id(fast_engine):
         (f"{s2}.pdf", CORRUPT_PDF),                              # mapped, corrupted
         (f"copies/{s1}.txt", "A second copy for Asha"),          # same submission again
         (f"{s3.upper()}.txt", "Scanned copy of Asha: " + GOOD),  # identical content to the first
-        ("Asha_answers.txt", GOOD),                              # name is not a submission id
-        (f"{unknown}.txt", GOOD),                                # unknown id
-        (f"{foreign}.txt", GOOD),                                # another assessment's submission
+        ("Asha_answers.txt", GOOD),                              # name is not a submission id: unlinked
+        (f"{unknown}.txt", GOOD),                                # unknown id: unlinked
+        (f"{foreign}.txt", GOOD),                                # another assessment's submission: unlinked
         ("photo.png", b"\x89PNG not an answer"),                 # unsupported
         ("__MACOSX/._x.txt", "junk"),                            # ignored system file
     ])
@@ -139,9 +139,10 @@ def test_zip_files_are_mapped_to_submissions_by_id(fast_engine):
     assert by_name[f"{s2}.pdf"].status == "failed"
     assert "Duplicate:" in by_name[f"{s1}_1.txt"].error_message
     assert "Duplicate content" in by_name[f"{s3.upper()}.txt"].error_message
-    assert "Unmapped" in by_name["Asha_answers.txt"].error_message
-    assert "no submission with this ID" in by_name[f"{unknown}.txt"].error_message
-    assert "no submission with this ID" in by_name[f"{foreign}.txt"].error_message
+    # Files that are not this assessment's submissions are graded unlinked, as before
+    for unlinked in ("Asha_answers.txt", f"{unknown}.txt", f"{foreign}.txt"):
+        assert by_name[unlinked].status == "completed", by_name[unlinked]
+        assert by_name[unlinked].submission_id is None
     assert "Unsupported" in by_name["photo.png"].error_message
 
     # The graded file's text was the teacher's upload; it is linked to Asha's submission

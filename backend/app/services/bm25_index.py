@@ -255,9 +255,25 @@ class BM25Service:
                 )
 
             scoped = bool(doc_scope) and "ALL" not in doc_scope
+            # Owner and assessment filters run before the top_k cut, like doc_scope (and like
+            # the Chroma where-filter): otherwise another teacher's chunks can fill all top_k
+            # places and this owner gets no lexical evidence at all.
+            allowed_docs: Optional[set] = None
+            if owner_id or assessment_id:
+                candidate_docs = list({stats.doc_document[k] for k in candidates if k in stats.doc_document})
+                allowed_docs = set()
+                for part in _chunked(candidate_docs):
+                    for doc_id, doc_owner, doc_assessment in conn.execute(
+                        f"SELECT id, owner_id, assessment_id FROM documents WHERE id IN ({_placeholders(len(part))})",
+                        part,
+                    ):
+                        if (not owner_id or doc_owner == owner_id) and (not assessment_id or doc_assessment == assessment_id):
+                            allowed_docs.add(doc_id)
             ranked = [
                 (doc_key, float(s)) for doc_key, s in zip(candidates, score)
-                if s > 0 and (not scoped or stats.doc_document.get(doc_key) in doc_scope)
+                if s > 0
+                and (not scoped or stats.doc_document.get(doc_key) in doc_scope)
+                and (allowed_docs is None or stats.doc_document.get(doc_key) in allowed_docs)
             ]
             # Stable sort: equal scores keep index (insertion) order, as before
             ranked.sort(key=lambda item: item[1], reverse=True)
@@ -289,6 +305,4 @@ class BM25Service:
             }
             for doc_key, score_value in ranked
             if doc_key in details
-            and (not owner_id or details[doc_key]["owner_id"] == owner_id)
-            and (not assessment_id or details[doc_key]["assessment_id"] == assessment_id)
         ]

@@ -131,7 +131,10 @@ def get_grading_records(
         if limit is not None:
             total = conn.execute(f"SELECT COUNT(*) FROM grading_records g{role_where}", tuple(role_params)).fetchone()[0]
             response.headers["X-Total-Count"] = str(total)
-    return [_row_to_grading_response(row) for row in rows]
+    results = [_row_to_grading_response(row) for row in rows]
+    if current["role"] == UserRole.STUDENT.value:
+        results = [_student_record_view(r) for r in results]
+    return results
 
 
 @router.get("/records/summary", response_model=GradingRecordPage)
@@ -190,7 +193,41 @@ def get_grading_record(record_id: str, current=Depends(get_current_user)):
         row = _fetch_record_row(conn, record_id, current)
     if not row:
         raise HTTPException(status_code=404, detail="Grading record not found.")
-    return _row_to_grading_response(row)
+    res = _row_to_grading_response(row)
+    return _student_record_view(res) if current["role"] == UserRole.STUDENT.value else res
+
+
+def _student_record_view(res: GradingResponse) -> GradingResponse:
+    """
+    What a student may see of their published result: marks, the reason for each mark and
+    the written feedback. Never the model answers, the rubric's expected concepts, the cited
+    reference passages or the grading internals: classmates may still be answering.
+    """
+    def crit(c: CriterionGradingResult) -> CriterionGradingResult:
+        return c.model_copy(update={
+            "missing_concepts": [],
+            "present_concepts": [],
+            "contradictions_detected": [],
+            "supporting_citations": [],
+            "uce_signals": None,
+        })
+    return res.model_copy(update={
+        "criterion_breakdown": [crit(c) for c in res.criterion_breakdown],
+        "citations": [],
+        "provenance": {},
+        "review_reasons": [],
+        "requires_teacher_review": False,
+        "question_results": [
+            q.model_copy(update={
+                "model_answer": None,
+                "citations": [],
+                "review_reasons": [],
+                "requires_teacher_review": False,
+                "criterion_breakdown": [crit(c) for c in q.criterion_breakdown],
+            })
+            for q in res.question_results
+        ] if res.question_results is not None else None,
+    })
 
 
 def _row_to_grading_response(row) -> GradingResponse:
@@ -431,10 +468,10 @@ def grade_batch_zip(
     teacher=Depends(require_role(UserRole.TEACHER)),
 ):
     """
-    Accepts a ZIP of answer files (.pdf, .docx, .txt), each named after the student
-    submission it belongs to ("<submission id>.pdf"). The archive is validated and
-    extracted safely, and each mapped file is graded in the background as that
-    submission. Unmapped, duplicate and unsupported files are reported per file.
+    Accepts a ZIP of answer files (.pdf, .docx, .txt). The archive is validated and
+    extracted safely, and each file is graded in the background: a file named after a
+    student submission ("<submission id>.pdf") as that submission, any other file as an
+    unlinked record. Duplicate and unsupported files are reported per file.
     """
     if not assessment_id:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="assessment_id is required.")
@@ -784,11 +821,27 @@ def list_submissions(current=Depends(get_current_user), assessment_id: Optional[
     return {"submissions": submissions, "total": len(submissions)}
 
 
+def _deadline_passed(deadline: Optional[str]) -> bool:
+    """True once an ISO-8601 deadline is in the past; a deadline without a timezone is UTC."""
+    if not deadline:
+        return False
+    try:
+        when = datetime.fromisoformat(deadline.strip().replace("Z", "+00:00"))
+    except ValueError:
+        logger.warning("Ignoring an assessment deadline that is not ISO-8601: %r", deadline)
+        return False
+    if when.tzinfo is None:
+        when = when.replace(tzinfo=timezone.utc)
+    return datetime.now(timezone.utc) > when
+
+
 def _ensure_can_submit(assessment_id: str, student_id: str):
     with get_db() as conn:
-        assessment = conn.execute("SELECT id, title, status FROM assessments WHERE id = ?", (assessment_id,)).fetchone()
+        assessment = conn.execute("SELECT id, title, status, deadline FROM assessments WHERE id = ?", (assessment_id,)).fetchone()
         if not assessment or assessment["status"] != "active":
             raise HTTPException(status_code=404, detail="Assignment not found")
+        if _deadline_passed(assessment["deadline"]):
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="The deadline for this assignment has passed.")
         existing = conn.execute(
             "SELECT id FROM submissions WHERE assessment_id = ? AND student_id = ?",
             (assessment_id, student_id),

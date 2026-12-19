@@ -306,7 +306,7 @@ export default function StudentDashboard({ user, onLogout }) {
             ))}
             {openResult && (
               <div className="detail-body" style={{ marginTop: 16 }} aria-live="polite">
-                <GradeDetail result={openResult} />
+                <GradeDetail result={openResult} studentView />
               </div>
             )}
           </section>

@@ -184,7 +184,8 @@ export function CopyFeedbackButton({ result }) {
  * The body of a graded answer: score, review flags, overall feedback, every criterion,
  * the reference passages and how it was graded. Works for a stored record and a batch row.
  */
-export default function GradeDetail({ result, showOverall = true }) {
+// studentView: a student's own published result, with no review flags, passages or grading internals
+export default function GradeDetail({ result, showOverall = true, studentView = false }) {
   const {
     total_score,
     max_score,
@@ -219,10 +220,10 @@ export default function GradeDetail({ result, showOverall = true }) {
           </div>
           <ProgressBar value={pct} tone={band} label="Total score" />
         </div>
-        <StatusBadge status={requires_teacher_review ? 'review' : 'verified'} />
+        {!studentView && <StatusBadge status={requires_teacher_review ? 'review' : 'verified'} />}
       </div>
 
-      {requires_teacher_review && (
+      {!studentView && requires_teacher_review && (
         <Alert tone="warning" title="Check this before releasing the mark">
           {review_reasons && review_reasons.length > 0 ? (
             <ul>{review_reasons.map((r, i) => <li key={i}>{r}</li>)}</ul>
@@ -255,7 +256,7 @@ export default function GradeDetail({ result, showOverall = true }) {
           : criteria.map((crit, i) => <CriterionFeedback key={i} crit={crit} />)}
       </section>
 
-      {citations && (
+      {!studentView && citations && (
         <section className="detail-section">
           <h3 className="section-title">
             Reference passages used <span className="muted">({citations.length})</span>
@@ -294,7 +295,7 @@ export default function GradeDetail({ result, showOverall = true }) {
         </section>
       )}
 
-      {provenance && (
+      {!studentView && provenance && (
         <section className="detail-section">
           <details className="disclosure">
             <summary>

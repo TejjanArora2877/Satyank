@@ -326,12 +326,23 @@ def get_assessment(assessment_id: str, current=Depends(require_role(UserRole.TEA
 
 @router.put("/{assessment_id}", response_model=AssessmentResponse)
 def update_assessment(assessment_id: str, data: AssessmentUpdate, current=Depends(require_csrf), teacher=Depends(require_role(UserRole.TEACHER))):
-    _require_assessment_access(assessment_id, teacher)
+    stored = _require_assessment_access(assessment_id, teacher)
     # Check exists
     _fetch_assessment_by_id(assessment_id)
 
     if not data.title.strip():
         raise HTTPException(status_code=400, detail="Assessment title is required.")
+
+    # A field the client did not send keeps its stored value: saving an edit must not
+    # publish a draft or erase a deadline. Sending "deadline": null clears it on purpose.
+    sent = data.model_fields_set
+    if "status" in sent and data.status is not None:
+        if data.status not in ("active", "draft"):
+            raise HTTPException(status_code=400, detail="status must be 'active' or 'draft'.")
+        new_status = data.status
+    else:
+        new_status = stored["status"] or "active"
+    new_deadline = data.deadline if "deadline" in sent else stored["deadline"]
 
     now_iso = datetime.now(timezone.utc).isoformat()
 
@@ -381,8 +392,8 @@ def update_assessment(assessment_id: str, data: AssessmentUpdate, current=Depend
                 primary_model_answer,
                 total_marks,
                 data.doc_scope.strip() if data.doc_scope else "ALL",
-                data.status if data.status in ["active", "draft"] else "active",
-                data.deadline,
+                new_status,
+                new_deadline,
                 now_iso,
                 assessment_id
             ))
@@ -455,8 +466,8 @@ def update_assessment(assessment_id: str, data: AssessmentUpdate, current=Depend
                 data.model_answer.strip(),
                 total_marks,
                 data.doc_scope.strip() if data.doc_scope else "ALL",
-                data.status if data.status in ["active", "draft"] else "active",
-                data.deadline,
+                new_status,
+                new_deadline,
                 now_iso,
                 assessment_id
             ))

@@ -6,14 +6,50 @@ const API_BASE = (import.meta.env.VITE_API_BASE || '/api').replace(/\/+$/, '');
 // Add credentials and the CSRF double-submit header to every mutating request.
 const nativeFetch = window.fetch.bind(window);
 let csrfToken = '';
-window.fetch = (url, options = {}) => {
+
+function withAuth(options) {
   const method = (options.method || 'GET').toUpperCase();
   const headers = new Headers(options.headers || {});
   if (!['GET', 'HEAD', 'OPTIONS'].includes(method)) {
     const csrf = csrfToken || document.cookie.match(/(?:^|; )csrf_token=([^;]*)/)?.[1];
     if (csrf) headers.set('X-CSRF-Token', decodeURIComponent(csrf));
   }
-  return nativeFetch(url, { ...options, headers, credentials: options.credentials || 'include' });
+  return { ...options, headers, credentials: options.credentials || 'include' };
+}
+
+// The access token lives ACCESS_TOKEN_MINUTES (15); the refresh token much longer. One
+// refresh at a time: requests that get a 401 together all wait for the same one.
+let refreshing = null;
+function refreshSession() {
+  if (!refreshing) {
+    refreshing = nativeFetch(`${API_BASE}/auth/refresh`, { method: 'POST', credentials: 'include' })
+      .then(async (res) => {
+        if (!res.ok) return false;
+        const data = await res.json().catch(() => ({}));
+        if (data.csrf_token) csrfToken = data.csrf_token;
+        return true;
+      })
+      .catch(() => false)
+      .finally(() => { refreshing = null; });
+  }
+  return refreshing;
+}
+
+// Their 401 means wrong credentials or no session, not an expired access token. /auth/me is
+// not here: after a reload it is the first call, and a refresh keeps the user signed in.
+const NO_REFRESH = ['/auth/login', '/auth/register', '/auth/refresh', '/auth/logout'];
+function isAuthUrl(url) {
+  const path = (typeof url === 'string' ? url : url?.url || '').split('?')[0];
+  return NO_REFRESH.some((p) => path.endsWith(p));
+}
+
+// On a 401 (access token expired) refresh the session once and repeat the request. If the
+// refresh fails too, the original 401 is returned and the caller sees "Authentication required".
+window.fetch = async (url, options = {}) => {
+  const res = await nativeFetch(url, withAuth(options));
+  if (res.status !== 401 || isAuthUrl(url) || options.signal?.aborted) return res;
+  if (!(await refreshSession())) return res;
+  return nativeFetch(url, withAuth(options));
 };
 
 // True for a request cancelled through an AbortController (component unmounted, filter changed, ...)

@@ -23,6 +23,15 @@ import {
   formatMark,
 } from './ui';
 
+// An ISO deadline from the API as a datetime-local value, in the browser's time zone
+function isoToLocalInput(iso) {
+  if (!iso) return '';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '';
+  const pad = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
 // Stable React keys for questions and criteria being edited (removed before saving)
 let nextRowKey = 0;
 const rowKey = () => `row-${++nextRowKey}`;
@@ -68,6 +77,9 @@ export default function AssessmentsRubrics({
   const [title, setTitle] = useState('');
   const [totalMarks, setTotalMarks] = useState(10);
   const [docScope, setDocScope] = useState('ALL');
+  const [status, setStatus] = useState('active');
+  // As the datetime-local input holds it: local time, no timezone ('' = no deadline)
+  const [deadline, setDeadline] = useState('');
   const [questions, setQuestions] = useState(() => [newQuestion(1, [newCriterion(), newCriterion()])]);
 
   // Deletion modal
@@ -93,6 +105,8 @@ export default function AssessmentsRubrics({
     setTitle('');
     setTotalMarks(10);
     setDocScope('ALL');
+    setStatus('active');
+    setDeadline('');
     setQuestions([newQuestion(1, [newCriterion(), newCriterion()])]);
     setEditingId(null);
     setFormMode('create');
@@ -154,6 +168,8 @@ export default function AssessmentsRubrics({
     setTitle(assessment.title);
     setTotalMarks(assessment.total_marks);
     setDocScope(assessment.doc_scope || 'ALL');
+    setStatus(assessment.status === 'draft' ? 'draft' : 'active');
+    setDeadline(isoToLocalInput(assessment.deadline));
 
     if (assessment.questions && assessment.questions.length > 0) {
       setQuestions(assessment.questions.map((q, idx) => ({
@@ -298,6 +314,8 @@ export default function AssessmentsRubrics({
       model_answer: questions[0]?.model_answer?.trim() || '',
       total_marks: parseFloat(totalMarks),
       doc_scope: docScope,
+      status,
+      deadline: deadline ? new Date(deadline).toISOString() : null,
       criteria: questions.flatMap(q => q.criteria.map(c => ({
         name: c.name.trim(),
         description: c.description.trim(),
@@ -360,6 +378,8 @@ export default function AssessmentsRubrics({
     title,
     totalMarks: String(totalMarks),
     docScope,
+    status,
+    deadline,
     questions: questions.map(({ _key, criteria, ...rest }) => ({
       ...rest,
       criteria: criteria.map(({ _key: _ck, ...c }) => ({ ...c, max_marks: String(c.max_marks) })),
@@ -468,6 +488,30 @@ export default function AssessmentsRubrics({
                   <option key={d.id} value={d.id}>Only {d.title}</option>
                 ))}
               </select>
+            </div>
+
+            <div className="form-group">
+              <label className="form-label" htmlFor="assessment-status">Visible to students</label>
+              <select
+                id="assessment-status"
+                className="form-select"
+                value={status}
+                onChange={(e) => setStatus(e.target.value)}
+              >
+                <option value="active">Active: students can see it and submit</option>
+                <option value="draft">Draft: hidden from students</option>
+              </select>
+            </div>
+
+            <div className="form-group">
+              <label className="form-label" htmlFor="assessment-deadline">Deadline (optional)</label>
+              <input
+                id="assessment-deadline"
+                type="datetime-local"
+                className="form-input"
+                value={deadline}
+                onChange={(e) => setDeadline(e.target.value)}
+              />
             </div>
           </div>
 

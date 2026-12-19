@@ -7,6 +7,7 @@ from backend.app.config import settings
 from backend.app.database import init_db
 from backend.app.services.storage_reconciler import StorageReconciler
 from backend.app.services.batch_manager import BatchManager
+from backend.app.services.ownership import claim_and_sync
 from backend.app.routers import health
 
 # Without this the root logger stays at WARNING and every logger.info
@@ -20,6 +21,8 @@ logging.basicConfig(
 async def lifespan(app: FastAPI):
     # Initialize SQLite database on startup
     init_db()
+    # Give data from before accounts existed to the first teacher (a no-op once done)
+    claim_and_sync()
     # Reconcile persistent storage across SQLite, ChromaDB, BM25, and Uploads
     StorageReconciler.reconcile()
     # Continue ZIP batches that a restart interrupted

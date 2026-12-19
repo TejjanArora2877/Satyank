@@ -157,7 +157,7 @@ class GradingEngine(
         # Vectorized Batch NLI Optimization:
         # Pre-collect all forward pairs (cand, prop) and (cand, aligned_model_prop) across all target propositions
         num_sentences = len(student_sentences)
-        known_table_headers = cls._known_table_headers(target_propositions, all_criteria_descriptions, student_sentences)
+        known_table_headers = cls._known_table_headers(target_propositions, all_assessment_props, student_sentences)
 
         prop_precomputed, fwd_pairs_to_batch = cls._collect_forward_nli_pairs(
             target_propositions=target_propositions,

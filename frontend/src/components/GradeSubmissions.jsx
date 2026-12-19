@@ -413,7 +413,7 @@ export default function GradeSubmissions({
                       disabled={grading}
                       icon={FileArchive}
                       title="Drop a ZIP file here or browse"
-                      hint="Up to 50 files and 50 MB unpacked. Name each PDF, DOCX or TXT after the student's submission ID (e.g. 1f0c…e7.pdf), copied from Student submissions. Other files are reported, not graded."
+                      hint="Up to 50 files and 50 MB unpacked. A PDF, DOCX or TXT named after a student's submission ID (e.g. 1f0c…e7.pdf, copied from Student submissions) is graded as that submission; other files are graded without a student link."
                     />
                     <p className="form-hint">
                       To grade answers students already submitted, use Student submissions: no ZIP is needed.

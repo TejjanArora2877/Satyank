@@ -70,8 +70,9 @@ class AssessmentUpdate(BaseModel):
     model_answer: Optional[str] = None
     total_marks: Optional[float] = None
     doc_scope: str = "ALL"
+    # Omitted: keep the stored value (see update_assessment)
     deadline: Optional[str] = None
-    status: str = "active"
+    status: Optional[str] = None
     criteria: Optional[List[RubricCriterionCreate]] = None
     questions: Optional[List[AssessmentQuestionCreate]] = None
 

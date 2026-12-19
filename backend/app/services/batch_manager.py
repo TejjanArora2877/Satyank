@@ -274,9 +274,10 @@ class BatchManager:
         owner_id: str,
     ) -> BatchJobResponse:
         """
-        Grades ZIP files mapped to this assessment's submissions by file name (<submission id>.pdf).
-        Files that cannot be mapped, are duplicates or are unsupported are recorded as failed
-        items with the reason, and are not graded.
+        Grades the files of a ZIP. A file named after one of this assessment's submissions
+        (<submission id>.pdf) grades that submission; any other file (student_1.pdf, or an
+        answer from a student without an account) is graded unlinked, as before submissions
+        existed. Duplicate submissions and unsupported files are recorded as failed items.
         """
         with get_db() as conn:
             subs = {r["id"].lower(): r for r in conn.execute("""
@@ -296,12 +297,11 @@ class BatchManager:
         for name, path in extracted_files:
             stem = os.path.splitext(name)[0]
             match = SUBMISSION_FILENAME_RE.match(stem)
-            if not match:
-                items.append(failed(name, "Unmapped: name the file after the student's submission ID, e.g. <submission-id>.pdf."))
-                continue
-            sub = subs.get(match.group(1).lower())
+            sub = subs.get(match.group(1).lower()) if match else None
             if not sub:
-                items.append(failed(name, "Unmapped: no submission with this ID exists for this assessment."))
+                # Not a submission of this assessment: graded unlinked, as ZIPs were before
+                # submissions existed (no student result is linked or published)
+                items.append({"filename": name, "file_path": path})
                 continue
             sid, student = sub["id"], sub["full_name"]
             if sid in seen_submissions:
