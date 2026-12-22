@@ -1,8 +1,9 @@
 """
 Ollama calls for textbook-grounded generation. This is the only module that talks to the LLM
-for generation: one answer paragraph per part, a short name for each part's criterion, and an LLM
-fallback for splitting a question into parts. The criterion's facts are not written here: they are
-the answer's own sentences, chosen by code. Every call is deterministic (temperature 0, seed 42).
+for generation: one answer paragraph per part, the list of separate facts in that answer, a short
+name for a criterion built from a teacher's answer, and an LLM fallback for splitting a question
+into parts. Which of the listed facts are marked is decided by code (facts.py). Every call is
+deterministic (temperature 0, seed 42).
 """
 import json
 import re
@@ -15,6 +16,10 @@ from backend.app.services.rubric_generation.passages import Passage
 
 OPTIONS: Dict[str, Any] = {"temperature": 0, "seed": 42}
 NOT_COVERED = "NOT_COVERED"
+
+# Longest reply to the naming call. In JSON mode llama3.2 sometimes never stops writing, and the call
+# then runs into the timeout and the whole question fails. A name of 8 words fits many times over.
+NAME_MAX_TOKENS = 48
 
 
 class GenerationUnavailable(Exception):
@@ -45,7 +50,7 @@ def ollama_ready() -> bool:
         return False
 
 
-def _generate(prompt: str, json_format: bool = False) -> str:
+def _generate(prompt: str, json_format: bool = False, max_tokens: Optional[int] = None) -> str:
     body: Dict[str, Any] = {
         "model": settings.OLLAMA_MODEL,
         "prompt": prompt,
@@ -54,6 +59,8 @@ def _generate(prompt: str, json_format: bool = False) -> str:
     }
     if json_format:
         body["format"] = "json"
+    if max_tokens is not None:
+        body["options"]["num_predict"] = max_tokens
     try:
         with httpx.Client(timeout=settings.OLLAMA_TIMEOUT_SECONDS) as client:
             resp = client.post(f"{settings.OLLAMA_BASE_URL}/api/generate", json=body)
@@ -108,6 +115,33 @@ def write_part_answer(part: str, context: str, passages: List[Passage],
     return reply
 
 
+_LIST_LINE = re.compile(r"^\s*(?:\d+[.)]|[-*•])\s+(.*\S)")
+
+
+def list_facts(part: str, answer: str) -> List[str]:
+    """
+    Every separate fact the answer states, each as one sentence without its final full stop. Lines that
+    are not list items (an introduction, a closing remark) are ignored; no list gives [].
+    """
+    prompt = (
+        "List every separate fact the model answer states, one per line, numbered.\n"
+        "Write each fact as one short, complete sentence that names what it is about, so that it can be understood "
+        "on its own. Do not use \"it\", \"this\" or \"they\". Do not use \"such as\", \"including\", \"e.g.\" or \"for example\".\n"
+        "Keep the model answer's own technical words, names, dates and numbers. Do not add anything the model "
+        "answer does not say, and leave out sentences that only introduce or summarise.\n\n"
+        f"Exam question part: {part}\n\nModel answer:\n{answer.strip()}\n\nFacts:\n"
+    )
+    facts = []
+    for line in _generate(prompt).splitlines():
+        m = _LIST_LINE.match(line)
+        if m:
+            fact = m.group(1).strip().strip('"').rstrip(".")
+            # The grader cuts a criterion at "; " and at a full stop followed by a space ("et al.", "v."),
+            # which would turn this one fact into two.
+            facts.append(re.sub(r"\.(?=\s)", "", re.sub(r";\s+", ", ", fact)))
+    return list(dict.fromkeys(f for f in facts if f))
+
+
 def _name_from(text: str) -> Optional[str]:
     try:
         data = json.loads(text)
@@ -129,7 +163,7 @@ def name_criterion(part: str, facts: List[str]) -> Optional[str]:
         + "\n".join(f"- {f.strip()}" for f in facts) + "\n"
     )
     for _ in range(2):
-        name = _name_from(_generate(prompt, json_format=True))
+        name = _name_from(_generate(prompt, json_format=True, max_tokens=NAME_MAX_TOKENS))
         if name:
             return name
     return None

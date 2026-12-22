@@ -113,6 +113,56 @@ def test_name_call_non_200_is_unavailable_not_bad_reply():
     assert len(sent) == 1
 
 
+def test_name_call_is_limited_in_length():
+    # llama3.2 in JSON mode sometimes never stops, until the call times out and the question fails.
+    sent, fake = _capture([_reply("text"), _reply(json.dumps({"name": "Hash collisions"}))])
+    with patch.object(httpx.Client, "post", fake):
+        llm.write_part_answer("Explain hashing", "", _passages(), [])
+        llm.name_criterion("Explain hashing", FACTS)
+    answer, name = (call["json"]["options"] for call in sent)
+    assert "num_predict" not in answer
+    assert name["num_predict"] == 48
+
+
+# --- listing the facts of an answer ----------------------------------------------------------
+
+
+def _list_facts(reply):
+    sent, fake = _capture([_reply(reply)])
+    with patch.object(httpx.Client, "post", fake):
+        return llm.list_facts("Explain stacks.", " A stack is LIFO. Items are pushed. "), sent
+
+
+def test_list_facts_prompt_carries_part_and_answer():
+    _, sent = _list_facts("1. A stack is LIFO.")
+    (call,) = sent
+    assert "Exam question part: Explain stacks.\n" in call["json"]["prompt"]
+    assert "Model answer:\nA stack is LIFO. Items are pushed.\n" in call["json"]["prompt"]
+    assert "format" not in call["json"]
+    assert {k: call["json"]["options"][k] for k in OPTIONS} == OPTIONS
+
+
+def test_list_facts_reads_numbered_and_bulleted_lines_only():
+    facts, _ = _list_facts('Here are the facts:\n1. A stack is LIFO.\n2) "Items are pushed."\n- Items are popped.\n\nDone')
+    assert facts == ["A stack is LIFO", "Items are pushed", "Items are popped"]
+
+
+def test_list_facts_keeps_each_line_one_fact():
+    # The grader cuts a criterion at "; " and at a full stop followed by a space.
+    facts, _ = _list_facts("1. Mohri et al. showed it; others followed.\n2. The entropy is 3.5 bits.")
+    assert facts == ["Mohri et al showed it, others followed", "The entropy is 3.5 bits"]
+
+
+def test_list_facts_drops_repeats():
+    facts, _ = _list_facts("1. A stack is LIFO.\n2. Items are pushed.\n3. A stack is LIFO")
+    assert facts == ["A stack is LIFO", "Items are pushed"]
+
+
+@pytest.mark.parametrize("reply", ["", "The answer states no separate facts.", "1.", "-   ", '1. "."'])
+def test_list_facts_without_a_list_is_empty(reply):
+    assert _list_facts(reply)[0] == []
+
+
 def test_llm_split_drops_lines_not_in_question():
     question = "Explain how hashing works and why collisions occur. Also describe chaining."
     reply = ("1. Explain how hashing works\n"
