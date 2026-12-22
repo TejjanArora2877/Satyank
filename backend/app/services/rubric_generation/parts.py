@@ -101,8 +101,11 @@ def split_question(question_text: str) -> QuestionParts:
 
     leading: List[str] = []
     groups: List[List[str]] = []  # one list of pieces per part-sentence
+    first_is_lettered = False
     for s in body:
         if _is_part_sentence(s):
+            if not groups:
+                first_is_lettered = bool(_LETTER_MARKER.match(s))
             s = _LETTER_MARKER.sub("", s, count=1)
             groups.append(_split_coordinated(s) or [s])
         elif groups:
@@ -115,9 +118,10 @@ def split_question(question_text: str) -> QuestionParts:
         return QuestionParts(context="", parts=[whole], table_sentences=table)
 
     context_sentences = list(leading)
-    # Opening instruction sentence (a single piece) followed by 2+ parts is framing.
+    # Opening instruction sentence (a single piece) followed by 2+ parts is framing, unless it is lettered.
     if (
         not leading
+        and not first_is_lettered
         and len(groups[0]) == 1
         and _STARTS_VERB.match(groups[0][0])
         and sum(len(g) for g in groups[1:]) >= 2

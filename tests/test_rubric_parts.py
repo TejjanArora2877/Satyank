@@ -1,6 +1,8 @@
 """Tests for splitting a question into parts (code only, no LLM)."""
 import re
 
+import pytest
+
 from backend.app.services.rubric_generation.parts import (
     QuestionParts,
     needs_llm_split,
@@ -37,6 +39,17 @@ def test_framing_sentence_with_one_following_part_stays_a_part():
     qp = split_question("Analyze A. Explain B.")
     assert qp.context == ""
     assert qp.parts == ["Analyze A.", "Explain B."]
+
+
+@pytest.mark.parametrize("question", [
+    "(a) Define osmosis. (b) Explain why it matters. (c) Describe an experiment.",
+    "1. Define osmosis. 2. Explain why it matters. 3. Describe an experiment.",
+    "(i) Define osmosis. (ii) Explain why it matters. (iii) Describe an experiment.",
+])
+def test_lettered_first_part_is_a_part_not_framing(question):
+    qp = split_question(question)
+    assert qp.context == ""
+    assert qp.parts == ["Define osmosis.", "Explain why it matters.", "Describe an experiment."]
 
 
 def test_leading_non_instruction_sentence_is_context():
