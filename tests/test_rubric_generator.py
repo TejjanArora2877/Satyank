@@ -258,6 +258,10 @@ def test_part_is_searched_with_its_own_words(monkeypatch):
     assert w.calls["passages_for"] == [(HASH_Q, ["doc1"]), (BIN_Q, ["doc1"])]
 
 
+FOUND_WITH_CONTEXT = ("The textbooks were found to cover this part only when it was searched together with the text "
+                      "before it. Check that these facts answer it.")
+
+
 def test_search_falls_back_to_previous_part_then_context(monkeypatch):
     context, vague = "Hash tables store keys.", "State the cost of using one."
     miss = [_passage("Trees have roots.", score=BELOW_MIN)]
@@ -269,6 +273,9 @@ def test_search_falls_back_to_previous_part_then_context(monkeypatch):
     assert [q for q, _ in w.calls["passages_for"]] == [
         HASH_Q, vague, f"{HASH_Q} {vague}", f"{context} {vague}"]
     assert result.uncovered_parts == []
+    # The text put in front may have found the pages on its own, so the teacher is asked to look.
+    assert FOUND_WITH_CONTEXT not in result.criteria[0].warnings
+    assert FOUND_WITH_CONTEXT in result.criteria[1].warnings
 
 
 def test_no_search_is_repeated(monkeypatch):

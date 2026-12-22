@@ -10,6 +10,8 @@
 
 **Spec:** `docs/superpowers/specs/2026-12-22-generated-criteria-design.md`
 
+**Done.** The review of the finished branch changed some of the interfaces below (`marks.part_marks`, `tables.py`, `facts.choose_facts`, new `rows.py`); see "Changed while building" in the spec. The code is the reference.
+
 ## Global Constraints
 
 - Nothing under `services/grading/`, `retriever.py`, `models_loader.py`, the API models, the database or the frontend changes.

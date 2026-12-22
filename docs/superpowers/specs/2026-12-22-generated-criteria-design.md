@@ -1,6 +1,6 @@
 # Generated criteria that mark like the teacher's: design
 
-Status: **approved by the user on 2026-12-22.** Plan: `docs/superpowers/plans/2026-12-22-generated-criteria.md`.
+Status: **approved by the user on 2026-12-22**, then built. What changed while building is listed under "Changed while building"; the text there wins over the sections above it. Plan: `docs/superpowers/plans/2026-12-22-generated-criteria.md`.
 
 This changes how criteria are generated when a paper has **no model answer and no rubric**. It amends `2026-12-15-textbook-grounded-generation-design.md`; the section "What this replaces" lists the exact lines. Everything else in that document stands.
 
@@ -68,7 +68,7 @@ Also tried and dropped: listing facts straight from the textbook, model-written 
 - **Search with the part's own words.** Today the question's opening sentence is put in front of every part, which pulls in the wrong pages when that sentence names chapters or authors.
 - **If that finds nothing** (best score under the existing `MIN_PART_SCORE`), search again with the previous part in front, then with the opening sentence in front. The first search that finds something is used. This keeps "state the manual work it still requires" and "Consider the French Revolution. Explain its causes." working.
 - **If none does,** the part is uncovered and is reported as today.
-- `MIN_PART_SCORE` stays at -3.5. With the new searches, the parts on all four test papers score between -0.6 and 9.5 once found, and off-topic questions score -9.3 or lower. The comment beside the constant is updated with these figures.
+- `MIN_PART_SCORE` stays at -3.5. With the new searches, the parts on all four test papers score between -0.6 and 9.5 once found, and off-topic questions score -9.3 or lower when searched with their own words. *(Added: with an on-topic part in front they can pass; see "Known weak spots".)* The comment beside the constant is updated with these figures.
 - **The front-matter filter is removed** (`is_front_matter`, its two patterns and the 3x candidate request, added in `44ba1bd`). It is a word list fitted to one textbook, and every result below was measured without it.
 - These rules also apply when only the model answer is generated, and when passages are looked up for a teacher's answer. For a teacher's answer, passages only decide warnings and page numbers. Neither case was measured.
 
@@ -79,7 +79,7 @@ Also tried and dropped: listing facts straight from the textbook, model-written 
 - **Is it subject knowledge?** Each row is checked against the passages found for it. A row is supported when the textbook states the whole row, or more than half of its cells (a cell is one "Header is Value"). The table is marked only when more than half of its rows are supported.
   - Marked: each row is its own criterion, named after the row ("Scale Nominal"). An unsupported row is kept, with the existing "Not backed by the selected textbooks" warning. Its pages are not added to the question's page list.
   - If the table is marked but its part gets no answer from the textbook, the rows are still marked, and they stand in for that part in the model answer. The part is then not reported as uncovered. *(My call; this never happened in the runs.)*
-  - Not marked: the part gets an ordinary criterion from its answer. This is what happens to experiment data, blank templates, and tables with planted mistakes.
+  - Not marked: the part gets an ordinary criterion from its answer. This is what happens to experiment data and blank templates. *(Corrected: tables with planted mistakes were listed here too. They can be marked; see "Known weak spots".)*
 - **Why one criterion per row.** The grader takes half a criterion away for each contradiction it finds. With the whole table in one criterion, one misread cell halves the marks for every row.
 - **For this check only,** the textbook is read in longer stretches: consecutive sentences, up to 190 tokens. That leaves room for the row itself inside the 256 tokens the language-check model can take. Otherwise rows whose facts are spread over a paragraph look unsupported.
 
@@ -156,7 +156,7 @@ Average gap between Satyank's total and the hand marks, out of 60 (lower is bett
 - **Against PR #8 now:** better in 12 of 12 runs. The three runs that timed out were scored with the naming limit from section 3, so they count for PR #8, not against it.
 - **Against the version before:** better in 11 of 12. The exception is one law, biology and history run (17.6 against 10.7).
 - **The confidently wrong student** averages 8.8 marks, against 18.4 for PR #8 now and 22.9 for the version before. The right figure is 0.
-- **A student who only copies out the NLP questions** gets 28.7. That is worse than PR #8 now (24.6), and better than the version before (45.2) and the teacher's own rubric (31.0). The marks come from the tables.
+- **A student who only copies out the NLP questions** gets 28.7 at the normal settings (34.0 and 32.2 with llama's wording varied). That is worse than PR #8 now (24.6), and better than the version before (45.2) and the teacher's own rubric (31.0). The marks come from the tables.
 
 **Limits of this evidence**
 
@@ -166,12 +166,38 @@ Average gap between Satyank's total and the hand marks, out of 60 (lower is bett
 
 ## Known weak spots
 
+- **Short questions lose central facts.** The grader gives full marks for just repeating a short question ("Define tokenization." earns "Tokenization is the process of dividing a text into units"), so check 4 drops the fact. In 4 of 12 short questions the definition itself was lost. Without that check, good short answers get 3.3 of 5 instead of 2.9, but repeating the question gets 0.8 instead of 0. On the four long papers the check makes no difference on average (11.8 with, 11.6 without), but copying out the NLP questions would earn 37.7 instead of 28.7. The check stays, and the teacher is told which facts it left out.
+- **A table with wrong values can be marked.** Only the whole row or most of its cells have to be found, and a row with one wrong cell can pass both. A warning per unsupported cell doesn't help: in the NLP paper's correct tables, 21 of 44 cells aren't stated word for word. The table's warning asks the teacher to check the values.
+- **The table can go to the wrong part.** "(a) Define a measurement scale. (b) Compare the scales in the table." gives it to (a). Five rules were tried on 40 made-up questions: the approved one is right in 22, the part before the table in 21, the part closest to the column names in 22, or to the column and row names in 26, and plain text similarity in 14. None is reliable, so the approved rule stays, and the warning names the part.
+- **An off-topic part after an on-topic one passes the coverage check,** because the words in front find pages. llama then writes from its own knowledge or about the pages it was given. Scores don't separate this from a real follow-up ("Explain its main limitations"), so such a part carries a warning. It appears on 3 of 135 criteria in the test papers, all the same genuine follow-up.
 - **Thin criteria.** Sometimes only one fact survives (5 of 72 ordinary criteria). The 12-mark law criterion rested on one fact in all three runs, and in two of them the confidently wrong student earned all 12. The design warns about this; it doesn't prevent it.
 - **Table marks reward copying.** So does a teacher's rubric that marks the table. The design makes it visible.
 - **A marked table's part is marked on its rows only.** If one sentence asks for the comparison and for something else, the something else isn't marked. The table warning is the teacher's cue.
 - **The model answer, the facts and the checks share the same passages.** A passage that misleads llama can mislead the checks too.
 
+## Changed while building
+
+Found by building, by an independent review of the branch, and by the checks above. On the four test papers these change only two descriptions (a "; " inside a table cell) and no score.
+
+- **Marks tokens cover more layouts.** A token gives its marks to all parts since the one before it, so "(a) Define X and explain Y. (8 marks)" gives 4 and 4. A total or subtotal is recognised wherever it stands, marks may be written before the parts, "(8 pts.)" is read, and parts merged to the limit of five add their marks.
+- **What counts as a part.** A lettered first part is a part, not an introduction. So is an opening instruction with marks of its own ("Define X. (4 marks) Explain Y. (8 marks) ..."). A heading without a full stop is no longer glued to part (a). These also apply when the teacher supplied an answer or a rubric.
+- **What counts as a table:** two or more rows that share a column header, in upper or lower case. Rows are read line by line first, so "Roe v. Wade" doesn't cut one in two. Any other sentence in that form is ordinary text, and gets no "not marked" warning.
+- **A row is one fact for the grader:** "; " and full stops inside it are removed, as in ordinary facts. It gets the existing "such as" warning when the grader would mark it by counting items.
+- **Facts are joined with full stops instead of "; "** in the rare case where the grader would read the joined text differently. This never happened in the runs.
+- **New or longer warnings:**
+
+| When | Text |
+|---|---|
+| Added to the two table warnings | "They mark the part "...". Check the table's values: most of them were found in the textbook, maybe not all." |
+| Check 4 dropped a backed fact because the question's wording earns it (20 of 72 ordinary criteria) | "Left out, because the grader would give a student who only repeats the question the marks for it: .... Add it back if you want it marked." |
+| The part's own words found nothing and the search needed the text before it | "The textbooks were found to cover this part only when it was searched together with the text before it. Check that these facts answer it." |
+| A part with stated marks isn't covered | "The selected textbooks don't cover this part; write this criterion by hand" |
+
+- **A question without any text** is refused with "Enter the question's text first."
+
 ## Acceptance
+
+Result on the Mac mini, 2026-12-22: points 1 to 3 are met. All 12 recorded rubrics are reproduced (two table descriptions differ as described above, same scores). The NLP paper took 104 s through the app's endpoint with nothing cached, 35 s per question. Point 4, the laptop, is open.
 
 1. **The built version reproduces the experiment.** On the Mac mini at the normal settings, generated names, descriptions and marks (not warnings, which the experiment didn't write) match the recorded rubrics (`~/satyank-compare/runs/{nlp,su,ho,fi}_cg.json`) on all four papers. Any difference is explained before going on. (llama can change a word between two identical runs, so a small wording difference alone is not a failure.)
 2. The full test suite passes, and tests never call a real LLM.

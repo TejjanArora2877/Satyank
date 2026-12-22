@@ -17,7 +17,7 @@ A teacher's sentences are all kept, with warnings.
 GenerationTimeout and GenerationUnavailable propagate: a question is generated whole or not at all.
 """
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional, Set
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 import numpy as np
 
@@ -41,6 +41,8 @@ NO_SENTENCE = "No sentence of the model answer addresses this part"
 NOT_COVERED_BY_ANSWER = "The generated model answer may not cover this criterion"
 NO_FACTS = "No factual point was left after the checks; write this criterion by hand"
 PART_NOT_COVERED = "The selected textbooks don't cover this part; write this criterion by hand"
+FOUND_WITH_CONTEXT = ("The textbooks were found to cover this part only when it was searched together with the text "
+                      "before it. Check that these facts answer it.")
 ONE_FACT = "Rests on one fact: a student gets all of its marks or none. Consider adding more."
 EARNED = ("Left out, because the grader would give a student who only repeats the question the marks for it: {}. "
           "Add it back if you want it marked.")
@@ -97,6 +99,7 @@ class _Part:
     passages: List[Passage]  # what the search for it found; empty when the textbooks do not cover it
     on_rows: List[Passage]  # with a table: the best other passage on each of its rows, for the answer too
     paragraph: Optional[str]  # its answer; None when there is none
+    found_alone: bool = True  # False: its own words found nothing, only together with the text before it
 
 
 # --- text helpers ------------------------------------------------------------------------
@@ -158,19 +161,20 @@ def _read_question(question_text: str, max_marks: float) -> _Question:
     return _Question(qp.context, qp.parts, qp.table_sentences, marks)
 
 
-def _find_passages(question: _Question, i: int, doc_ids: List[str]) -> List[Passage]:
+def _find_passages(question: _Question, i: int, doc_ids: List[str]) -> Tuple[List[Passage], bool]:
     """
-    Passages for part `i`, or [] when the textbooks do not cover it. The part's own words come first: the
-    question's opening often names chapters or authors, which pulls in the wrong pages. The previous part
-    or the opening is put in front only if that finds nothing ("State the manual work it still requires").
+    Passages for part `i`, or [] when the textbooks do not cover it, and whether its own words found them.
+    They come first: the question's opening often names chapters or authors, which pulls in the wrong pages.
+    The previous part or the opening is put in front only if that finds nothing ("State the manual work it
+    still requires"). Those words can also find pages without the part having to do with them.
     """
     part = question.parts[i]
     queries = [part, f"{question.parts[i - 1]} {part}" if i else part, f"{question.context} {part}".strip()]
     for query in dict.fromkeys(queries):
         found = passages_mod.passages_for(query, doc_ids)
         if passages_mod.is_covered(found):
-            return found
-    return []
+            return found, query == part
+    return [], False
 
 
 def _answer_parts(question: _Question, table: Optional[QuestionTable], doc_ids: List[str]) -> List[_Part]:
@@ -178,14 +182,14 @@ def _answer_parts(question: _Question, table: Optional[QuestionTable], doc_ids: 
     best passage on each row."""
     out: List[_Part] = []
     for i, part in enumerate(question.parts):
-        found = _find_passages(question, i, doc_ids)
+        found, alone = _find_passages(question, i, doc_ids)
         rows: List[str] = []
         on_rows: List[Passage] = []
         if table and table.owner == i and found:
             rows = table.rows
             on_rows = _new([on_row[0] for on_row in table.passages if on_row], found)
         paragraph = llm.write_part_answer(part, question.context, found + on_rows, rows) if found else None
-        out.append(_Part(part, found, on_rows, paragraph))
+        out.append(_Part(part, found, on_rows, paragraph, alone))
     return out
 
 
@@ -213,6 +217,8 @@ def _fact_criterion(question: _Question, part: _Part, marks: float) -> Generated
     passages = part.passages + part.on_rows
     chosen = facts.choose_facts(part.text, question.context, asked, part.paragraph, passages)
     warnings = [] if chosen.backed else [NOT_BACKED.format(f) for f in chosen.kept] or [NO_FACTS]
+    if chosen.kept and not part.found_alone:
+        warnings.append(FOUND_WITH_CONTEXT)
     if len(chosen.kept) == 1:
         warnings.append(ONE_FACT)
     if chosen.earned:
@@ -366,7 +372,7 @@ def _teacher_answer(question_text: str, max_marks: float, doc_ids: List[str],
         if not sents:
             unaddressed.append(k)
             continue
-        parts.append(_Part(part, _find_passages(question, k, doc_ids), [], " ".join(sents)))
+        parts.append(_Part(part, _find_passages(question, k, doc_ids)[0], [], " ".join(sents)))
         owner.append(k)
     _check_marks_fit(max_marks, len(parts))
     criteria = _teacher_rubric(parts, max_marks)
