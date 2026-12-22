@@ -16,6 +16,7 @@ from backend.app.services.retriever import HybridRetriever
 # scored -0.6 to 9.5, and three off-topic questions (operating systems, economics, bridges) -9.3 or less.
 MIN_PART_SCORE: float = -3.5
 
+
 @dataclass
 class Passage:
     document_id: str

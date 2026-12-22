@@ -2,6 +2,8 @@
 
 Status: approved design (user decisions: approach A; Ollama required (a); teacher flow; approach 3; acceptance reported (a)). Branch `feat/textbook-grounded-generation`, cut from `fix/textbook-extraction` (PR #6, clean textbook indexing). PR #4 is not touched.
 
+**Amended by `2026-12-22-generated-criteria-design.md`:** how passages are found, and how criteria and marks are made when the paper has no model answer and no rubric. The lines it replaces are marked below.
+
 ## Why
 
 A teacher who has a question paper and a textbook, but no marking scheme, should still get sound grading. Satyank marks each student against the rubric criterion descriptions, and uses the model answer as supporting evidence. Without them, grading has nothing to mark against.
@@ -48,7 +50,7 @@ Q2  Examine the Computational Complexity of ...        Marks [ 20 ]
 
 ## Goals
 - Every generated rubric point is traceable to textbook pages and passes the grounding check, or carries a visible warning.
-- A multi-part question gets one criterion per part, each built from passages retrieved for that part alone.
+- A multi-part question gets one criterion per part, each built from passages retrieved for that part alone. *(Replaced by the 2026-12-22 design, section 2: one per row for a table the textbook supports.)*
 - Teachers are always told what was generated, from which pages, and what the textbook didn't cover.
 - **Acceptance is measured and reported, not a gate** (user's choice (a)). The NLP test paper, with its model answers and rubric removed, gets generated rubrics, and the 8 test students are graded with them.
   - **Reference targets.** The same groups as the hand grading (A, B, H top; then F, G; then C; then D, E at 0), and a mean absolute gap to the hand grading no larger than main's gap with the teacher's own rubric (6.54 marks out of 60, measured on PR #6).
@@ -58,7 +60,7 @@ Q2  Examine the Computational Complexity of ...        Marks [ 20 ]
 
 ## Non-goals
 - Generating questions, or a whole paper from a topic.
-- Generating table-style (comparison) criteria. Generated criteria are prose.
+- Generating table-style (comparison) criteria. Generated criteria are prose. *(Replaced by the 2026-12-22 design, section 2.)*
 - Any change to grading, retrieval, or how criteria are marked.
 - Flagging off-topic submissions (deferred by the user).
 - A no-LLM fallback generator.
@@ -97,13 +99,13 @@ Input: question text, question total marks, doc scope, and optionally the teache
    - **Context:**
      - Leading sentences that are not instructions are context.
      - So is an opening instruction sentence when two or more parts follow it. That is a framing sentence such as "Synthesize the core architectures of A and B".
-     - Context is prepended to every part's search query and LLM prompt, so topics named only in the framing sentence still reach every part.
-   - **Tables in the question.** Sentences that come from a table linearised into the question ("For X, Y is Z.") are neither parts nor context. They are left out of search queries. They are given to the LLM, as the table the question refers to, only for a part that mentions a table or comparison.
+     - Context is prepended to every part's search query and LLM prompt, so topics named only in the framing sentence still reach every part. *(Replaced by the 2026-12-22 design, section 1: the search uses the part's own words first; the prompt still gets the context.)*
+   - **Tables in the question.** Sentences that come from a table linearised into the question ("For X, Y is Z.") are neither parts nor context. They are left out of search queries. They are given to the LLM, as the table the question refers to, only for a part that mentions a table or comparison. *(Replaced by the 2026-12-22 design, section 2: for the part the table belongs to, and each row is searched for.)*
    - Limit 1–5 parts: adjacent parts are merged, shortest first, until there are 5.
    - **LLM fallback:** only when code finds a single part and the question is longer than 40 words. The LLM is asked to list the separate things the question asks for, one per line, as phrases quoted from the question; lines it returns that are not substrings of the question are rejected.
-2. **Retrieve per part.** `HybridRetriever.retrieve_evidence(context + part, top_k=5, doc_scope)`.
+2. **Retrieve per part.** `HybridRetriever.retrieve_evidence(context + part, top_k=5, doc_scope)`. *(Replaced by the 2026-12-22 design, section 1.)*
    - **Full passages.** The retriever's citation snippet is only the first 300 characters of a chunk. The generator therefore looks up each citation's full chunk text, read-only, in `document_chunks`, matching on `document_id`, `page_number` and the snippet as a text prefix (with any trailing "..." removed). It uses the full text for the LLM and for the checks. Retrieval itself is unchanged. *(Designer's call.)*
-   - **Front matter is skipped** *(added after the first runs)*. A table of contents, list of figures or tables, notes on contributors, preface, or an introduction that narrates what each chapter covers ("In Chapter 3 Chelba offers …") names every topic, so it ranks high, but it is about the book, not the subject. A passage is skipped when its page opens with one of those headings or when it narrates a chapter (citations such as "see Chapter 4" or "Chapter 5 of this book" don't count). The generator asks the retriever for 3 × 5 candidates and keeps the first 5 that are not front matter.
+   - **Front matter is skipped** *(added after the first runs)*. *(Replaced by the 2026-12-22 design, section 1: removed.)* A table of contents, list of figures or tables, notes on contributors, preface, or an introduction that narrates what each chapter covers ("In Chapter 3 Chelba offers …") names every topic, so it ranks high, but it is about the book, not the subject. A passage is skipped when its page opens with one of those headings or when it narrates a chapter (citations such as "see Chapter 4" or "Chapter 5 of this book" don't count). The generator asks the retriever for 3 × 5 candidates and keeps the first 5 that are not front matter.
    - **Coverage check:** if the best passage's `similarity_score` is below a threshold, the part is *uncovered*. It gets no criterion, and the teacher is told which part it is. The threshold is calibrated on the NLP paper: every real part covered, and an off-topic part (e.g. "Explain page replacement in operating systems") uncovered.
 3. **Write the part's answer (LLM call 1).**
    - Input: the part, the context, and the passages numbered [P1]…[P5].
@@ -111,18 +113,18 @@ Input: question text, question total marks, doc scope, and optionally the teache
    - Settings: temperature 0 with a fixed seed, so repeated runs on the same paper agree.
    - A `NOT_COVERED` reply makes the part uncovered.
    - **With a teacher answer:** no call. The teacher's sentences are assigned to the part they are most similar to (MiniLM embeddings), and those sentences become the part's paragraph. A part with no sentences assigned gets a warning.
-4. **Build the criterion from the answer's sentences** *(changed after the first runs)*.
+4. **Build the criterion from the answer's sentences** *(changed after the first runs)*. *(Replaced by the 2026-12-22 design, section 3; still true for a teacher's answer.)*
    - **Facts:** each sentence of the part's paragraph is one fact. The description is those sentences, in order. The grader marks a criterion fact by fact, so a student who words one fact differently loses only that fact's share of the marks.
      - *Why not ask the LLM for the points:* asked for 2–4 points, llama3.2 gave 1–2, often reworded, so one missed wording cost a whole criterion. Asked for 4–6, it still gave exactly 2, on every call. The number of facts now comes from the answer itself; there is no fixed count.
    - **Name (the only LLM call here):** the LLM names the criterion from the part and its facts (at most 8 words). If it twice returns something unusable, the name is the part's own first 8 words.
 5. **Code checks.**
-   - **Generated answers:** a sentence is left out of the criterion (it stays in the model answer) when:
+   - *(Replaced by the 2026-12-22 design, section 3.)* **Generated answers:** a sentence is left out of the criterion (it stays in the model answer) when:
      - it is an instruction (opens with an instruction verb or question word) or describes the marking; if nothing else is left, the criterion is blank with "No factual point was left after the checks; write this criterion by hand", so saving is blocked until the teacher writes it;
      - no passage entails it (DeBERTa NLI, `ModelsLoader.predict_nli_batch`, ≥ 0.5) — unless every sentence is unbacked, then all are kept with "Not backed by the selected textbooks" warnings;
      - the grader's own `_extract_enumeration_items` would mark it by counting listed items — unless it is the only fact left, then it is kept with a warning.
    - **Teacher answers:** the teacher's sentences are all kept; unbacked or listing ones only warn.
    - **No overlap:** no two criteria's descriptions may have cosine similarity ≥ 0.85 (MiniLM). Otherwise there is a warning on the later one.
-   - **Marks:** the question total is split across criteria in proportion to their number of facts (a generated criterion counts only its backed facts, at least 1). Values are rounded to 0.5 by largest remainder, so they sum exactly to the total. Each criterion gets at least 0.5.
+   - **Marks:** the question total is split across criteria in proportion to their number of facts (a generated criterion counts only its backed facts, at least 1). *(Replaced by the 2026-12-22 design, section 4; still true for a teacher's answer.)* Values are rounded to 0.5 by largest remainder, so they sum exactly to the total. Each criterion gets at least 0.5.
    - NLI and similarity thresholds start at 0.5 (entailment) and 0.85 (similarity). The builder calibrates them on the NLP paper.
 6. **Assemble.** The model answer is the parts' paragraphs, in order, separated by blank lines. If the teacher gave the model answer, it is unchanged. Criteria follow part order. Each criterion carries `sources` (document title + page numbers of its passages) and `warnings`. The response also lists `uncovered_parts`.
 
