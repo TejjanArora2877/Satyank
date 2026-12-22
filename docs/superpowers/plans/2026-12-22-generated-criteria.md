@@ -50,10 +50,10 @@
 
 ### Task 2: Drop the front-matter filter; shared text windows; length-sorted checks
 
-**Files:** Modify `passages.py`, `checks.py`, `generator.py` (imports only). Create `text.py`. Test `tests/test_rubric_passages.py`, `tests/test_rubric_checks.py`, `tests/test_rubric_text.py`.
+**Files:** Modify `passages.py`, `checks.py`, `generator.py` (imports only). Create `windows.py`. Test `tests/test_rubric_passages.py`, `tests/test_rubric_checks.py`, `tests/test_rubric_windows.py`.
 
 **Interfaces (produces):**
-- `text.sentences(text) -> List[str]`, `text.premise_units(texts) -> List[str]` (moved from `generator.py` unchanged), `text.long_windows(texts) -> List[str]`: runs of three or more consecutive sentences, from each start as far as `WINDOW_TOKENS` allows.
+- `windows.sentences(text) -> List[str]`, `windows.premise_units(texts) -> List[str]` (moved from `generator.py` unchanged), `windows.long_windows(texts) -> List[str]`: runs of three or more consecutive sentences, from each start as far as `WINDOW_TOKENS` allows.
 - `checks.entailments(pairs: List[Tuple[str, str]]) -> List[float]`: sends pairs to `predict_nli_batch` sorted by length, returns them in the caller's order. `unsupported_points` uses it.
 - `checks.earned_by(answer: str, fact: str, question: str, name: str, model_answer: str) -> bool`: the real grader (`GradingEngine.evaluate_criterion`, `max_marks=1.0`, `citations=[]`, `feedback_mode="none"`) gives `answer` at least half marks for `fact`.
 - `passages_for` asks the retriever for exactly `top_k` and keeps every passage. `is_front_matter`, its patterns, `_page_start` and `CANDIDATES_PER_PASSAGE` are gone.
@@ -107,7 +107,7 @@ How `part_marks` decides, in order: a part's tokens lie between its first 60 cha
 
 **Files:** Create `facts.py`. Test `tests/test_rubric_facts.py`.
 
-**Interfaces (consumes):** `llm.list_facts`, `checks.unsupported_points`, `checks.entailments`, `checks.earned_by`, `text.premise_units`.
+**Interfaces (consumes):** `llm.list_facts`, `checks.unsupported_points`, `checks.entailments`, `checks.earned_by`, `windows.premise_units`.
 **Interfaces (produces):** `choose_facts(part: str, context: str, asked: str, paragraph: str, passages: List[Passage]) -> Tuple[List[str], bool]`: the kept facts in order, and whether the textbook backs them. `asked` is the question's own text.
 
 - [ ] **Step 1: Failing tests**, with `list_facts` patched and the real models: one test per check in the spec's section 3 (not in the answer; not in the textbook; item counting; the question says it; the question's wording earns it; same as an earlier fact), then `test_unbacked_facts_are_used_only_when_nothing_is_backed` and `test_fallback_still_drops_what_the_question_says`.

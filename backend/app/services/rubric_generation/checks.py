@@ -1,10 +1,10 @@
 """
-Code checks on generated points and the marks split. Pure functions over the project's
-existing models; no model is loaded here.
+Checks on generated facts and the marks split. Pure functions over the project's existing models and
+grader; no model is loaded here.
 """
 import math
 import re
-from typing import List
+from typing import List, Tuple
 
 import numpy as np
 
@@ -21,21 +21,37 @@ OVERLAP_MAX = 0.85
 _UNIT = 0.5
 
 
+def entailments(pairs: List[Tuple[str, str]]) -> List[float]:
+    """
+    How likely each premise entails its hypothesis, in the order given. The pairs are sent sorted by
+    length: the model pads every pair of a batch to the longest one, so mixing lengths wastes most of
+    the work. The scores do not depend on the order.
+    """
+    order = sorted(range(len(pairs)), key=lambda i: len(pairs[i][0]) + len(pairs[i][1]))
+    out = [0.0] * len(pairs)
+    if pairs:
+        for i, score in zip(order, ModelsLoader.predict_nli_batch([pairs[i] for i in order])):
+            out[i] = score["entailment"]
+    return out
+
+
 def unsupported_points(points: List[str], premises: List[str]) -> List[str]:
     """Points that no premise entails with probability >= ENTAIL_MIN."""
     if not points:
         return []
     if not premises:
         return list(points)
-    pairs = [(premise, point) for point in points for premise in premises]
-    scores = ModelsLoader.predict_nli_batch(pairs)
+    scores = entailments([(premise, point) for point in points for premise in premises])
     n = len(premises)
-    unsupported = []
-    for i, point in enumerate(points):
-        best = max(s["entailment"] for s in scores[i * n:(i + 1) * n])
-        if best < ENTAIL_MIN:
-            unsupported.append(point)
-    return unsupported
+    return [point for i, point in enumerate(points) if max(scores[i * n:(i + 1) * n]) < ENTAIL_MIN]
+
+
+def earned_by(answer: str, fact: str, question: str, name: str, model_answer: str) -> bool:
+    """True if the grader would give `answer` at least half the marks of a criterion with this one fact."""
+    result, _ = GradingEngine.evaluate_criterion(
+        question=question, criterion_name=name, criterion_description=fact, max_marks=1.0,
+        model_answer=model_answer, student_text=answer, citations=[], feedback_mode="none")
+    return result.awarded_marks >= 0.5
 
 
 # Points that describe the marking rather than the subject ("... are correctly identified").

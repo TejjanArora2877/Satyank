@@ -9,10 +9,8 @@ from fastapi.testclient import TestClient
 from backend.app.database import get_db
 from backend.app.main import app
 from backend.app.services.rubric_generation import passages as P
-import pytest
-
 from backend.app.services.rubric_generation.passages import (
-    Passage, is_covered, is_front_matter, passages_for, ready_documents_in_scope,
+    Passage, is_covered, passages_for, ready_documents_in_scope,
 )
 
 client = TestClient(app)
@@ -116,70 +114,20 @@ def test_covered_by_best_score(monkeypatch):
     assert is_covered([low, high]) is True
 
 
-# --- front matter ----------------------------------------------------------------------------
-# A table of contents, list of figures or an introduction that summarises each chapter names every
-# topic, so the retriever ranks it high, but it is about the book, not the subject.
-
-@pytest.mark.parametrize("page_start, text", [
-    ("Contents List of Figures ix Introduction 1 1 Formal Language Theory 11",
-     "Contents List of Figures ix Introduction 1 1 Formal Language Theory 11"),
-    ("viii Contents 10 Linguistic Annotation 238", "viii Contents 10 Linguistic Annotation 238"),
-    ("List of Figures 1.1 Chomsky's hierarchy of languages. 39", "4.6 Table T obtained by Earley's algorithm. 112"),
-    ("xviii Notes on Contributors Shuly Wintner is a professor", "He works on formal grammars."),
-    ("Notes on Contributors xix multiple-choice tests", "and machine translation."),
-    ("Preface We started work on this handbook", "We thank the contributors."),
-    ("Statistical modeling has become a primary tool.",
-     "In Chapter 3 Ciprian Chelba offers a clear and concise account of language modeling."),
-    ("Part I concludes with parsing.",
-     "Part I concludes with the formal foundations of parsing in Chapter 4."),
-])
-def test_front_matter_is_recognised(page_start, text):
-    assert is_front_matter(page_start, text) is True
-
-
-@pytest.mark.parametrize("text", [
-    "A finite state automaton recognises a regular language.",
-    "A more detailed explanation of TAGs can be found in Chapter 4, Section 7.",
-    "For an accessible modern treatment, see Papadimitriou (1994, Chapter 2).",
-    "In fact, the two formulations result in identical models. See Chapter 5 of this book, MAXIMUM ENTROPY.",
-    "Chapter 10 in this volume, LINGUISTIC ANNOTATION, covers corpora.",
-    "ACKNOWLEDGMENT The authors would like to express their gratitude.",
-    "This work is described in more detail in Chapter 9 of this book, ARTIFICIAL NEURAL NETWORKS.",
-])
-def test_body_text_is_not_front_matter(text):
-    assert is_front_matter(text, text) is False
-
-
-def _insert_chunks(doc_id, pages):
-    """pages: list of (page_number, [chunk texts]) in document order."""
-    _insert_doc(doc_id, "ready")
-    i = 0
-    with get_db() as conn:
-        for page, texts in pages:
-            for t in texts:
-                conn.execute(
-                    "INSERT INTO document_chunks (id, document_id, chunk_index, page_number, text, char_count) "
-                    "VALUES (?, ?, ?, ?, ?, ?)", (f"{doc_id}-{i}", doc_id, i, page, t, len(t)))
-                i += 1
-
-
-def test_front_matter_passages_are_skipped_and_replaced(monkeypatch):
+def test_passages_keep_the_retrievers_order_and_count(monkeypatch):
+    # No passage is judged by its headings: whether a textbook backs a fact is checked on its text.
     from backend.app.models import EvidenceCitation
-    toc = "Contents 1 Formal Language Theory 11 2 Computational Complexity 43"
-    figs = ["List of Figures 1.1 Chomsky's hierarchy of languages. 39", "4.6 Earley's algorithm table. 112"]
-    intro = "In Chapter 1 Shuly Wintner introduces regular languages and finite state automata."
-    body1 = "A finite state automaton recognises exactly the regular languages."
-    body2 = "Regular languages are closed under union, intersection and complement."
-    _insert_chunks("fm", [(9, [toc]), (11, figs), (28, [intro]), (40, [body1]), (41, [body2])])
-    ranked = [("fm", 9, toc), ("fm", 11, figs[1]), ("fm", 28, intro), ("fm", 40, body1), ("fm", 41, body2)]
+    _insert_doc("book", "ready")
+    texts = ["Contents 1 Formal Language Theory 11", "In Chapter 1 the authors introduce regular languages.",
+             "A finite state automaton recognises a regular language."]
     asked = {}
 
     def fake(cls, query, top_k=4, doc_scope=None, candidate_pool_size=15):
         asked["top_k"] = top_k
-        return [EvidenceCitation(document_id=d, document_title="NLP", page_number=p, snippet=t,
-                                 similarity_score=5.0 - i) for i, (d, p, t) in enumerate(ranked)][:top_k]
+        return [EvidenceCitation(document_id="book", document_title="NLP", page_number=i + 1, snippet=t,
+                                 similarity_score=5.0 - i) for i, t in enumerate(texts)][:top_k]
 
     monkeypatch.setattr(P.HybridRetriever, "retrieve_evidence", classmethod(fake))
-    got = passages_for("regular languages and finite state automata", ["fm"], top_k=2)
-    assert [p.page_number for p in got] == [40, 41]
-    assert asked["top_k"] > 2  # more candidates than needed, so skipped ones are replaced
+    got = passages_for("regular languages", ["book"], top_k=2)
+    assert asked["top_k"] == 2
+    assert [p.text for p in got] == texts[:2]

@@ -4,7 +4,8 @@ import pytest
 
 from backend.app.services.models_loader import ModelsLoader
 from backend.app.services.rubric_generation.checks import (
-    ENTAIL_MIN, OVERLAP_MAX, has_item_counting_wording, not_facts, overlapping, split_marks, unsupported_points,
+    ENTAIL_MIN, OVERLAP_MAX, earned_by, entailments, has_item_counting_wording, not_facts, overlapping, split_marks,
+    unsupported_points,
 )
 
 PREMISE = "Regular languages are closed under intersection."
@@ -55,6 +56,37 @@ def test_unsupported_points_any_premise_supports():
 def test_unsupported_points_empty_inputs():
     assert unsupported_points([], [PREMISE]) == []
     assert unsupported_points(["a point", "another"], []) == ["a point", "another"]
+
+
+def test_entailments_are_sent_by_length_and_returned_in_order(monkeypatch):
+    # Pairs of similar length are padded together, which makes a long list several times faster.
+    sent = []
+
+    def fake(cls, pairs, **kwargs):
+        sent.extend(pairs)
+        return [{"entailment": len(p) / 100, "neutral": 0.0, "contradiction": 0.0} for p, _ in pairs]
+
+    monkeypatch.setattr(ModelsLoader, "predict_nli_batch", classmethod(fake))
+    pairs = [("c" * 30, "h"), ("a" * 10, "h"), ("b" * 20, "h"), ("a" * 10, "h")]
+    assert entailments(pairs) == [0.3, 0.1, 0.2, 0.1]
+    assert [len(p) for p, _ in sent] == [10, 10, 20, 30]
+    assert entailments([]) == []
+
+
+def test_earned_by_asks_the_real_grader():
+    ask = dict(question="What is a hash table?", name="What is a hash table",
+               model_answer="A hash table stores keys in an array of buckets. A hash function picks the bucket.")
+    fact = "A hash table stores keys in an array of buckets"
+    assert earned_by("A hash table stores keys in an array of buckets.", fact, **ask) is True
+    assert earned_by("What is a hash table?", fact, **ask) is False
+    assert earned_by("Paris is the capital of France.", fact, **ask) is False
+
+
+def test_earned_by_finds_a_fact_the_question_gives_away():
+    # The grader accepts a restated question for some facts the question does not state.
+    ask = dict(question="Explain what a stack is.", name="Explain what a stack is",
+               model_answer="A stack is a last in first out data structure. Items are pushed onto the top.")
+    assert earned_by("Explain what a stack is.", "A stack is a last in first out data structure", **ask) is True
 
 
 def test_item_counting_wording_detected():

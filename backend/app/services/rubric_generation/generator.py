@@ -28,6 +28,7 @@ from backend.app.services.rubric_generation import checks, llm
 from backend.app.services.rubric_generation import parts as parts_mod
 from backend.app.services.rubric_generation import passages as passages_mod
 from backend.app.services.rubric_generation.passages import Passage
+from backend.app.services.rubric_generation.windows import premise_units, sentences
 
 MAX_NAME_WORDS = 8
 
@@ -78,9 +79,6 @@ class _Part:
 
 # --- text helpers ------------------------------------------------------------------------
 
-_SENTENCE_END = re.compile(r"(?<=[.?!])\s+(?=[A-Z0-9(\[\"'])")
-
-
 # "(20 marks)", "[20 marks]", "20 marks" (optionally with a trailing ".") ending the question. It is the
 # question's total, not its wording, so it is kept out of the parts, the search queries and the prompts.
 _TRAILING_MARKS = re.compile(
@@ -91,27 +89,6 @@ _TRAILING_MARKS = re.compile(
 
 def _without_trailing_marks(question_text: str) -> str:
     return _TRAILING_MARKS.sub("", question_text or "")
-
-
-def _sentences(text: str) -> List[str]:
-    out: List[str] = []
-    for line in (text or "").splitlines():
-        out.extend(s.strip() for s in _SENTENCE_END.split(line.strip()) if s.strip())
-    return out
-
-
-def _premise_units(texts: List[str]) -> List[str]:
-    """
-    Each sentence and each pair of adjacent sentences of the texts. The NLI model reads at most 256
-    tokens and often calls a sentence buried in a long passage "neutral", so whole textbook chunks
-    are poor premises; sentence windows keep the check strict but stop it missing stated facts.
-    """
-    units: List[str] = []
-    for text in texts:
-        sents = _sentences(text)
-        units.extend(sents)
-        units.extend(f"{a} {b}" for a, b in zip(sents, sents[1:]))
-    return list(dict.fromkeys(units))
 
 
 def _short_name(text: str) -> str:
@@ -188,8 +165,8 @@ def _check_marks_fit(max_marks: float, n: int) -> None:
 def _build_criterion(part: _Part, teacher_answer: bool) -> Tuple[GeneratedCriterion, int]:
     """One checked criterion for a part, and its weight (number of facts it is marked on) for the marks split."""
     sources = _sources(part.passages)
-    facts = _sentences(part.paragraph)
-    ungrounded = checks.unsupported_points(facts, _premise_units([p.text for p in part.passages]))
+    facts = sentences(part.paragraph)
+    ungrounded = checks.unsupported_points(facts, premise_units([p.text for p in part.passages]))
     listing = [f for f in facts if checks.has_item_counting_wording(f)]
     if not teacher_answer:
         # The paragraph is the model's: an instruction is not a fact a student can state, an unbacked
@@ -230,16 +207,16 @@ def _warn_overlaps(criteria: List[GeneratedCriterion]) -> None:
                 break
 
 
-def _assign_sentences(sentences: List[str], part_texts: List[str]) -> List[List[str]]:
+def _assign_sentences(answer: List[str], part_texts: List[str]) -> List[List[str]]:
     """Each sentence goes to the part it is most similar to (MiniLM cosine), in answer order."""
     assigned: List[List[str]] = [[] for _ in part_texts]
     if len(part_texts) == 1:
-        assigned[0] = list(sentences)
+        assigned[0] = list(answer)
         return assigned
     part_embs = np.asarray(ModelsLoader.encode_texts(part_texts))
-    sent_embs = np.asarray(ModelsLoader.encode_texts(sentences))
+    sent_embs = np.asarray(ModelsLoader.encode_texts(answer))
     best = (sent_embs @ part_embs.T).argmax(axis=1)
-    for sentence, k in zip(sentences, best):
+    for sentence, k in zip(answer, best):
         assigned[int(k)].append(sentence)
     return assigned
 
@@ -277,7 +254,7 @@ def _neither(question_text: str, max_marks: float, doc_ids: List[str]) -> Genera
 def _teacher_answer(question_text: str, max_marks: float, doc_ids: List[str],
                     model_answer: str) -> GenerationResult:
     qp = _split(question_text)
-    assigned = _assign_sentences(_sentences(model_answer), qp.parts)
+    assigned = _assign_sentences(sentences(model_answer), qp.parts)
     parts: List[_Part] = []
     unaddressed: List[int] = []  # part indexes with no sentence
     owner: List[int] = []  # part index of each built part
@@ -318,7 +295,7 @@ def _criteria_only(question_text: str, doc_ids: List[str],
     if not covered:
         raise NothingCovered()
     model_answer = "\n\n".join(p.paragraph for p in covered)
-    premises = _premise_units([p.paragraph for p in covered])
+    premises = premise_units([p.paragraph for p in covered])
     out = [_given_criteria(c) for c in criteria]
     for c in out:
         # A description is covered when every one of its "; "-separated points is entailed.
