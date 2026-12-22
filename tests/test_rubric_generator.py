@@ -1,23 +1,26 @@
 """Generate a question's model answer and rubric (the four cases).
 
-The LLM calls (write_part_answer, name_criterion, split_with_llm) and retrieval (passages_for,
-ready_documents_in_scope) are patched; the checks use the real NLI and MiniLM models, so the
-passages and sentences are short and unambiguous.
+The LLM calls (write_part_answer, list_facts, name_criterion, split_with_llm) and retrieval
+(passages_for, ready_documents_in_scope) are patched; the checks use the real NLI and MiniLM models,
+so the passages and sentences are short and unambiguous.
 
-A criterion's facts are the sentences of its part's answer paragraph (the generated one, or the
-teacher's sentences assigned to the part); the model only names the criterion.
+A generated criterion's facts are those listed for its part's answer that pass the checks
+(test_rubric_facts.py), or the rows of the question's table. A teacher's criterion's facts are the
+teacher's sentences assigned to the part.
 """
 from typing import Dict, List, Optional
 
 import pytest
 
 from backend.app.config import settings
+from backend.app.services.models_loader import ModelsLoader
 from backend.app.services.rubric_generation import checks, llm, passages
 from backend.app.services.rubric_generation.generator import (
     GeneratedCriterion, GenerationInputError, GenerationResult, NothingCovered, generate_for_question,
 )
 from backend.app.services.rubric_generation.llm import GenerationTimeout, GenerationUnavailable
 from backend.app.services.rubric_generation.passages import Passage
+from backend.app.services.rubric_generation.windows import sentences
 
 HASH_Q = "What is a hash table?"
 BIN_Q = "Describe how binary search works."
@@ -40,7 +43,17 @@ UNSUPPORTED = "Hash tables keep their keys sorted in alphabetical order."
 INVENTED = "Hash tables were invented by IBM engineers in 1953."
 
 # Checked in this order: a query with context may mention hashing before its binary-search part.
-KEYS = ("binary", "stack", "hash")
+KEYS = ("scale", "binary", "stack", "hash")
+
+NOMINAL = "For Scale Nominal, Comparison is equality only, and Measure is accuracy."
+ORDINAL = "For Scale Ordinal, Comparison is relative order, and Measure is rank correlation."
+RATIO = "For Scale Ratio, Comparison is products and ratios, and Measure is perplexity."
+NOMINAL_TEXT = "The comparison on a nominal scale is equality only. The measure for a nominal scale is accuracy."
+ORDINAL_TEXT = "The comparison on an ordinal scale is relative order. The measure for an ordinal scale is rank correlation."
+SCALE_Q = "Describe what each measurement scale allows."
+SCALE_SENTENCES = ["A measurement scale fixes which operations on its values make sense.",
+                   "A thermometer is an instrument with an interval scale."]
+SCALE_TEXT = " ".join(SCALE_SENTENCES)
 
 
 def _key(part: str) -> str:
@@ -62,29 +75,36 @@ DEFAULT_PASSAGES = {
     "hash": [_passage(HASH_TEXT, 12)],
     "binary": [_passage(BIN_TEXT, 40)],
     "stack": [_passage(STACK_TEXT, 55)],
+    "scale": [_passage(SCALE_TEXT, 70)],
 }
-DEFAULT_PARAGRAPHS = {"hash": HASH_TEXT, "binary": BIN_TEXT, "stack": STACK_TEXT}
+DEFAULT_PARAGRAPHS = {"hash": HASH_TEXT, "binary": BIN_TEXT, "stack": STACK_TEXT, "scale": SCALE_TEXT}
 DEFAULT_NAMES = {"hash": "Hash table storage", "binary": "Binary search method", "stack": "Stack order"}
 
 
 class FakeWorld:
     """Scripted retrieval and LLM replies, keyed by part topic; records every call."""
 
-    def __init__(self, monkeypatch, *, passages_by_key=None, paragraphs=None, names=None,
-                 llm_split: Optional[List[str]] = None, ready=("doc1",)):
+    def __init__(self, monkeypatch, *, passages_by_key=None, paragraphs=None, names=None, facts=None,
+                 by_query=None, llm_split: Optional[List[str]] = None, ready=("doc1",)):
         self.passages_by_key = dict(DEFAULT_PASSAGES, **(passages_by_key or {}))
         self.paragraphs = dict(DEFAULT_PARAGRAPHS, **(paragraphs or {}))
         self.names: Dict[str, Optional[str]] = dict(DEFAULT_NAMES, **(names or {}))
+        self.facts: Dict[str, List[str]] = facts or {}  # by topic; default: the answer's sentences
+        self.by_query: Dict[str, List[Passage]] = by_query or {}  # exact query -> passages
         self.llm_split = llm_split or []
         self.ready = list(ready)
         self.calls: Dict[str, list] = {"passages_for": [], "write_part_answer": [],
-                                       "name_criterion": [], "split_with_llm": [], "ready": []}
+                                       "prompt_rows": [], "list_facts": [], "name_criterion": [],
+                                       "split_with_llm": [], "ready": []}
         self.answer_side_effects: Dict[int, Exception] = {}
         monkeypatch.setattr(passages, "ready_documents_in_scope", self._ready)
         monkeypatch.setattr(passages, "passages_for", self._passages_for)
         monkeypatch.setattr(llm, "write_part_answer", self._write_part_answer)
+        monkeypatch.setattr(llm, "list_facts", self._list_facts)
         monkeypatch.setattr(llm, "name_criterion", self._name_criterion)
         monkeypatch.setattr(llm, "split_with_llm", self._split_with_llm)
+        # Short questions like these earn many of their own facts from the real grader (test_rubric_facts.py).
+        monkeypatch.setattr(checks, "earned_by", lambda *a, **k: False)
 
     def _ready(self, doc_scope):
         self.calls["ready"].append(doc_scope)
@@ -92,14 +112,21 @@ class FakeWorld:
 
     def _passages_for(self, query, doc_ids, top_k=5):
         self.calls["passages_for"].append((query, list(doc_ids)))
+        if query in self.by_query:
+            return list(self.by_query[query])
         return list(self.passages_by_key[_key(query)])
 
     def _write_part_answer(self, part, context, passages_, table_sentences):
         self.calls["write_part_answer"].append(part)
+        self.calls["prompt_rows"].append(list(table_sentences))
         n = len(self.calls["write_part_answer"])
         if n in self.answer_side_effects:
             raise self.answer_side_effects[n]
         return self.paragraphs[_key(part)]
+
+    def _list_facts(self, part, answer):
+        self.calls["list_facts"].append(part)
+        return list(self.facts.get(_key(part), [x.rstrip(".") for x in sentences(answer)]))
 
     def _name_criterion(self, part, facts):
         self.calls["name_criterion"].append({"part": part, "facts": list(facts)})
@@ -110,156 +137,91 @@ class FakeWorld:
         return list(self.llm_split)
 
     def llm_calls(self):
-        return (len(self.calls["write_part_answer"]) + len(self.calls["name_criterion"])
+        return (len(self.calls["write_part_answer"]) + len(self.calls["name_criterion"]) + len(self.calls["list_facts"])
                 + len(self.calls["split_with_llm"]))
+
+
+def _joined(listed: List[str]) -> str:
+    return "; ".join(x.rstrip(".") for x in listed)
 
 
 # --- neither case -------------------------------------------------------------------------
 
 
-def test_neither_case_builds_one_criterion_per_covered_part_from_its_answer_sentences(monkeypatch):
+def test_neither_case_builds_one_criterion_per_part_from_its_facts(monkeypatch):
     w = FakeWorld(monkeypatch)
     result = generate_for_question(TWO_PARTS, 10, "ALL")
     assert isinstance(result, GenerationResult)
     assert result.model_answer == HASH_TEXT + "\n\n" + BIN_TEXT
     assert result.model_answer_generated is True
-    assert [c.name for c in result.criteria] == ["Hash table storage", "Binary search method"]
     assert all(isinstance(c, GeneratedCriterion) for c in result.criteria)
-    # every sentence of the part's answer is one fact the criterion is marked on
-    assert result.criteria[0].description == HASH_TEXT
-    assert result.criteria[1].description == BIN_TEXT
+    # the grader marks a criterion fact by fact, and cuts it at "; "
+    assert [c.description for c in result.criteria] == [_joined(HASH_SENTENCES), _joined(BIN_SENTENCES)]
     assert [c.warnings for c in result.criteria] == [[], []]
     assert result.uncovered_parts == []
     assert result.model == settings.OLLAMA_MODEL
-    # the model only names each criterion, from its part and its facts
-    assert w.calls["name_criterion"] == [{"part": HASH_Q, "facts": HASH_SENTENCES},
-                                         {"part": BIN_Q, "facts": BIN_SENTENCES}]
-    assert w.calls["passages_for"] == [(HASH_Q, ["doc1"]), (BIN_Q, ["doc1"])]
     assert w.calls["split_with_llm"] == []
 
 
-def test_every_backed_sentence_is_a_fact_however_many_there_are(monkeypatch):
-    sentences = HASH_SENTENCES + ["Chaining keeps a list of keys in each bucket.",
-                                  "Open addressing stores colliding keys in other buckets.",
-                                  "A good hash function spreads keys evenly over the buckets.",
-                                  "The load factor is the number of keys divided by the number of buckets."]
-    text = " ".join(sentences)
-    FakeWorld(monkeypatch, passages_by_key={"hash": [_passage(text, 12)]}, paragraphs={"hash": text})
-    (crit,) = generate_for_question(HASH_Q, 7, "ALL").criteria
-    assert crit.description == text
-    assert crit.warnings == []
-
-
-def test_context_is_prepended_to_each_part_query(monkeypatch):
+def test_criterion_is_named_after_the_part_without_a_naming_call(monkeypatch):
     w = FakeWorld(monkeypatch)
-    question = "Hashing and searching are covered in unit 3. " + TWO_PARTS
-    generate_for_question(question, 10, "ALL")
-    queries = [q for q, _ in w.calls["passages_for"]]
-    assert queries == ["Hashing and searching are covered in unit 3. " + HASH_Q,
-                       "Hashing and searching are covered in unit 3. " + BIN_Q]
-
-
-def test_uncovered_part_is_listed_and_gets_no_criterion(monkeypatch):
-    w = FakeWorld(
-        monkeypatch,
-        passages_by_key={"stack": [_passage(STACK_TEXT, 55, score=BELOW_MIN)]},
-        paragraphs={"binary": None},  # the model said NOT_COVERED
-    )
-    result = generate_for_question(THREE_PARTS, 10, "ALL")
-    assert result.uncovered_parts == [BIN_Q, STACK_Q]
-    assert [c.name for c in result.criteria] == ["Hash table storage"]
-    assert result.criteria[0].max_marks == 10
-    assert result.model_answer == HASH_TEXT
-    assert w.calls["write_part_answer"] == [HASH_Q, BIN_Q]  # never for the retrieval-uncovered part
-    assert [c["part"] for c in w.calls["name_criterion"]] == [HASH_Q]
-
-
-def test_all_parts_uncovered_raises_nothing_covered(monkeypatch):
-    w = FakeWorld(monkeypatch, passages_by_key={"hash": [], "binary": [_passage(BIN_TEXT, score=BELOW_MIN)]})
-    with pytest.raises(NothingCovered):
-        generate_for_question(TWO_PARTS, 10, "ALL")
-    assert w.calls["write_part_answer"] == []
+    long_part = "Explain how a hash table stores keys and handles collisions between keys in buckets."
+    result = generate_for_question(f"{long_part} {BIN_Q}", 10, "ALL")
+    assert [c.name for c in result.criteria] == ["Explain how a hash table stores keys and",
+                                                 "Describe how binary search works"]
     assert w.calls["name_criterion"] == []
 
 
-def test_unbacked_sentence_is_left_out_of_the_criterion(monkeypatch):
-    # The model answer keeps it (it is the model's paragraph); the criterion does not mark it.
+def test_every_usable_fact_is_marked_however_many_there_are(monkeypatch):
+    more = HASH_SENTENCES + ["Chaining keeps a list of keys in each bucket.",
+                             "Open addressing stores colliding keys in other buckets.",
+                             "A good hash function spreads keys evenly over the buckets.",
+                             "The load factor is the number of keys divided by the number of buckets."]
+    text = " ".join(more)
+    FakeWorld(monkeypatch, passages_by_key={"hash": [_passage(text, 12)]}, paragraphs={"hash": text})
+    (crit,) = generate_for_question(HASH_Q, 7, "ALL").criteria
+    assert crit.description == _joined(more)
+    assert crit.warnings == []
+
+
+def test_unbacked_fact_is_left_out_of_the_criterion_but_not_of_the_answer(monkeypatch):
     paragraph = f"{HASH_SENTENCES[0]} {UNSUPPORTED} {HASH_SENTENCES[1]}"
-    w = FakeWorld(monkeypatch, paragraphs={"hash": paragraph})
+    FakeWorld(monkeypatch, paragraphs={"hash": paragraph})
     result = generate_for_question(HASH_Q, 6, "ALL")
     (crit,) = result.criteria
     assert result.model_answer == paragraph
-    assert crit.description == f"{HASH_SENTENCES[0]} {HASH_SENTENCES[1]}"
+    assert crit.description == _joined(HASH_SENTENCES[:2])
     assert crit.warnings == []
-    assert w.calls["name_criterion"][0]["facts"] == HASH_SENTENCES[:2]
 
 
-def test_criterion_with_no_backed_sentence_is_kept_with_warnings(monkeypatch):
-    FakeWorld(monkeypatch, paragraphs={"hash": f"{UNSUPPORTED} {INVENTED}"}, names={"hash": "Hash table history"})
+def test_unbacked_facts_warn_when_there_is_nothing_else(monkeypatch):
+    FakeWorld(monkeypatch, paragraphs={"hash": f"{UNSUPPORTED} {INVENTED}"})
     (crit,) = generate_for_question(HASH_Q, 4, "ALL").criteria
-    assert crit.name == "Hash table history"
-    assert crit.description == f"{UNSUPPORTED} {INVENTED}"
-    assert crit.warnings == [f"Not backed by the selected textbooks: {UNSUPPORTED}",
-                             f"Not backed by the selected textbooks: {INVENTED}"]
+    assert crit.description == _joined([UNSUPPORTED, INVENTED])
+    assert crit.warnings == [f"Not backed by the selected textbooks: {UNSUPPORTED[:-1]}",
+                             f"Not backed by the selected textbooks: {INVENTED[:-1]}"]
     assert crit.max_marks == 4
 
 
-INSTRUCTION = "Describe how a hash function maps each key to a bucket index."  # the NLI check passes it
-INSTRUCTION_2 = "Explain why two keys can map to the same bucket."
+ONE_FACT = "Rests on one fact: a student gets all of its marks or none. Consider adding more."
+BY_HAND = "No factual point was left after the checks; write this criterion by hand"
 
 
-def test_instruction_sentence_is_left_out(monkeypatch):
-    FakeWorld(monkeypatch, paragraphs={"hash": f"{HASH_SENTENCES[0]} {INSTRUCTION}"})
+def test_one_fact_warns(monkeypatch):
+    FakeWorld(monkeypatch, facts={"hash": [HASH_SENTENCES[0][:-1]]})
     (crit,) = generate_for_question(HASH_Q, 6, "ALL").criteria
-    assert crit.description == HASH_SENTENCES[0]
-    assert crit.warnings == []
-    assert crit.max_marks == 6
+    assert crit.description == HASH_SENTENCES[0][:-1]
+    assert crit.warnings == [ONE_FACT]
 
 
-def test_answer_of_only_instructions_leaves_the_criterion_blank_for_the_teacher(monkeypatch):
-    w = FakeWorld(monkeypatch, paragraphs={"hash": f"{INSTRUCTION} {INSTRUCTION_2}"})
-    (crit,) = generate_for_question(HASH_Q, 6, "ALL").criteria
-    assert crit.name == "What is a hash table"
-    assert crit.description == ""
-    assert crit.warnings == ["No factual point was left after the checks; write this criterion by hand"]
-    assert crit.max_marks == 6
-    assert w.calls["name_criterion"] == []  # nothing to name
-
-
-LISTY = "A hash table stores keys such as names, numbers and dates."
-
-
-def test_item_counting_sentence_is_left_out_when_other_facts_remain(monkeypatch):
-    # The grader would mark the whole criterion by counting the listed items.
-    text = f"{LISTY} {HASH_SENTENCES[1]}"
-    FakeWorld(monkeypatch, passages_by_key={"hash": [_passage(text, 12)]}, paragraphs={"hash": text})
-    (crit,) = generate_for_question(HASH_Q, 6, "ALL").criteria
-    assert crit.description == HASH_SENTENCES[1]
-    assert crit.warnings == []
-
-
-def test_item_counting_sentence_that_is_the_only_fact_is_kept_with_warning(monkeypatch):
-    FakeWorld(monkeypatch, passages_by_key={"hash": [_passage(LISTY, 12)]}, paragraphs={"hash": LISTY})
-    (crit,) = generate_for_question(HASH_Q, 6, "ALL").criteria
-    assert crit.description == LISTY
-    assert crit.warnings == ["Uses 'such as'-style wording, which is marked by counting items"]
-
-
-def test_unusable_name_falls_back_to_the_part_wording(monkeypatch):
-    long_part = "Explain how a hash table stores keys and handles collisions between keys in buckets."
-    FakeWorld(monkeypatch, names={"hash": None})
-    result = generate_for_question(long_part, 5, "ALL")
+@pytest.mark.parametrize("listed", [[], ["Paris is the capital of France"]])
+def test_no_usable_facts_leaves_a_blank_criterion(monkeypatch, listed):
+    FakeWorld(monkeypatch, facts={"hash": listed})
+    result = generate_for_question(HASH_Q, 6, "ALL")
     (crit,) = result.criteria
-    assert crit.name == "Explain how a hash table stores keys and"
-    assert crit.description == HASH_TEXT
-    assert crit.warnings == []
-    assert crit.max_marks == 5
-
-
-def test_long_name_is_cut_to_eight_words(monkeypatch):
-    FakeWorld(monkeypatch, names={"hash": "How a hash table stores its keys in an array of buckets"})
-    (crit,) = generate_for_question(HASH_Q, 5, "ALL").criteria
-    assert crit.name == "How a hash table stores its keys in"
+    assert (crit.name, crit.description, crit.max_marks) == ("What is a hash table", "", 6)
+    assert crit.warnings == [BY_HAND]
+    assert result.model_answer == HASH_TEXT
 
 
 def test_overlapping_criteria_warn_on_the_later_one(monkeypatch):
@@ -270,15 +232,226 @@ def test_overlapping_criteria_warn_on_the_later_one(monkeypatch):
     assert result.criteria[1].warnings == ["Overlaps with criterion 1"]
 
 
+def test_criterion_names_are_unique(monkeypatch):
+    # The grader and the saved warnings both look a criterion up by its name.
+    FakeWorld(monkeypatch)
+    opening = "How, in your own words, does a hash"
+    result = generate_for_question(f"{opening} table store keys? {opening} table find keys? {opening} table lose keys?",
+                                   9, "ALL")
+    assert [c.name for c in result.criteria] == [opening, f"{opening} (2)", f"{opening} (3)"]
+
+
+# --- searching the textbook ----------------------------------------------------------------
+
+
+def test_part_is_searched_with_its_own_words(monkeypatch):
+    w = FakeWorld(monkeypatch)
+    generate_for_question("Hashing and searching are covered in unit 3. " + TWO_PARTS, 10, "ALL")
+    assert w.calls["passages_for"] == [(HASH_Q, ["doc1"]), (BIN_Q, ["doc1"])]
+
+
+def test_search_falls_back_to_previous_part_then_context(monkeypatch):
+    context, vague = "Hash tables store keys.", "State the cost of using one."
+    miss = [_passage("Trees have roots.", score=BELOW_MIN)]
+    w = FakeWorld(monkeypatch, by_query={vague: miss, f"{HASH_Q} {vague}": []},
+                  paragraphs={"hash": HASH_TEXT})
+    monkeypatch.setattr(llm, "write_part_answer", lambda part, *a: HASH_TEXT)
+    monkeypatch.setattr(llm, "list_facts", lambda *a: [HASH_SENTENCES[1][:-1]])
+    result = generate_for_question(f"{context} {HASH_Q} {vague}", 10, "ALL")
+    assert [q for q, _ in w.calls["passages_for"]] == [
+        HASH_Q, vague, f"{HASH_Q} {vague}", f"{context} {vague}"]
+    assert result.uncovered_parts == []
+
+
+def test_no_search_is_repeated(monkeypatch):
+    w = FakeWorld(monkeypatch, passages_by_key={"hash": []})
+    with pytest.raises(NothingCovered):
+        generate_for_question(HASH_Q, 10, "ALL")  # no previous part and no context: one search, not three
+    assert [q for q, _ in w.calls["passages_for"]] == [HASH_Q]
+
+
+# --- parts the textbook does not cover -------------------------------------------------------
+
+
+def test_uncovered_part_without_stated_marks_gives_them_up(monkeypatch):
+    miss = [_passage(STACK_TEXT, 55, score=BELOW_MIN)]
+    w = FakeWorld(
+        monkeypatch,
+        by_query={STACK_Q: miss, f"{BIN_Q} {STACK_Q}": miss},
+        paragraphs={"binary": None},  # the model said NOT_COVERED
+    )
+    result = generate_for_question(THREE_PARTS, 10, "ALL")
+    assert result.uncovered_parts == [BIN_Q, STACK_Q]
+    assert [c.name for c in result.criteria] == ["What is a hash table"]
+    assert result.criteria[0].max_marks == 10
+    assert result.model_answer == HASH_TEXT
+    assert w.calls["write_part_answer"] == [HASH_Q, BIN_Q]  # never for the retrieval-uncovered part
+    assert w.calls["list_facts"] == [HASH_Q]
+
+
+def test_uncovered_part_with_stated_marks_keeps_them_blank(monkeypatch):
+    FakeWorld(monkeypatch, paragraphs={"binary": None})
+    result = generate_for_question(f"{HASH_Q} (8 marks) {BIN_Q} (12 marks)", 20, "ALL")
+    assert [(c.name, bool(c.description), c.max_marks) for c in result.criteria] == [
+        ("What is a hash table", True, 8), ("Describe how binary search works", False, 12)]
+    assert result.criteria[1].warnings == [
+        "The selected textbooks don't cover this part; write this criterion by hand"]
+    assert result.criteria[1].sources == []
+    assert result.uncovered_parts == [BIN_Q]
+
+
+@pytest.mark.parametrize("question", [TWO_PARTS, f"{HASH_Q} (8 marks) {BIN_Q} (12 marks)"])
+def test_all_parts_uncovered_raises_nothing_covered(monkeypatch, question):
+    w = FakeWorld(monkeypatch, passages_by_key={"hash": [], "binary": [_passage(BIN_TEXT, score=BELOW_MIN)]})
+    with pytest.raises(NothingCovered):
+        generate_for_question(question, 20, "ALL")
+    assert w.llm_calls() == 0
+
+
+# --- the question's table --------------------------------------------------------------------
+
+BACKED_ROWS = {NOMINAL: [_passage(NOMINAL_TEXT, 71)], ORDINAL: [_passage(ORDINAL_TEXT, 72)],
+               RATIO: [_passage(HASH_TEXT, 99)]}
+UNBACKED_ROWS = {r: [_passage(HASH_TEXT, 99)] for r in (NOMINAL, ORDINAL, RATIO)}
+TABLE_Q = f"{HASH_Q} {SCALE_Q} {NOMINAL} {ORDINAL} {RATIO}"
+
+
+def test_marked_table_gives_one_criterion_per_row(monkeypatch):
+    w = FakeWorld(monkeypatch, by_query=BACKED_ROWS)
+    result = generate_for_question(TABLE_Q, 12, "ALL")
+    assert [(c.name, c.max_marks) for c in result.criteria] == [
+        ("What is a hash table", 6), ("Scale Nominal", 2), ("Scale Ordinal", 2), ("Scale Ratio", 2)]
+    assert [c.description for c in result.criteria[1:]] == [NOMINAL, ORDINAL, RATIO]
+    assert result.criteria[0].warnings == []
+    assert result.criteria[1].warnings == [
+        "These 3 criteria come from the table in the question. A student who copies the table can earn their 6 marks."]
+    assert result.criteria[2].warnings == []
+    assert w.calls["list_facts"] == [HASH_Q]  # the table's part is marked on its rows
+    assert result.model_answer == HASH_TEXT + "\n\n" + SCALE_TEXT
+
+
+def test_unbacked_row_is_kept_with_a_warning_and_no_pages(monkeypatch):
+    FakeWorld(monkeypatch, by_query=BACKED_ROWS)
+    result = generate_for_question(TABLE_Q, 12, "ALL")
+    _, nominal, ordinal, ratio = result.criteria
+    assert ratio.warnings == [f"Not backed by the selected textbooks: {RATIO}"]
+    assert ratio.sources == []
+    assert [s["page_number"] for s in nominal.sources] == [70, 71, 72]
+    assert nominal.sources == ordinal.sources
+    assert [s["page_number"] for s in result.sources] == [12, 70, 71, 72]
+
+
+def test_unmarked_table_gives_an_ordinary_criterion_and_a_warning(monkeypatch):
+    FakeWorld(monkeypatch, by_query=UNBACKED_ROWS)
+    result = generate_for_question(TABLE_Q, 12, "ALL")
+    assert [(c.name, c.max_marks) for c in result.criteria] == [
+        ("What is a hash table", 6), ("Describe what each measurement scale allows", 6)]
+    assert result.criteria[1].description == _joined(SCALE_SENTENCES)
+    assert result.criteria[0].warnings == []
+    assert result.criteria[1].warnings == [
+        "The table in the question is not marked: the textbook doesn't back most of its rows."]
+
+
+def test_too_few_marks_make_the_rows_one_criterion(monkeypatch):
+    FakeWorld(monkeypatch, by_query=BACKED_ROWS)
+    result = generate_for_question(TABLE_Q, 2, "ALL")
+    table = result.criteria[1]
+    assert (len(result.criteria), table.name, table.max_marks) == (2, "Describe what each measurement scale allows", 1)
+    assert table.description == _joined([NOMINAL, ORDINAL, RATIO])
+    assert table.warnings == [
+        "This criterion comes from the table in the question. A student who copies the table can earn its 1 mark.",
+        f"Not backed by the selected textbooks: {RATIO}"]
+
+
+def test_only_the_owning_parts_prompt_shows_the_table(monkeypatch):
+    w = FakeWorld(monkeypatch, by_query=BACKED_ROWS)
+    question = f"Compare a hash table with a list. {SCALE_Q} {NOMINAL} {ORDINAL} {RATIO}"
+    generate_for_question(question, 12, "ALL")
+    assert w.calls["prompt_rows"] == [[], [NOMINAL, ORDINAL, RATIO]]
+
+
+def test_table_part_is_also_given_the_best_passage_on_each_row(monkeypatch):
+    shared = _passage(SCALE_TEXT, 70)
+    w = FakeWorld(monkeypatch, by_query={NOMINAL: [_passage(NOMINAL_TEXT, 71), _passage("Not the best.", 90)],
+                                         ORDINAL: [shared], RATIO: []})
+    given = []
+    monkeypatch.setattr(llm, "write_part_answer",
+                        lambda part, context, found, rows: given.append([p.page_number for p in found]) or SCALE_TEXT)
+    generate_for_question(f"{HASH_Q} {SCALE_Q} {NOMINAL} {ORDINAL} {RATIO}", 12, "ALL")
+    assert given == [[12], [70, 71]]
+
+
+def test_marked_table_stands_in_for_a_part_without_an_answer(monkeypatch):
+    FakeWorld(monkeypatch, by_query=BACKED_ROWS, paragraphs={"scale": None})
+    result = generate_for_question(TABLE_Q, 12, "ALL")
+    assert [c.name for c in result.criteria] == ["What is a hash table", "Scale Nominal", "Scale Ordinal", "Scale Ratio"]
+    assert result.model_answer == f"{HASH_TEXT}\n\n{NOMINAL} {ORDINAL} {RATIO}"
+    assert result.uncovered_parts == []
+
+
+def test_marked_table_alone_is_enough_to_generate(monkeypatch):
+    FakeWorld(monkeypatch, by_query=BACKED_ROWS, passages_by_key={"scale": []})
+    result = generate_for_question(f"{SCALE_Q} {NOMINAL} {ORDINAL} {RATIO}", 6, "ALL")
+    assert [c.max_marks for c in result.criteria] == [2, 2, 2]
+    assert [s["page_number"] for s in result.sources] == [71, 72]
+
+
+def test_lone_row_sentence_is_part_of_the_question_not_a_table(monkeypatch):
+    # "For X, Y is Z." once is an ordinary sentence: it is shown to the model, and not marked.
+    given = "For a hash table, the average lookup time is constant."
+    paragraph = f"{HASH_TEXT} The average lookup time of a hash table is constant."
+    w = FakeWorld(monkeypatch, paragraphs={"hash": paragraph},
+                  passages_by_key={"hash": [_passage(paragraph, 12)]})
+    (crit,) = generate_for_question(f"{given} {HASH_Q}", 6, "ALL").criteria
+    assert crit.description == _joined(HASH_SENTENCES)  # not what the question itself says
+    assert crit.warnings == []
+    assert w.calls["prompt_rows"] == [[given]]
+
+
+def test_overlap_warning_skips_table_rows(monkeypatch):
+    monkeypatch.setattr(checks, "OVERLAP_MAX", 0.0)  # everything overlaps
+    FakeWorld(monkeypatch, by_query=BACKED_ROWS)
+    question = f"{HASH_Q} {SCALE_Q} {STACK_Q} {NOMINAL} {ORDINAL} {RATIO}"
+    result = generate_for_question(question, 18, "ALL")
+    overlaps = {c.name: [w for w in c.warnings if w.startswith("Overlaps")] for c in result.criteria}
+    assert overlaps.pop("Explain what a stack is") == ["Overlaps with criterion 1"]
+    assert not any(overlaps.values())
+
+
 # --- marks ---------------------------------------------------------------------------------
 
 
-def test_marks_sum_to_question_total(monkeypatch):
+def test_parts_are_worth_the_same(monkeypatch):
     FakeWorld(monkeypatch)
     result = generate_for_question(THREE_PARTS, 20, "ALL")
-    assert [c.max_marks for c in result.criteria] == [7.5, 7.5, 5.0]  # 3, 3, 2 sentences
+    assert [c.max_marks for c in result.criteria] == [7.0, 6.5, 6.5]  # not by how many facts each has: 3, 3, 2
     assert sum(c.max_marks for c in result.criteria) == pytest.approx(20)
-    assert all(c.warnings == [] for c in result.criteria)
+
+
+@pytest.mark.parametrize("question", [
+    f"{HASH_Q} (5 marks) {BIN_Q} (15 marks)",
+    f"(a) {HASH_Q} (5 marks) (b) {BIN_Q} (15 marks) (20 marks)",
+])
+def test_stated_part_marks_are_used_exactly(monkeypatch, question):
+    w = FakeWorld(monkeypatch)
+    result = generate_for_question(question, 20, "ALL")
+    assert [c.max_marks for c in result.criteria] == [5, 15]
+    assert w.calls["write_part_answer"] == [HASH_Q, BIN_Q]
+
+
+def test_opening_sentence_with_marks_of_its_own_is_a_part(monkeypatch):
+    # Without marks, an opening instruction before two or more parts is an introduction to them.
+    question = f"Define a stack. (4 marks) {HASH_Q} (8 marks) {BIN_Q} (8 marks)"
+    w = FakeWorld(monkeypatch)
+    result = generate_for_question(question, 20, "ALL")
+    assert w.calls["write_part_answer"] == ["Define a stack.", HASH_Q, BIN_Q]
+    assert [c.max_marks for c in result.criteria] == [4, 8, 8]
+
+
+def test_total_before_the_question_is_not_a_parts_marks(monkeypatch):
+    w = FakeWorld(monkeypatch)
+    generate_for_question(f"Question 1 (20 marks) Examine how a stack is used. {HASH_Q} {BIN_Q}", 20, "ALL")
+    assert w.calls["write_part_answer"] == [HASH_Q, BIN_Q]
 
 
 def test_total_too_small_for_parts_raises_input_error(monkeypatch):
@@ -432,6 +605,10 @@ def test_teacher_answer_part_uncovered_by_textbook_still_gets_criterion(monkeypa
     assert result.uncovered_parts == []
 
 
+INSTRUCTION = "Describe how a hash function maps each key to a bucket index."
+LISTY = "A hash table stores keys such as names, numbers and dates."
+
+
 def test_teacher_sentences_are_never_dropped(monkeypatch):
     # The teacher's words are the authority: an unbacked, instruction-like or listing sentence stays.
     answer = f"{HASH_SENTENCES[0]} {INVENTED} {INSTRUCTION} {LISTY}"
@@ -439,6 +616,7 @@ def test_teacher_sentences_are_never_dropped(monkeypatch):
     (crit,) = generate_for_question(HASH_Q, 4, "ALL", model_answer=answer).criteria
     assert crit.description == answer
     assert f"Not backed by the selected textbooks: {INVENTED}" in crit.warnings
+    assert "Uses 'such as'-style wording, which is marked by counting items" in crit.warnings
 
 
 # --- existing criteria case ----------------------------------------------------------------
@@ -489,15 +667,7 @@ def test_trailing_marks_token_is_not_part_of_the_generation_text(monkeypatch, su
     result = generate_for_question(TWO_PARTS + suffix, 10, "ALL")
     assert w.calls["write_part_answer"] == [HASH_Q, BIN_Q]
     assert [q for q, _ in w.calls["passages_for"]] == [HASH_Q, BIN_Q]
-    assert [c["part"] for c in w.calls["name_criterion"]] == [HASH_Q, BIN_Q]
     assert len(result.criteria) == 2
-
-
-def test_split_of_question_with_trailing_marks_has_clean_last_part():
-    from backend.app.services.rubric_generation import generator, parts as parts_mod
-    qp = parts_mod.split_question(generator._without_trailing_marks("Explain X, and compare Y. (20 marks)"))
-    assert qp.parts[-1] == "compare Y."
-    assert generator._without_trailing_marks("Explain the 20 marks scheme.") == "Explain the 20 marks scheme."
 
 
 def test_trailing_marks_are_stripped_before_the_llm_split(monkeypatch):
@@ -506,18 +676,7 @@ def test_trailing_marks_are_stripped_before_the_llm_split(monkeypatch):
     assert w.calls["split_with_llm"] == [LONG_ONE_PART]
 
 
-# --- marks weight ---------------------------------------------------------------------------
-
-
-def test_all_unbacked_generated_criterion_weighs_one_fact(monkeypatch):
-    FakeWorld(monkeypatch, paragraphs={"hash": f"{UNSUPPORTED} {INVENTED}",
-                                       "binary": " ".join(BIN_SENTENCES[:2])})
-    result = generate_for_question(THREE_PARTS, 20, "ALL")
-    hash_crit, bin_crit, stack_crit = result.criteria
-    assert hash_crit.description == f"{UNSUPPORTED} {INVENTED}"  # kept, with warnings
-    # weights 1, 2, 2: the unbacked criterion gets the fewest marks, not the most
-    assert [c.max_marks for c in result.criteria] == [4.0, 8.0, 8.0]
-    assert sum(c.max_marks for c in result.criteria) == pytest.approx(20)
+# --- marks weight of a teacher's answer --------------------------------------------------------
 
 
 def test_teacher_unbacked_criterion_keeps_its_sentence_count_as_weight(monkeypatch):
@@ -529,8 +688,7 @@ def test_teacher_unbacked_criterion_keeps_its_sentence_count_as_weight(monkeypat
     assert [c.max_marks for c in result.criteria] == [3.0, 6.0]  # weights 1, 2
 
 
-def test_left_out_sentences_do_not_count_toward_the_marks_split(monkeypatch):
-    FakeWorld(monkeypatch, paragraphs={"hash": f"{HASH_SENTENCES[0]} {INSTRUCTION} {UNSUPPORTED}"})
-    result = generate_for_question(TWO_PARTS, 8, "ALL")
-    # weights 1 (one fact left) : 3 (binary search)
-    assert [c.max_marks for c in result.criteria] == [2.5, 5.5]
+def test_teacher_criteria_with_the_same_name_are_told_apart(monkeypatch):
+    FakeWorld(monkeypatch, names={"hash": "Core idea", "binary": "Core idea"})
+    result = generate_for_question(TWO_PARTS, 10, "ALL", model_answer=TEACHER_ANSWER)
+    assert [c.name for c in result.criteria] == ["Core idea", "Core idea (2)"]

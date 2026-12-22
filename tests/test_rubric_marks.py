@@ -74,10 +74,19 @@ def test_parts_with_the_same_opening_are_told_apart():
     assert _marks(question, 20) == [5.0, 15.0]
 
 
-def test_marks_before_the_first_part_belong_to_what_comes_before_it():
-    text, tokens = read_marks("Define stacks (5 marks). Explain queues (5 marks). Discuss heaps (10 marks).")
-    assert stated_before(text, tokens, "Explain queues.") is True
-    assert stated_before(text, tokens, "Define stacks.") is False
-    assert stated_before(text, tokens, "not in the question") is False
-    text, tokens = read_marks("Examine stacks. Explain queues (5 marks). Discuss heaps (15 marks).")
-    assert stated_before(text, tokens, "Explain queues.") is False
+def test_marks_between_the_introduction_and_the_first_part():
+    def before(question, part, max_marks=20):
+        return stated_before(*read_marks(question), part, max_marks)
+
+    question = "Define stacks (5 marks). Explain queues (5 marks). Discuss heaps (10 marks)."
+    assert before(question, "Explain queues.") is True
+    assert before(question, "Define stacks.") is False
+    assert before(question, "not in the question") is False
+    assert before("Examine stacks. Explain queues (5 marks). Discuss heaps (15 marks).", "Explain queues.") is False
+    # the question's total, not the introduction's marks
+    assert before("(20 marks) Examine stacks. Explain queues. Discuss heaps.", "Explain queues.") is False
+    assert before("Question 1 (20 marks) Examine stacks. Explain queues.", "Explain queues.") is False
+
+
+def test_too_few_marks_for_the_parts_are_left_to_the_caller():
+    assert _marks("Explain stacks (8 marks). Discuss queues (12 marks).", 0.5) is None

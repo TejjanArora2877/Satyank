@@ -91,7 +91,8 @@ def _is_not_covered(text: str) -> bool:
 
 def write_part_answer(part: str, context: str, passages: List[Passage],
                       table_sentences: List[str]) -> Optional[str]:
-    """One answer paragraph for a part, from the passages only; None when they do not cover it."""
+    """One answer paragraph for a part, from the passages only; None when they do not cover it.
+    `table_sentences`: the rows of the question's table, for the part it belongs to."""
     numbered = "\n\n".join(f"[P{i}] {p.text}" for i, p in enumerate(passages, 1))
     lines = [
         "You are writing a model answer for an exam question, using only a textbook.",
@@ -103,7 +104,7 @@ def write_part_answer(part: str, context: str, passages: List[Passage],
     ]
     if context.strip():
         lines.append(f"\nQuestion context: {context.strip()}")
-    if table_sentences and re.search(r"table|compar", part, re.I):
+    if table_sentences:
         lines.append("\nThe question includes a table, given as these sentences:\n"
                      + "\n".join(f"- {s}" for s in table_sentences))
     lines.append(f"\nQuestion part: {part.strip()}")

@@ -57,13 +57,13 @@ def test_answer_prompt_contains_numbered_passages_and_only_answer_rule():
     assert {k: body["options"][k] for k in OPTIONS} == OPTIONS
 
 
-def test_table_sentences_only_for_table_like_parts():
-    for part, expected in [("Compare chaining and probing", True), ("Show the Table of costs", True),
-                           ("Explain hashing", False)]:
+def test_answer_prompt_shows_the_table_rows_it_is_given():
+    for rows in (["Row one is fast."], []):
         sent, fake = _capture([_reply("text")])
         with patch.object(httpx.Client, "post", fake):
-            llm.write_part_answer(part, "", _passages(), ["Row one is fast."])
-        assert ("Row one is fast." in sent[0]["json"]["prompt"]) is expected
+            llm.write_part_answer("Explain hashing", "", _passages(), rows)
+        assert ("The question includes a table, given as these sentences:\n- Row one is fast."
+                in sent[0]["json"]["prompt"]) is bool(rows)
 
 
 @pytest.mark.parametrize("reply", ["NOT_COVERED", "  not_covered. ", "\"NOT_COVERED\"\n"])

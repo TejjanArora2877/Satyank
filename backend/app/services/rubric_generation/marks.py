@@ -50,17 +50,18 @@ def _place(text: str, part: str, start: int = 0) -> int:
     return -1
 
 
-def stated_before(text: str, tokens: List[Tuple[int, float]], part: str) -> bool:
-    """True if marks are stated before the part begins."""
+def stated_before(text: str, tokens: List[Tuple[int, float]], part: str, max_marks: float) -> bool:
+    """True if what the question says before the part has marks of its own (not the question's total)."""
     at = _place(text, part)
-    return any(place <= at for place, _ in tokens)
+    return any(0 < place <= at and value < max_marks for place, value in tokens)
 
 
 def part_marks(text: str, tokens: List[Tuple[int, float]], parts: List[str],
                max_marks: float) -> Optional[List[float]]:
     """
     Each part's marks when every one of two or more parts states its own, else None. `text` and `tokens`
-    come from read_marks. Marks that add up to `max_marks` are used exactly; otherwise they are weights.
+    come from read_marks. Marks that add up to `max_marks` are used exactly; otherwise they are weights
+    (None when `max_marks` is too small to split).
     """
     if len(parts) < 2:
         return None
@@ -82,4 +83,7 @@ def part_marks(text: str, tokens: List[Tuple[int, float]], parts: List[str],
         marks = [sum(values) for values in candidate]
         if abs(sum(marks) - max_marks) < 1e-6:
             return marks
-    return checks.split_marks(max_marks, [values[0] for values in stated])
+    try:
+        return checks.split_marks(max_marks, [values[0] for values in stated])
+    except ValueError:
+        return None
