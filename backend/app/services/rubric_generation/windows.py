@@ -21,6 +21,12 @@ def sentences(text: str) -> List[str]:
     return out
 
 
+def one_sentence(text: str) -> str:
+    """The text without the places inside it where the grader cuts a criterion in two: "; ", and a full stop
+    before a space ("et al.", "v.")."""
+    return re.sub(r"\.(?=\s)", "", re.sub(r";\s+", ", ", text))
+
+
 def premise_units(texts: List[str]) -> List[str]:
     """Each sentence and each pair of adjacent sentences of the texts."""
     units: List[str] = []
@@ -38,7 +44,10 @@ def long_windows(texts: List[str]) -> List[str]:
         sents = sentences(text)
         if len(sents) < 3:
             continue
-        sizes = [len(ids) for ids in ModelsLoader.get_nli_tokenizer()(sents, add_special_tokens=False)["input_ids"]]
+        # Padding and truncation are settings on the tokenizer, which the grader shares, maybe in another thread
+        # right now. So they are asked for as predict_nli_batch does, and the padding is not counted.
+        tokens = ModelsLoader.get_nli_tokenizer()(sents, add_special_tokens=False, padding=True, truncation=True, max_length=256)
+        sizes = [sum(mask) for mask in tokens["attention_mask"]]
         for start in range(len(sents)):
             end, used = start, 0
             while end < len(sents) and used + sizes[end] <= WINDOW_TOKENS:

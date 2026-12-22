@@ -28,8 +28,9 @@ from backend.app.services.rubric_generation import marks as marks_mod
 from backend.app.services.rubric_generation import parts as parts_mod
 from backend.app.services.rubric_generation import passages as passages_mod
 from backend.app.services.rubric_generation.passages import Passage
+from backend.app.services.rubric_generation.rows import read_row, shared_headers
 from backend.app.services.rubric_generation.tables import QuestionTable
-from backend.app.services.rubric_generation.windows import premise_units, sentences
+from backend.app.services.rubric_generation.windows import one_sentence, premise_units, sentences
 
 MAX_NAME_WORDS = 8
 
@@ -41,13 +42,17 @@ NOT_COVERED_BY_ANSWER = "The generated model answer may not cover this criterion
 NO_FACTS = "No factual point was left after the checks; write this criterion by hand"
 PART_NOT_COVERED = "The selected textbooks don't cover this part; write this criterion by hand"
 ONE_FACT = "Rests on one fact: a student gets all of its marks or none. Consider adding more."
+EARNED = ("Left out, because the grader would give a student who only repeats the question the marks for it: {}. "
+          "Add it back if you want it marked.")
 TABLE_ROWS = ("These {} criteria come from the table in the question. "
               "A student who copies the table can earn their {}.")
 TABLE_IN_ONE = ("This criterion comes from the table in the question. "
                 "A student who copies the table can earn its {}.")
+TABLE_CHECK = " They mark the part \"{}\". Check the table's values: most of them were found in the textbook, maybe not all."
 TABLE_NOT_MARKED = "The table in the question is not marked: the textbook doesn't back most of its rows."
 
 MARKS_MISSING = "Enter the question's total marks first."
+QUESTION_MISSING = "Enter the question's text first."
 NO_TEXTBOOK = "Upload a textbook first."
 
 
@@ -82,14 +87,15 @@ class GenerationResult:
 class _Question:
     context: str  # what it says before its parts
     parts: List[str]
-    rows: List[str]  # its sentences in table-row form
+    rows: List[str]  # the rows of its table, as sentences
     marks: Optional[List[float]]  # each part's marks, when every part states its own
 
 
 @dataclass
 class _Part:
     text: str
-    passages: List[Passage]  # what its answer is written from; empty when the textbooks do not cover it
+    passages: List[Passage]  # what the search for it found; empty when the textbooks do not cover it
+    on_rows: List[Passage]  # with a table: the best other passage on each of its rows, for the answer too
     paragraph: Optional[str]  # its answer; None when there is none
 
 
@@ -135,25 +141,21 @@ def _validate(max_marks: Optional[float], doc_scope: str) -> List[str]:
     return doc_ids
 
 
-def _split(question_text: str) -> parts_mod.QuestionParts:
-    qp = parts_mod.split_question(question_text)
-    if parts_mod.needs_llm_split(qp, question_text):
-        lines = llm.split_with_llm(question_text)
+def _split(text: str) -> parts_mod.QuestionParts:
+    qp = parts_mod.split_question(text)
+    if parts_mod.needs_llm_split(qp, text):
+        lines = llm.split_with_llm(" ".join(text.split()))
         if len(lines) >= 2:
-            qp = parts_mod.QuestionParts(context=qp.context, parts=parts_mod._merge_to_limit(lines),
-                                         table_sentences=qp.table_sentences)
+            qp = parts_mod.QuestionParts.of(lines, context=qp.context, table_sentences=qp.table_sentences)
     return qp
 
 
-def _read_question(question_text: str, max_marks: Optional[float]) -> _Question:
+def _read_question(question_text: str, max_marks: float) -> _Question:
     text, tokens = marks_mod.read_marks(question_text)
-    qp = _split(text)
-    context, parts = qp.context, qp.parts
-    if context and marks_mod.stated_before(text, tokens, parts[0], max_marks or 0):
-        # "Define X. (4 marks) Explain Y. (8 marks) ...": an opening sentence with marks of its own is a part
-        context, parts = "", parts_mod._merge_to_limit([context] + parts)
-    stated = marks_mod.part_marks(text, tokens, parts, max_marks) if max_marks else None
-    return _Question(context, parts, qp.table_sentences, stated)
+    if not text:
+        raise GenerationInputError(QUESTION_MISSING)
+    qp, marks = marks_mod.part_marks(text, tokens, _split(text), max_marks)
+    return _Question(qp.context, qp.parts, qp.table_sentences, marks)
 
 
 def _find_passages(question: _Question, i: int, doc_ids: List[str]) -> List[Passage]:
@@ -178,20 +180,20 @@ def _answer_parts(question: _Question, table: Optional[QuestionTable], doc_ids: 
     for i, part in enumerate(question.parts):
         found = _find_passages(question, i, doc_ids)
         rows: List[str] = []
-        if table and table.owner == i:
+        on_rows: List[Passage] = []
+        if table and table.owner == i and found:
             rows = table.rows
-            if found:
-                found = _with_new(found, [on_row[0] for on_row in table.passages if on_row])
-        paragraph = llm.write_part_answer(part, question.context, found, rows) if found else None
-        out.append(_Part(part, found, paragraph))
+            on_rows = _new([on_row[0] for on_row in table.passages if on_row], found)
+        paragraph = llm.write_part_answer(part, question.context, found + on_rows, rows) if found else None
+        out.append(_Part(part, found, on_rows, paragraph))
     return out
 
 
-def _with_new(passages: List[Passage], more: List[Passage]) -> List[Passage]:
-    """`passages`, then those of `more` whose text is not there yet."""
-    out = list(passages)
-    for p in more:
-        if p.text not in {q.text for q in out}:
+def _new(passages: List[Passage], known: List[Passage]) -> List[Passage]:
+    """Those of `passages` whose text is not in `known`, each once."""
+    out: List[Passage] = []
+    for p in passages:
+        if p.text not in {q.text for q in known + out}:
             out.append(p)
     return out
 
@@ -205,35 +207,42 @@ def _check_marks_fit(max_marks: float, n: int) -> None:
             f"The question's marks are too few to split across its {n} {noun}.") from None
 
 
-def _fact_criterion(question: _Question, table: Optional[QuestionTable], part: _Part,
-                    marks: float) -> GeneratedCriterion:
+def _fact_criterion(question: _Question, part: _Part, marks: float) -> GeneratedCriterion:
     """The criterion of a part marked on the facts of its answer."""
-    # Rows of a table are data the question gives; a lone sentence in row form is something it says.
-    said = [question.context, *question.parts, *(question.rows if table and not table.is_table else [])]
-    kept, backed = facts.choose_facts(part.text, question.context, " ".join(filter(None, said)),
-                                      part.paragraph, part.passages)
-    warnings = [NO_FACTS] if not kept else [] if backed else [NOT_BACKED.format(f) for f in kept]
-    if len(kept) == 1:
+    asked = " ".join(filter(None, [question.context, *question.parts]))  # without the table's rows: they are data
+    passages = part.passages + part.on_rows
+    chosen = facts.choose_facts(part.text, question.context, asked, part.paragraph, passages)
+    warnings = [] if chosen.backed else [NOT_BACKED.format(f) for f in chosen.kept] or [NO_FACTS]
+    if len(chosen.kept) == 1:
         warnings.append(ONE_FACT)
-    return GeneratedCriterion(_short_name(part.text), "; ".join(kept), marks, _sources(part.passages), warnings)
+    if chosen.earned:
+        warnings.append(EARNED.format("; ".join(chosen.earned)))
+    return GeneratedCriterion(_short_name(part.text), checks.joined(chosen.kept), marks, _sources(passages), warnings)
 
 
 def _table_criteria(table: QuestionTable, backed: List[bool], part: _Part, marks: float) -> List[GeneratedCriterion]:
     """One criterion per row, sharing the part's marks; a single one when there are too few marks for that."""
-    not_backed = [[] if ok else [NOT_BACKED.format(row)] for row, ok in zip(table.rows, backed)]
-    on_unbacked = [on_row[0].text for on_row, ok in zip(table.passages, backed) if on_row and not ok]
+    descriptions = [one_sentence(row) for row in table.rows]
+    not_backed = [[] if ok else [NOT_BACKED.format(row)] for row, ok in zip(descriptions, backed)]
     on_backed = [on_row[0] for on_row, ok in zip(table.passages, backed) if on_row and ok]
-    own = [p for p in part.passages if p.text not in on_unbacked]
-    sources = _sources(_with_new(own, on_backed))
+    sources = _sources(part.passages + _new(on_backed, part.passages))
+    check = TABLE_CHECK.format(_short_name(part.text))
     try:
         shares = checks.split_marks(marks, [1] * len(table.rows))
     except ValueError:
-        warnings = [TABLE_IN_ONE.format(_marks_text(marks))] + [w for ws in not_backed for w in ws]
-        description = "; ".join(row.rstrip(".") for row in table.rows)
-        return [GeneratedCriterion(_short_name(part.text), description, marks, sources, warnings)]
-    criteria = [GeneratedCriterion(tables.row_name(row), row, share, sources if ok else [], warnings)
-                for row, share, ok, warnings in zip(table.rows, shares, backed, not_backed)]
-    criteria[0].warnings.insert(0, TABLE_ROWS.format(len(criteria), _marks_text(marks)))
+        criteria = [GeneratedCriterion(_short_name(part.text), checks.joined([d.rstrip(".") for d in descriptions]), marks,
+                                       sources, [w for ws in not_backed for w in ws])]
+        about = TABLE_IN_ONE.format(_marks_text(marks))
+    else:
+        headers = shared_headers(table.rows)
+        criteria = [GeneratedCriterion(read_row(row, headers)[0], description, share, sources if ok else [], warnings)
+                    for row, description, share, ok, warnings in
+                    zip(table.rows, descriptions, shares, backed, not_backed)]
+        about = TABLE_ROWS.format(len(criteria), _marks_text(marks))
+    criteria[0].warnings.insert(0, about + check)
+    for c in criteria:
+        if checks.has_item_counting_wording(c.description):
+            c.warnings.append(ITEM_COUNTING)
     return criteria
 
 
@@ -301,7 +310,7 @@ def _neither(question_text: str, max_marks: float, doc_ids: List[str]) -> Genera
     question = _read_question(question_text, max_marks)
     table = tables.read_table(question.parts, question.rows, doc_ids)
     parts = _answer_parts(question, table, doc_ids)
-    backed = tables.backed_rows(table) if table and table.is_table else []
+    backed = tables.backed_rows(table) if table else []
     marked = table.owner if tables.is_marked(backed) else None  # the part marked on the table's rows
 
     answers = [p.paragraph for p in parts]
@@ -326,9 +335,9 @@ def _neither(question_text: str, max_marks: float, doc_ids: List[str]) -> Genera
             made = _table_criteria(table, backed, parts[i], marks)
             rows.update(range(len(criteria), len(criteria) + len(made)))
         else:
-            made = [_fact_criterion(question, table, parts[i], marks) if answers[i]
+            made = [_fact_criterion(question, parts[i], marks) if answers[i]
                     else GeneratedCriterion(_short_name(parts[i].text), "", marks, [], [PART_NOT_COVERED])]
-            if table and table.is_table and table.owner == i:
+            if table and table.owner == i:
                 made[0].warnings.append(TABLE_NOT_MARKED)
         criteria.extend(made)
     _warn_overlaps(criteria, rows)
@@ -357,7 +366,7 @@ def _teacher_answer(question_text: str, max_marks: float, doc_ids: List[str],
         if not sents:
             unaddressed.append(k)
             continue
-        parts.append(_Part(part, _find_passages(question, k, doc_ids), " ".join(sents)))
+        parts.append(_Part(part, _find_passages(question, k, doc_ids), [], " ".join(sents)))
         owner.append(k)
     _check_marks_fit(max_marks, len(parts))
     criteria = _teacher_rubric(parts, max_marks)
@@ -379,9 +388,9 @@ def _given_criteria(c: Dict[str, Any]) -> GeneratedCriterion:
     return GeneratedCriterion(c.get("name", ""), c.get("description", ""), c.get("max_marks"), [], [])
 
 
-def _criteria_only(question_text: str, doc_ids: List[str],
+def _criteria_only(question_text: str, max_marks: float, doc_ids: List[str],
                    criteria: List[Dict[str, Any]]) -> GenerationResult:
-    question = _read_question(question_text, None)
+    question = _read_question(question_text, max_marks)
     table = tables.read_table(question.parts, question.rows, doc_ids)
     generated = _answer_parts(question, table, doc_ids)
     covered = [p for p in generated if p.paragraph]
@@ -400,7 +409,7 @@ def _criteria_only(question_text: str, doc_ids: List[str],
         model_answer_generated=True,
         criteria=out,
         uncovered_parts=[p.text for p in generated if not p.paragraph],
-        sources=_union_sources([_sources(p.passages) for p in covered]),
+        sources=_union_sources([_sources(p.passages + p.on_rows) for p in covered]),
         model=settings.OLLAMA_MODEL,
     )
 
@@ -417,5 +426,5 @@ def generate_for_question(question_text: str, max_marks: float, doc_scope: str,
     if has_answer:
         return _teacher_answer(question_text, max_marks, doc_ids, model_answer)
     if has_criteria:
-        return _criteria_only(question_text, doc_ids, criteria)
+        return _criteria_only(question_text, max_marks, doc_ids, criteria)
     return _neither(question_text, max_marks, doc_ids)

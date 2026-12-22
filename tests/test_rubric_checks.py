@@ -1,10 +1,13 @@
 """Checks on generated points (NLI support, wording, overlap) and the marks split.
 Uses the real NLI and MiniLM models, as the grading tests do."""
+from types import SimpleNamespace
+
 import pytest
 
 from backend.app.services.models_loader import ModelsLoader
+from backend.app.services.rubric_generation import checks
 from backend.app.services.rubric_generation.checks import (
-    ENTAIL_MIN, OVERLAP_MAX, earned_by, entailments, has_item_counting_wording, overlapping, split_marks,
+    ENTAIL_MIN, OVERLAP_MAX, earned_by, entailments, has_item_counting_wording, joined, overlapping, split_marks,
     unsupported_points,
 )
 
@@ -103,3 +106,24 @@ def test_overlapping_detects_near_duplicates():
     assert overlapping(descriptions) == [2]
     assert overlapping(descriptions[:2]) == []
     assert overlapping([]) == []
+
+
+@pytest.mark.parametrize("award, earned", [(0.49, False), (0.5, True)])
+def test_earned_means_at_least_half_the_marks(monkeypatch, award, earned):
+    monkeypatch.setattr(checks.GradingEngine, "evaluate_criterion",
+                        lambda **kw: (SimpleNamespace(awarded_marks=award), []))
+    assert earned_by("an answer", "a fact", "a question", "a model answer") is earned
+
+
+def test_facts_are_joined_so_that_the_grader_reads_each_one():
+    plain = ["A stack is last in, first out", "A push adds an item to the top"]
+    assert joined(plain) == "; ".join(plain)
+    # Two colons make the grader read "; " as a list inside one fact.
+    colons = ["The stack has one rule: last in, first out", "A push adds an item to the top",
+              "The queue has another rule: first in, first out"]
+    # A listing phrase with one short item is no list until more text follows it.
+    listing = ["Cells contain molecules such as DNA", "Enzymes are proteins, not fats, in all cells", "Ribosomes make proteins"]
+    for facts in (colons, listing):
+        description = joined(facts)
+        assert not has_item_counting_wording(description)
+        assert len(checks.GradingEngine._extract_propositions(description)) == 3

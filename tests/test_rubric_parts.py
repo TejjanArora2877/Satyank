@@ -66,16 +66,17 @@ def test_lettered_subparts_are_parts():
 
 
 def test_table_sentences_are_separated():
-    row = "For Regular Languages, Grammar Formalism is Regular expressions."
-    qp = split_question("Explain X. " + row)
-    assert qp.table_sentences == [row]
+    rows = ["For Regular Languages, Grammar Formalism is Regular expressions.",
+            "For Context-Free Languages, Grammar Formalism is Context-Free Grammars."]
+    qp = split_question("Explain X. " + " ".join(rows))
+    assert qp.table_sentences == rows
     assert qp.parts == ["Explain X."]
 
 
 def test_table_sentence_with_verbs_after_commas_is_never_split():
-    row = "For A, Use is to explain things, and compare them, and Cost is high."
-    qp = split_question("Explain X. " + row)
-    assert qp.table_sentences == [row]
+    rows = ["For A, Use is to explain things, and compare them, and Cost is high.", "For B, Use is none, and Cost is low."]
+    qp = split_question("Explain X. " + " ".join(rows))
+    assert qp.table_sentences == rows
     assert qp.parts == ["Explain X."]
 
 
@@ -169,3 +170,61 @@ def test_verbs_used_as_nouns_do_not_split_lists():
 def test_coordinated_split_still_fires_with_clause_opener():
     qp = split_question("Explain A, compare the B, and show how C works; justify why D.")
     assert [p.split()[0] for p in qp.parts] == ["Explain", "compare", "show", "justify"]
+
+
+def test_instruction_before_lettered_parts_is_framing():
+    qp = split_question("Explain the following terms. (a) Define osmosis. (b) Discuss diffusion.")
+    assert qp.parts == ["Define osmosis.", "Discuss diffusion."]
+    assert (qp.context, qp.framing) == ("Explain the following terms.", "Explain the following terms.")
+
+
+def test_a_question_number_is_not_a_part_letter():
+    qp = split_question("1. Examine linear data structures. Explain what a stack is. Discuss what a queue is.")
+    assert qp.parts == ["Explain what a stack is.", "Discuss what a queue is."]
+    assert qp.context == "Examine linear data structures."
+
+
+@pytest.mark.parametrize("heading", ["Question 1: Data structures\n", "Answer both parts: "])
+def test_heading_without_a_full_stop_is_not_part_of_the_first_part(heading):
+    qp = split_question(heading + "(a) Explain stacks.\n(b) Discuss queues.")
+    assert qp.parts == ["Explain stacks.", "Discuss queues."]
+    assert qp.context == heading.strip()
+
+
+def test_pieces_are_the_parts_before_merging():
+    qp = split_question(" ".join(f"({c}) Explain topic {c}." for c in "abcdef"))
+    assert len(qp.parts) == 5
+    assert [p for group in qp.pieces for p in group] == [f"Explain topic {c}." for c in "abcdef"]
+    assert qp.parts == [" ".join(group) for group in qp.pieces]
+
+
+ROWS = ["For Scale Nominal, comparison is equality only, and measure is accuracy.",
+        "For Scale Ordinal, comparison is relative order, and measure is rank correlation."]
+
+
+def test_rows_on_lines_of_their_own_are_taken_whole():
+    # The app writes each row on its own line; a full stop inside a cell is not the end of the row.
+    rows = ["For case Brown v. Board of Education, year is 1954, and holding is segregated schools are unequal.",
+            "For case Roe v. Wade, year is 1973, and holding is privacy. Overruled in 2022.",
+            "For case Stilk v Myrick, year is 1809."]
+    qp = split_question("(a) Define precedent.\n\n(b) Discuss the cases.\n\n" + "\n".join(rows))
+    assert qp.table_sentences == rows
+    assert qp.parts == ["Define precedent.", "Discuss the cases."]
+
+
+def test_rows_pasted_on_one_line_are_separate():
+    assert split_question(f"Compare the scales. {ROWS[0]} {ROWS[1]}").table_sentences == ROWS
+    assert split_question(f"{ROWS[0]} {ROWS[1]}\nCompare the scales.").table_sentences == ROWS
+
+
+def test_sentence_in_row_form_that_shares_no_header_is_ordinary_text():
+    qp = split_question(f"Describe the scales. For each scale, state which comparison is meaningful. {' '.join(ROWS)}")
+    assert qp.table_sentences == ROWS
+    assert qp.parts == ["Describe the scales. For each scale, state which comparison is meaningful."]
+    qp = split_question("For regular languages, membership is decidable. Explain closure.")
+    assert (qp.table_sentences, qp.context) == ([], "For regular languages, membership is decidable.")
+
+
+def test_rows_with_blank_cells_are_still_rows():
+    rows = ["For Model A, Speed is 1.", "For Model B, Cost is 2, and Speed is 3.", "For Model C, Cost is 4."]
+    assert split_question("Compare the models.\n" + "\n".join(rows)).table_sentences == rows

@@ -10,9 +10,8 @@ import numpy as np
 from backend.app.services.grading.engine import GradingEngine
 from backend.app.services.models_loader import ModelsLoader
 
-# Calibrated once on the NLP paper (Task 10): 4 of the 7 generated criteria kept only 1 point at 0.5,
-# but every dropped point's best entailment against the passages was 0.007-0.138, so no value down
-# to the 0.35 floor would keep a second point. Kept at 0.5; the cause is ungrounded points, not this.
+# A text "states" a fact or a table cell, or says the same as another, when the NLI model gives the
+# entailment at least this probability.
 ENTAIL_MIN = 0.5
 OVERLAP_MAX = 0.85
 
@@ -55,6 +54,17 @@ def earned_by(answer: str, fact: str, question: str, model_answer: str) -> bool:
 def has_item_counting_wording(description: str) -> bool:
     """True if the grader would treat the description as an item-counting enumeration."""
     return bool(GradingEngine._extract_enumeration_items(description)[0])
+
+
+def joined(facts: List[str]) -> str:
+    """The facts as one criterion description, in which the grader still reads each of them as one."""
+    description = "; ".join(facts)
+    # Rarely the joined text reads as something else: two colons look like a list inside one fact, and
+    # "such as DNA" runs on into the next fact. Full stops keep the facts apart then.
+    if (has_item_counting_wording(description)
+            or len(GradingEngine._extract_propositions(description)) < len(facts)):
+        return ". ".join(facts)
+    return description
 
 
 def overlapping(descriptions: List[str]) -> List[int]:

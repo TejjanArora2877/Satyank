@@ -13,6 +13,7 @@ import httpx
 
 from backend.app.config import settings
 from backend.app.services.rubric_generation.passages import Passage
+from backend.app.services.rubric_generation.windows import one_sentence
 
 OPTIONS: Dict[str, Any] = {"temperature": 0, "seed": 42}
 NOT_COVERED = "NOT_COVERED"
@@ -136,10 +137,7 @@ def list_facts(part: str, answer: str) -> List[str]:
     for line in _generate(prompt).splitlines():
         m = _LIST_LINE.match(line)
         if m:
-            fact = m.group(1).strip().strip('"').rstrip(".")
-            # The grader cuts a criterion at "; " and at a full stop followed by a space ("et al.", "v."),
-            # which would turn this one fact into two.
-            facts.append(re.sub(r"\.(?=\s)", "", re.sub(r";\s+", ", ", fact)))
+            facts.append(one_sentence(m.group(1).strip().strip('"').rstrip(".")))
     return list(dict.fromkeys(f for f in facts if f))
 
 

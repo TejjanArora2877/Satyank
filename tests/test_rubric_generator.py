@@ -14,11 +14,12 @@ import pytest
 
 from backend.app.config import settings
 from backend.app.services.models_loader import ModelsLoader
-from backend.app.services.rubric_generation import checks, llm, passages
+from backend.app.services.rubric_generation import checks, generator, llm, passages
 from backend.app.services.rubric_generation.generator import (
     GeneratedCriterion, GenerationInputError, GenerationResult, NothingCovered, generate_for_question,
 )
 from backend.app.services.rubric_generation.llm import GenerationTimeout, GenerationUnavailable
+from backend.app.services.rubric_generation.facts import ChosenFacts
 from backend.app.services.rubric_generation.passages import Passage
 from backend.app.services.rubric_generation.windows import sentences
 
@@ -94,7 +95,7 @@ class FakeWorld:
         self.llm_split = llm_split or []
         self.ready = list(ready)
         self.calls: Dict[str, list] = {"passages_for": [], "write_part_answer": [],
-                                       "prompt_rows": [], "list_facts": [], "name_criterion": [],
+                                       "prompt_rows": [], "prompt_context": [], "list_facts": [], "name_criterion": [],
                                        "split_with_llm": [], "ready": []}
         self.answer_side_effects: Dict[int, Exception] = {}
         monkeypatch.setattr(passages, "ready_documents_in_scope", self._ready)
@@ -119,6 +120,7 @@ class FakeWorld:
     def _write_part_answer(self, part, context, passages_, table_sentences):
         self.calls["write_part_answer"].append(part)
         self.calls["prompt_rows"].append(list(table_sentences))
+        self.calls["prompt_context"].append(context)
         n = len(self.calls["write_part_answer"])
         if n in self.answer_side_effects:
             raise self.answer_side_effects[n]
@@ -205,6 +207,12 @@ def test_unbacked_facts_warn_when_there_is_nothing_else(monkeypatch):
 
 ONE_FACT = "Rests on one fact: a student gets all of its marks or none. Consider adding more."
 BY_HAND = "No factual point was left after the checks; write this criterion by hand"
+
+
+def test_one_unbacked_fact_gets_both_warnings(monkeypatch):
+    FakeWorld(monkeypatch, paragraphs={"hash": INVENTED})
+    (crit,) = generate_for_question(HASH_Q, 4, "ALL").criteria
+    assert crit.warnings == [f"Not backed by the selected textbooks: {INVENTED[:-1]}", ONE_FACT]
 
 
 def test_one_fact_warns(monkeypatch):
@@ -313,6 +321,8 @@ def test_all_parts_uncovered_raises_nothing_covered(monkeypatch, question):
 BACKED_ROWS = {NOMINAL: [_passage(NOMINAL_TEXT, 71)], ORDINAL: [_passage(ORDINAL_TEXT, 72)],
                RATIO: [_passage(HASH_TEXT, 99)]}
 UNBACKED_ROWS = {r: [_passage(HASH_TEXT, 99)] for r in (NOMINAL, ORDINAL, RATIO)}
+TABLE_CHECK = ('They mark the part "Describe what each measurement scale allows". Check the table\'s values: '
+               "most of them were found in the textbook, maybe not all.")
 TABLE_Q = f"{HASH_Q} {SCALE_Q} {NOMINAL} {ORDINAL} {RATIO}"
 
 
@@ -324,7 +334,8 @@ def test_marked_table_gives_one_criterion_per_row(monkeypatch):
     assert [c.description for c in result.criteria[1:]] == [NOMINAL, ORDINAL, RATIO]
     assert result.criteria[0].warnings == []
     assert result.criteria[1].warnings == [
-        "These 3 criteria come from the table in the question. A student who copies the table can earn their 6 marks."]
+        "These 3 criteria come from the table in the question. A student who copies the table can earn their 6 marks. "
+        + TABLE_CHECK]
     assert result.criteria[2].warnings == []
     assert w.calls["list_facts"] == [HASH_Q]  # the table's part is marked on its rows
     assert result.model_answer == HASH_TEXT + "\n\n" + SCALE_TEXT
@@ -359,7 +370,8 @@ def test_too_few_marks_make_the_rows_one_criterion(monkeypatch):
     assert (len(result.criteria), table.name, table.max_marks) == (2, "Describe what each measurement scale allows", 1)
     assert table.description == _joined([NOMINAL, ORDINAL, RATIO])
     assert table.warnings == [
-        "This criterion comes from the table in the question. A student who copies the table can earn its 1 mark.",
+        "This criterion comes from the table in the question. A student who copies the table can earn its 1 mark. "
+        + TABLE_CHECK,
         f"Not backed by the selected textbooks: {RATIO}"]
 
 
@@ -397,7 +409,7 @@ def test_marked_table_alone_is_enough_to_generate(monkeypatch):
 
 
 def test_lone_row_sentence_is_part_of_the_question_not_a_table(monkeypatch):
-    # "For X, Y is Z." once is an ordinary sentence: it is shown to the model, and not marked.
+    # "For X, Y is Z." once is an ordinary sentence: something the question says, and not marked.
     given = "For a hash table, the average lookup time is constant."
     paragraph = f"{HASH_TEXT} The average lookup time of a hash table is constant."
     w = FakeWorld(monkeypatch, paragraphs={"hash": paragraph},
@@ -405,7 +417,24 @@ def test_lone_row_sentence_is_part_of_the_question_not_a_table(monkeypatch):
     (crit,) = generate_for_question(f"{given} {HASH_Q}", 6, "ALL").criteria
     assert crit.description == _joined(HASH_SENTENCES)  # not what the question itself says
     assert crit.warnings == []
-    assert w.calls["prompt_rows"] == [[given]]
+    assert (w.calls["prompt_context"], w.calls["prompt_rows"]) == ([given], [[]])
+
+
+def test_page_the_answer_was_written_from_stays_in_the_page_list(monkeypatch):
+    # The best passage on the unbacked row is the part's own.
+    FakeWorld(monkeypatch, by_query={**BACKED_ROWS, RATIO: [_passage(SCALE_TEXT, 70)]})
+    result = generate_for_question(TABLE_Q, 12, "ALL")
+    assert result.criteria[3].warnings == [f"Not backed by the selected textbooks: {RATIO}"]
+    assert [x["page_number"] for x in result.sources] == [12, 70, 71, 72]
+
+
+@pytest.mark.parametrize("marks, place", [(6, 1), (0.5, 0)])
+def test_row_is_one_fact_for_the_grader_and_listing_wording_warns(monkeypatch, marks, place):
+    rows = [NOMINAL, "For Scale Ordinal, Comparison is relative order; no distances, and Measure is a count such as rank, median, mode."]
+    FakeWorld(monkeypatch, by_query={rows[0]: BACKED_ROWS[NOMINAL], rows[1]: [_passage(rows[1], 72)]})
+    crit = generate_for_question(f"{SCALE_Q} {' '.join(rows)}", marks, "ALL").criteria[place]
+    assert "relative order, no distances" in crit.description
+    assert "Uses 'such as'-style wording, which is marked by counting items" in crit.warnings
 
 
 def test_overlap_warning_skips_table_rows(monkeypatch):
@@ -416,6 +445,42 @@ def test_overlap_warning_skips_table_rows(monkeypatch):
     overlaps = {c.name: [w for w in c.warnings if w.startswith("Overlaps")] for c in result.criteria}
     assert overlaps.pop("Explain what a stack is") == ["Overlaps with criterion 1"]
     assert not any(overlaps.values())
+
+
+def test_overlap_warning_counts_the_table_rows_before_it(monkeypatch):
+    FakeWorld(monkeypatch, by_query=BACKED_ROWS)
+    question = f"What does each measurement scale allow? {HASH_Q} Explain how a hash table stores keys. {NOMINAL} {ORDINAL} {RATIO}"
+    result = generate_for_question(question, 18, "ALL")
+    assert result.criteria[4].warnings == ["Overlaps with criterion 4"]
+
+
+# --- what the question already says ------------------------------------------------------------
+
+
+def _record_facts(monkeypatch):
+    asked = []
+    monkeypatch.setattr(generator.facts, "choose_facts",
+                        lambda part, context, asked_text, paragraph, passages:
+                        asked.append((part, context, asked_text)) or ChosenFacts(["A fact"], True, []))
+    return asked
+
+
+def test_the_question_is_its_context_and_parts_without_the_table(monkeypatch):
+    w = FakeWorld(monkeypatch, by_query=UNBACKED_ROWS)
+    asked, intro = _record_facts(monkeypatch), "Data can be stored and measured."
+    generate_for_question(f"{intro} {HASH_Q} {SCALE_Q} {NOMINAL} {ORDINAL} {RATIO}", 12, "ALL")
+    whole = f"{intro} {HASH_Q} {SCALE_Q}"
+    assert asked == [(HASH_Q, intro, whole), (SCALE_Q, intro, whole)]
+    assert w.calls["prompt_context"] == [intro, intro]
+
+
+def test_facts_left_out_as_given_away_are_named(monkeypatch):
+    FakeWorld(monkeypatch)
+    monkeypatch.setattr(generator.facts, "choose_facts",
+                        lambda *a: ChosenFacts([x[:-1] for x in HASH_SENTENCES[:2]], True, ["Keys are hashed", "Hashing is fast"]))
+    (crit,) = generate_for_question(HASH_Q, 6, "ALL").criteria
+    assert crit.warnings == ["Left out, because the grader would give a student who only repeats the question the marks "
+                             "for it: Keys are hashed; Hashing is fast. Add it back if you want it marked."]
 
 
 # --- marks ---------------------------------------------------------------------------------
@@ -446,6 +511,41 @@ def test_opening_sentence_with_marks_of_its_own_is_a_part(monkeypatch):
     result = generate_for_question(question, 20, "ALL")
     assert w.calls["write_part_answer"] == ["Define a stack.", HASH_Q, BIN_Q]
     assert [c.max_marks for c in result.criteria] == [4, 8, 8]
+
+
+def test_opening_part_with_marks_is_answered_when_the_criteria_are_given(monkeypatch):
+    question = f"Define a stack. (4 marks) {HASH_Q} (8 marks) {BIN_Q} (8 marks)"
+    w = FakeWorld(monkeypatch)
+    result = generate_for_question(question, 20, "ALL", criteria=[{"name": "All", "description": "", "max_marks": 20}])
+    assert w.calls["write_part_answer"] == ["Define a stack.", HASH_Q, BIN_Q]
+    assert result.uncovered_parts == []
+
+
+def test_marks_of_a_part_with_two_instructions_are_shared_inside_it(monkeypatch):
+    FakeWorld(monkeypatch)
+    question = f"(a) {HASH_Q} {STACK_Q} (8 marks) (b) {BIN_Q} (12 marks)"
+    assert [c.max_marks for c in generate_for_question(question, 20, "ALL").criteria] == [4, 4, 12]
+
+
+def test_only_covered_parts_need_marks(monkeypatch):
+    FakeWorld(monkeypatch, paragraphs={"stack": None, "binary": None})
+    assert [c.max_marks for c in generate_for_question(THREE_PARTS, 1, "ALL").criteria] == [1]
+
+
+@pytest.mark.parametrize("given", [{}, {"model_answer": "An answer."},
+                                   {"criteria": [{"name": "All", "description": "", "max_marks": 20}]}])
+@pytest.mark.parametrize("question", ["", " ", "(20 marks)", "20 marks", "(5 marks) (15 marks)"])
+def test_question_without_text_is_refused(monkeypatch, question, given):
+    w = FakeWorld(monkeypatch)
+    with pytest.raises(generator.GenerationInputError, match="Enter the question's text first."):
+        generate_for_question(question, 20, "ALL", **given)
+    assert w.llm_calls() == 0
+
+
+def test_table_reaches_its_parts_prompt_when_the_criteria_are_given(monkeypatch):
+    w = FakeWorld(monkeypatch, by_query=BACKED_ROWS)
+    generate_for_question(TABLE_Q, 12, "ALL", criteria=[{"name": "All", "description": "", "max_marks": 12}])
+    assert w.calls["prompt_rows"] == [[], [NOMINAL, ORDINAL, RATIO]]
 
 
 def test_total_before_the_question_is_not_a_parts_marks(monkeypatch):

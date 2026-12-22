@@ -38,3 +38,18 @@ def test_long_windows_never_join_two_texts():
 
 def test_the_window_leaves_room_for_the_fact():
     assert windows.WINDOW_TOKENS == 190  # of the 256 the NLI model reads
+
+
+def test_long_windows_leave_the_shared_tokenizer_as_the_grader_sets_it(monkeypatch):
+    # Grading in another thread uses the same tokenizer object; padding and truncation are settings on it.
+    from backend.app.services.models_loader import ModelsLoader
+    tokenizer, calls = ModelsLoader.get_nli_tokenizer(), []
+    monkeypatch.setattr(ModelsLoader, "get_nli_tokenizer",
+                        classmethod(lambda cls: lambda *a, **kw: calls.append(kw) or tokenizer(*a, **kw)))
+    windows.long_windows(["One is a number. Two is a number. Three is a number."])
+    assert [(kw["padding"], kw["truncation"], kw["max_length"]) for kw in calls] == [(True, True, 256)]
+
+
+def test_one_sentence_has_no_place_where_the_grader_would_cut_it():
+    assert windows.one_sentence("Mohri et al. showed it; others followed.") == "Mohri et al showed it, others followed."
+    assert windows.one_sentence("Perplexity was 3.5 bits") == "Perplexity was 3.5 bits"
