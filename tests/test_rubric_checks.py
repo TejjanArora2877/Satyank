@@ -74,19 +74,19 @@ def test_entailments_are_sent_by_length_and_returned_in_order(monkeypatch):
 
 
 def test_earned_by_asks_the_real_grader():
-    ask = dict(question="What is a hash table?", name="What is a hash table",
-               model_answer="A hash table stores keys in an array of buckets. A hash function picks the bucket.")
+    question = "What is a hash table?"
+    answer = "A hash table stores keys in an array of buckets. A hash function picks the bucket."
     fact = "A hash table stores keys in an array of buckets"
-    assert earned_by("A hash table stores keys in an array of buckets.", fact, **ask) is True
-    assert earned_by("What is a hash table?", fact, **ask) is False
-    assert earned_by("Paris is the capital of France.", fact, **ask) is False
+    assert earned_by("A hash table stores keys in an array of buckets.", fact, question, answer) is True
+    assert earned_by(question, fact, question, answer) is False
+    assert earned_by("Paris is the capital of France.", fact, question, answer) is False
 
 
 def test_earned_by_finds_a_fact_the_question_gives_away():
     # The grader accepts a restated question for some facts the question does not state.
-    ask = dict(question="Explain what a stack is.", name="Explain what a stack is",
-               model_answer="A stack is a last in first out data structure. Items are pushed onto the top.")
-    assert earned_by("Explain what a stack is.", "A stack is a last in first out data structure", **ask) is True
+    question = "Explain what a stack is."
+    answer = "A stack is a last in first out data structure. Items are pushed onto the top."
+    assert earned_by(question, "A stack is a last in first out data structure", question, answer) is True
 
 
 def test_item_counting_wording_detected():

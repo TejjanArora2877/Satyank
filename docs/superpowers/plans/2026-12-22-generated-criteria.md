@@ -55,7 +55,7 @@
 **Interfaces (produces):**
 - `windows.sentences(text) -> List[str]`, `windows.premise_units(texts) -> List[str]` (moved from `generator.py` unchanged), `windows.long_windows(texts) -> List[str]`: runs of three or more consecutive sentences, from each start as far as `WINDOW_TOKENS` allows.
 - `checks.entailments(pairs: List[Tuple[str, str]]) -> List[float]`: sends pairs to `predict_nli_batch` sorted by length, returns them in the caller's order. `unsupported_points` uses it.
-- `checks.earned_by(answer: str, fact: str, question: str, name: str, model_answer: str) -> bool`: the real grader (`GradingEngine.evaluate_criterion`, `max_marks=1.0`, `citations=[]`, `feedback_mode="none"`) gives `answer` at least half marks for `fact`.
+- `checks.earned_by(answer: str, fact: str, question: str, model_answer: str) -> bool`: the real grader (`GradingEngine.evaluate_criterion`, `max_marks=1.0`, `citations=[]`, `feedback_mode="none"`) gives `answer` at least half marks for `fact`.
 - `passages_for` asks the retriever for exactly `top_k` and keeps every passage. `is_front_matter`, its patterns, `_page_start` and `CANDIDATES_PER_PASSAGE` are gone.
 
 - [ ] **Step 1: Failing tests**

@@ -46,10 +46,10 @@ def unsupported_points(points: List[str], premises: List[str]) -> List[str]:
     return [point for i, point in enumerate(points) if max(scores[i * n:(i + 1) * n]) < ENTAIL_MIN]
 
 
-def earned_by(answer: str, fact: str, question: str, name: str, model_answer: str) -> bool:
+def earned_by(answer: str, fact: str, question: str, model_answer: str) -> bool:
     """True if the grader would give `answer` at least half the marks of a criterion with this one fact."""
     result, _ = GradingEngine.evaluate_criterion(
-        question=question, criterion_name=name, criterion_description=fact, max_marks=1.0,
+        question=question, criterion_name="", criterion_description=fact, max_marks=1.0,
         model_answer=model_answer, student_text=answer, citations=[], feedback_mode="none")
     return result.awarded_marks >= 0.5
 
