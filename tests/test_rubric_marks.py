@@ -22,6 +22,16 @@ def _marks(question, max_marks):
     ("Explain X. (20 marks).", "Explain X.", [20]),
     ("Explain X.\n  (2.5 pts)", "Explain X.", [2.5]),
     ("Explain X. 20 marks", "Explain X.", []),
+    ("Explain X. (Total: 20 marks)", "Explain X.", [20]),
+    ("Explain X. [Total for question 1: 20 marks]", "Explain X.", [20]),
+    ("Explain X. Total: 20 marks", "Explain X.", []),
+    # A token where the full stop would be ends the sentence.
+    ("Explain X (8 marks)\nDiscuss Y (12 marks)", "Explain X.\nDiscuss Y", [8, 12]),
+    ("Explain X (8 marks) and discuss Y (12 marks)", "Explain X\nand discuss Y", [8, 12]),
+    ("(a) [8 marks] Explain X", "(a)\nExplain X", [8]),
+    ("(a) [8 marks] Explain X (b) [12 marks] Discuss Y", "(a)\nExplain X\n(b)\nDiscuss Y", [8, 12]),
+    ("Explain your answer to (a) (8 marks)\n(b) Discuss Y", "Explain your answer to (a)\n(b) Discuss Y", [8]),
+    ("Lists are used. Explain X (8 marks)\nDiscuss Y", "Lists are used. Explain X.\nDiscuss Y", [8]),
     ("Explain X 20 marks.", "Explain X", []),
     ("Explain the 20 marks scheme.", "Explain the 20 marks scheme.", []),
     ("Explain O(n) and f(8).", "Explain O(n) and f(8).", []),
@@ -155,3 +165,64 @@ def test_a_total_on_the_introduction_says_nothing_about_the_parts(question):
 def test_too_few_marks_for_the_parts_are_left_to_the_caller():
     assert _marks("Explain stacks (8 marks). Discuss queues (12 marks).", 0.5) is None
     assert _marks("(a) What is a stack? Explain its use. (0.5 marks) (b) Discuss queues. (12 marks)", 12.5) is None
+
+
+@pytest.mark.parametrize("question, parts, marks", [
+    # A sentence with marks but no known verb belongs to the part it follows.
+    ("(a) Explain stacks. (2 marks) Give an example. (8 marks) (b) Discuss heaps. (10 marks)", 2, [10, 10]),
+    ("(a) [2 marks] Explain stacks. [8 marks] Give an example. (b) [10 marks] Discuss heaps.", 2, [10, 10]),
+    ("(a) Explain stacks (5 marks) (b) Discuss queues (5 marks) (c) Calculate the load (10 marks)", 3, [5, 5, 10]),
+    ("(a) Give two uses of a stack (4 marks)\n(b) Name one queue (16 marks)", 2, [4, 16]),
+    ("Explain the following:\n(a) Stacks (8 marks)\n(b) Queues (12 marks)", 2, [8, 12]),
+    ("a) Explain stacks. (8 marks)\nb) Discuss queues. (12 marks)", 2, [8, 12]),
+    ("Explain stacks (8 marks)\nDiscuss queues (12 marks)", 2, [8, 12]),
+    ("(i) [8 marks] Explain stacks (ii) [12 marks] Discuss queues (20 marks)", 2, [8, 12]),
+    ("Question 1: Data Structures (20 marks)\nExplain stacks. (8 marks)\nDiscuss queues. (12 marks)", 2, [8, 12]),
+    ("Data Structures [20 marks]\nWhat is a stack? (8 marks)\nDiscuss queues. (12 marks)", 2, [8, 12]),
+    ("(a) Explain stacks. (8 marks) (b) Discuss queues. (12 marks) Total for this question: [20 marks]", 2, [8, 12]),
+    ("(a) Consider a stack. (i) Explain push. (4 marks) (ii) Explain pop. (4 marks) (b) Discuss heaps. (12 marks)",
+     3, [4, 4, 12]),
+    ("(a) Stacks (8 marks) (i) Explain push. (4 marks) (ii) Explain pop. (4 marks) (b) Discuss heaps. (12 marks)",
+     3, [4, 4, 12]),
+])
+def test_marks_in_the_ways_papers_write_them(question, parts, marks):
+    qp, got = _read(question, 20)
+    assert (len(qp.parts), got) == (parts, marks)
+
+
+@pytest.mark.parametrize("max_marks, marks", [(20, [4, 16]), (16, [3.5, 12.5])])
+def test_opening_sentence_with_marks_is_a_part_whatever_its_verb(max_marks, marks):
+    qp, got = _read("Give two uses of a stack. (4 marks) Discuss queues. (16 marks)", max_marks)
+    assert (qp.context, qp.parts) == ("", ["Give two uses of a stack.", "Discuss queues."])
+    assert got == marks
+
+
+def test_opening_sentences_without_full_stops_or_known_verbs_are_parts():
+    question = "Give two uses of a stack (4 marks)\nDefine a heap (4 marks)\nExplain queues (4 marks)\nDiscuss trees (8 marks)"
+    qp, marks = _read(question, 20)
+    assert (len(qp.parts), qp.context, marks) == (4, "", [4, 4, 4, 8])
+
+
+def test_a_title_with_the_total_leaves_the_introduction_one():
+    qp, marks = _read("Question 1 (20 marks) Examine data structures. Explain stacks. (8 marks) Discuss queues. (12 marks)", 20)
+    assert (qp.context, marks) == ("Question 1 Examine data structures.", [8, 12])
+
+
+@pytest.mark.parametrize("question", [
+    "Question 1 (20 marks) Explain stacks. (20 marks)",
+    "Read the notes. (20 marks) Explain stacks. (20 marks)",
+    "Read the notes. (20 marks) Explain stacks. Discuss queues. (20 marks)",
+])
+def test_the_total_stated_twice_does_not_make_the_opening_a_part(question):
+    qp, marks = _read(question, 20)
+    assert marks is None
+    assert qp.context and qp.parts[0] == "Explain stacks."
+
+
+@pytest.mark.parametrize("question, marks", [
+    ("(a) What is a stack? Explain its main use. (10 marks) (b) Discuss queues. (10 marks)", [2.5, 2.5, 5]),
+    ("Define a stack. (4 marks) Explain a queue, and compare the heap. (8 marks)", [3.5, 3.5, 3]),
+])
+def test_marks_for_two_instructions_of_one_part_are_weights_too(question, marks):
+    # 10 is what the marks box is filled in with, or what the teacher entered instead of the paper's total.
+    assert _marks(question, 10) == marks

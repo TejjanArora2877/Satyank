@@ -56,6 +56,14 @@ def has_item_counting_wording(description: str) -> bool:
     return bool(GradingEngine._extract_enumeration_items(description)[0])
 
 
+def mixed_up(rows: List[str]) -> List[bool]:
+    """For each table row, whether the grader takes it for the same entry as another one. Such rows contradict
+    each other to it, and a student who copies the table gets nothing for them."""
+    entries = [GradingEngine._extract_linearized_subject(row) for row in rows]
+    names = [entry[1] if entry else None for entry in entries]
+    return [name is not None and names.count(name) > 1 for name in names]
+
+
 def joined(facts: List[str]) -> str:
     """The facts as one criterion description, in which the grader still reads each of them as one."""
     description = "; ".join(facts)

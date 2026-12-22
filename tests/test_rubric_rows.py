@@ -24,6 +24,13 @@ def test_values_keep_their_commas():
     assert read_row(rows[1], headers) == ("Algorithm CKY, binary", ["Time is O(n)", "Parts is Chart"])
 
 
+def test_name_ends_at_the_first_cell_even_if_only_this_row_has_it():
+    rows = _rows(["Protocol", "Connection", "Delivery"], [["TCP", "required", "guaranteed"], ["UDP", "", "none"]])
+    headers = shared_headers(rows)
+    assert read_row(rows[0], headers) == ("Protocol TCP", ["Connection is required", "Delivery is guaranteed"])
+    assert read_row(rows[1], headers) == ("Protocol UDP", ["Delivery is none"])
+
+
 def test_table_rows_share_a_header_with_another_row():
     rows = _rows(["M", "Speed", "Cost"], [["A", "1", ""], ["B", "3", "2"], ["C", "", "4"]])
     other = "For regular languages, membership is decidable."

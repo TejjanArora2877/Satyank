@@ -11,7 +11,7 @@ from backend.app.services.rubric_generation import checks
 from backend.app.services.rubric_generation import passages as passages_mod
 from backend.app.services.rubric_generation.passages import Passage
 from backend.app.services.rubric_generation.rows import read_row, shared_headers
-from backend.app.services.rubric_generation.windows import long_windows, premise_units
+from backend.app.services.rubric_generation.windows import long_windows, one_sentence, premise_units
 
 
 @dataclass
@@ -62,11 +62,26 @@ def is_backed(row: str, headers: Set[str], passages: List[Passage]) -> bool:
     return 2 * backed > len(cells)
 
 
-def backed_rows(table: QuestionTable) -> List[bool]:
+def backed_rows(table: QuestionTable) -> Optional[List[bool]]:
+    """Which rows the textbook backs. None when that is not more than half of them: the table is not marked."""
     headers = shared_headers(table.rows)
-    return [is_backed(row, headers, found) for row, found in zip(table.rows, table.passages)]
+    backed: List[bool] = []
+    for row, found in zip(table.rows, table.passages):
+        backed.append(is_backed(row, headers, found))
+        if 2 * backed.count(False) >= len(table.rows):
+            return None
+    return backed
 
 
-def is_marked(backed: List[bool]) -> bool:
-    """A table is marked when more than half of its rows are backed."""
-    return 2 * sum(backed) > len(backed)
+def row_descriptions(rows: List[str]) -> List[str]:
+    """The rows as criterion descriptions, each one fact for the grader and about an entry of its own."""
+    descriptions = [one_sentence(row) for row in rows]
+    if not any(checks.mixed_up(descriptions)):
+        return descriptions
+    # A first column without a title: the grader reads "For Merge sort, ..." and "For Quick sort, ..." as two
+    # rows about "sort", so the title is filled in.
+    titled = [d.replace("For ", "For Item ", 1) for d in descriptions]
+    if not any(checks.mixed_up(titled)):
+        return titled
+    # Rows with the same name. Without "For" it reads them as ordinary sentences.
+    return [d.removeprefix("For ") if mixed else d for d, mixed in zip(descriptions, checks.mixed_up(descriptions))]

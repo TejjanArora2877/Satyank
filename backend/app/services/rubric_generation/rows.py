@@ -30,6 +30,7 @@ def table_rows(sentences: List[str]) -> List[str]:
 
 def read_row(row: str, headers: Set[str]) -> Tuple[str, List[str]]:
     """'For Scale Nominal, A is x, and B is y.' -> ('Scale Nominal', ['A is x', 'B is y'])"""
-    names = "|".join(re.escape(h) for h in sorted(headers, key=len, reverse=True))
+    # The name ends at the first cell, also when no other row has a value in that column.
+    names = "|".join(re.escape(h) for h in sorted({*headers, *_HEADER.findall(row)[:1]}, key=len, reverse=True))
     name, *cells = re.split(rf", (?:and )?(?=(?:{names}) (?:is|are) )", row.rstrip("."))
     return name.removeprefix("For "), cells

@@ -175,7 +175,7 @@ def test_coordinated_split_still_fires_with_clause_opener():
 def test_instruction_before_lettered_parts_is_framing():
     qp = split_question("Explain the following terms. (a) Define osmosis. (b) Discuss diffusion.")
     assert qp.parts == ["Define osmosis.", "Discuss diffusion."]
-    assert (qp.context, qp.framing) == ("Explain the following terms.", "Explain the following terms.")
+    assert (qp.context, qp.openings) == ("Explain the following terms.", ["Explain the following terms."])
 
 
 def test_a_question_number_is_not_a_part_letter():
@@ -228,3 +228,59 @@ def test_sentence_in_row_form_that_shares_no_header_is_ordinary_text():
 def test_rows_with_blank_cells_are_still_rows():
     rows = ["For Model A, Speed is 1.", "For Model B, Cost is 2, and Speed is 3.", "For Model C, Cost is 4."]
     assert split_question("Compare the models.\n" + "\n".join(rows)).table_sentences == rows
+
+
+@pytest.mark.parametrize("a, b", [("(a)", "(b)"), ("a)", "b)"), ("A)", "B)"), ("a.", "b."), ("i)", "ii)"), ("i.", "ii."),
+                                  ("(vii)", "(viii)"), ("ix)", "x)"), ("1)", "2)"), ("(1)", "(2)"), ("12.", "13.")])
+@pytest.mark.parametrize("between", [" ", "\n"])
+def test_every_common_way_to_letter_parts(a, b, between):
+    qp = split_question(f"{a} Define a stack.{between}{b} Give two uses of a queue.")
+    assert qp.parts == ["Define a stack.", "Give two uses of a queue."]
+
+
+def test_lettered_lines_need_no_full_stop_or_known_verb():
+    qp = split_question("(a) Give two uses of a stack\n(b) Name one queue")
+    assert qp.parts == ["Give two uses of a stack", "Name one queue"]
+    qp = split_question("Explain the following:\n(a) Stacks\n(b) Queues")
+    assert (qp.context, qp.parts) == ("Explain the following:", ["Stacks", "Queues"])
+
+
+def test_an_initial_or_a_year_is_not_a_part_letter():
+    for question in ("Explain the test proposed by A. Turing.", "Explain the law passed in\n1990. It is still used."):
+        assert split_question(question).parts == [" ".join(question.split())]
+
+
+@pytest.mark.parametrize("heading", ["Data Structures", "Question 1: Data Structures", "Answer both questions:"])
+def test_heading_line_does_not_swallow_the_first_part(heading):
+    qp = split_question(f"{heading}\nExplain stacks.\nDiscuss queues.")
+    assert (qp.context, qp.parts) == (heading, ["Explain stacks.", "Discuss queues."])
+    qp = split_question(f"{heading}\nExamine lists. Explain stacks. Discuss queues.")
+    assert (qp.context, qp.parts) == (f"{heading} Examine lists.", ["Explain stacks.", "Discuss queues."])
+
+
+def test_a_wrapped_line_is_not_a_heading():
+    # The parser keeps a PDF's line ends, and "State", "List" and "Show" are nouns too.
+    qp = split_question("Explain the theory of Finite\n\nState Automata, and discuss the queue.")
+    assert qp.parts == ["Explain the theory of Finite State Automata", "discuss the queue."]
+
+
+@pytest.mark.parametrize("stem", ["Consider a stack.", "Consider a stack:", "Stacks", "Explain the following:"])
+def test_text_above_an_inner_list_is_not_a_part(stem):
+    qp = split_question(f"(a) {stem}\n(i) Explain push.\n(ii) Give one use.\n(b) Discuss queues.")
+    assert (qp.context, qp.parts) == (stem, ["Explain push.", "Give one use.", "Discuss queues."])
+
+
+def test_inner_list_right_after_the_letter():
+    qp = split_question("(a) (i) Explain push. (ii) Explain pop. (b) Discuss queues.")
+    assert (qp.context, qp.parts) == ("", ["Explain push.", "Explain pop.", "Discuss queues."])
+
+
+def test_short_parts_are_not_mistaken_for_text_above_a_list():
+    # "(i)" after "(h)" is the next letter, not the first numeral
+    assert split_question(" ".join(f"({c}) Topic {c}." for c in "fghi")).context == ""
+    assert split_question("(a) Stack. (b) Queue. (c) Heap.").parts == ["Stack.", "Queue.", "Heap."]
+
+
+def test_numbered_question_with_lettered_parts():
+    qp = split_question("1. Examine data structures. (a) Explain stacks. (b) Discuss queues.")
+    assert (qp.context, qp.parts) == ("Examine data structures.", ["Explain stacks.", "Discuss queues."])

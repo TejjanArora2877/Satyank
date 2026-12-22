@@ -22,9 +22,9 @@ def sentences(text: str) -> List[str]:
 
 
 def one_sentence(text: str) -> str:
-    """The text without the places inside it where the grader cuts a criterion in two: "; ", and a full stop
-    before a space ("et al.", "v.")."""
-    return re.sub(r"\.(?=\s)", "", re.sub(r";\s+", ", ", text))
+    """The text without the places inside it where the grader cuts a criterion in two: "; ", and a full stop,
+    question mark or exclamation mark before a space ("et al.", a column called "Stable?")."""
+    return re.sub(r"[.?!]+(?=\s)", "", re.sub(r";\s+", ", ", text))
 
 
 def premise_units(texts: List[str]) -> List[str]:

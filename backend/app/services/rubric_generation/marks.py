@@ -7,25 +7,40 @@ import re
 from typing import Iterator, List, Optional, Tuple
 
 from backend.app.services.rubric_generation import checks
-from backend.app.services.rubric_generation.parts import QuestionParts
+from backend.app.services.rubric_generation.parts import QuestionParts, ends_with_letter, is_instruction, without_letter
 
 Token = Tuple[int, float]  # the marks token's place in the text it was taken out of, and its value
 Reading = Tuple[List[Tuple[int, float]], List[float]]
 
-# The brackets AssessmentDocumentParser.STATED_MARKS_PATTERN reads a question's total from
-_BRACKETED = re.compile(r"(?i)[(\[]\s*(\d+(?:\.\d+)?)\s*(?:marks?|pts?|points?)\.?\s*[)\]]")
+# The brackets AssessmentDocumentParser.STATED_MARKS_PATTERN reads a question's total from, and "(Total: 20 marks)"
+_BRACKETED = re.compile(
+    r"(?i)[(\[]\s*(?:total\b[^()\[\]]*?)?(\d+(?:\.\d+)?)\s*(?:marks?|pts?|points?)\.?\s*[)\]]")
 # "... 20 marks" without brackets counts only at the very end, where it is the question's total
-_TRAILING = re.compile(r"(?i)\s*(?<![\w.])\d+(?:\.\d+)?\s*marks?\s*\.?\s*$")
+_TRAILING = re.compile(r"(?i)\s*(?:\btotal\s*:?\s*)?(?<![\w.])\d+(?:\.\d+)?\s*marks?\s*\.?\s*$")
 
 
 def _join(before: str, after: str) -> str:
-    """Two stretches of the question with a marks token taken out between them. The token's end is a line's end."""
+    """Two stretches of the question with a marks token taken out between them. The token ends a line, and the
+    sentence too when a new one follows: "Explain X (8 marks) Discuss Y". A title stays one."""
     after = after.strip()
     if after.startswith(".") and before.endswith((".", "?", "!")):
         after = after[1:].strip()  # "Explain X. (20 marks)."
     if not before or not after:
         return before + after
-    return before + ("" if after[0] in ".,;:?!" else "\n") + after
+    if after[0] in ".,;:?!":
+        return before + after
+    lettered = without_letter(after) != after
+    if ends_with_letter(before):
+        if not lettered:  # "Explain X (b) [8 marks] Discuss Y": the letter starts the next line
+            before = re.sub(r" (?=\S+$)", "\n", before)
+    elif (after[0].isupper() or lettered) and before[-1] not in ".,;:?!" and not _is_title(before):
+        before += "."
+    return before + "\n" + after
+
+
+def _is_title(text: str) -> bool:
+    """True for the question's first words when they are no sentence and ask nothing: "Question 1"."""
+    return not (re.search(r"\n|[.?!]\s", text) or is_instruction(text) or without_letter(text) != text)
 
 
 def read_marks(question_text: str) -> Tuple[str, List[Token]]:
@@ -58,30 +73,33 @@ def _starts(text: str, pieces: List[str]) -> List[int]:
     return starts
 
 
-def _readings(starts: List[int], tokens: List[Token]) -> Iterator[Reading]:
+def _readings(text: str, starts: List[int], tokens: List[Token]) -> Iterator[Reading]:
     """
     The ways to read the tokens as the pieces' marks: written after the pieces they are for, or before them.
     A reading is [(number of pieces, their marks)], covering every piece, and the tokens that are for none:
-    the question's total, or a subtotal.
+    the question's total, or a subtotal. A token with text but no piece of its own ("(2 marks) Give an
+    example. (8 marks)") is first read as more marks for the piece before it, then as for none.
     """
-    if not starts or not tokens:
-        return
-    after, spare, done = [], [], 0
-    for place, value in tokens:
-        n = sum(start < place for start in starts) - done
-        done += n
-        after.append((n, value)) if n else spare.append(value)
-    if done == len(starts):
-        yield after, spare
-    before, spare = [], []
-    for (place, value), following in zip(tokens, [p for p, _ in tokens[1:]] + [float("inf")]):
-        n = sum(place <= start < following for start in starts)
-        before.append((n, value)) if n else spare.append(value)
-    if tokens[0][0] <= starts[0]:
-        yield before, spare
+    places = [place for place, _ in tokens]
+    after = list(zip([0] + places, places))
+    before = list(zip(places, places[1:] + [len(text) + 1]))
+    for stretches in (after, before):
+        for text_counts in (True, False):
+            groups: List[Tuple[int, float]] = []
+            spare: List[float] = []
+            for (begin, end), (_, value) in zip(stretches, tokens):
+                n = sum(begin <= start < end for start in starts)
+                if n:
+                    groups.append((n, value))
+                elif text_counts and groups and re.search(r"\w", without_letter(text[begin:end] + " ")):
+                    groups[-1] = (groups[-1][0], groups[-1][1] + value)
+                else:
+                    spare.append(value)
+            if starts and sum(n for n, _ in groups) == len(starts):
+                yield groups, spare
 
 
-def _trust(reading: Reading, max_marks: float) -> int:
+def _trust(reading: Reading, asked_in: List[int], max_marks: float) -> int:
     """How far the numbers bear a reading out, best first; 0 when it can't be used."""
     groups, spare = reading
     total = sum(value for _, value in groups)
@@ -91,15 +109,24 @@ def _trust(reading: Reading, max_marks: float) -> int:
         return 3  # they add up to the question's marks
     if any(abs(total - value) < 1e-6 for value in spare):
         return 2  # they add up to the total the paper states
-    return int(all(n == 1 for n, _ in groups))  # at least every piece has a number of its own
+    source = iter(asked_in)
+    return int(all(len({next(source) for _ in range(n)}) == 1 for n, _ in groups))  # no two parts share a number
 
 
 def _shares(reading: Reading, max_marks: float) -> List[float]:
     """Each piece's marks. ValueError when there are too few to split."""
     groups = reading[0]
-    if _trust(reading, max_marks) == 3:
+    if abs(sum(value for _, value in groups) - max_marks) < 1e-6:
         return [share for n, value in groups for share in ([value] if n == 1 else checks.split_marks(value, [1] * n))]
     return checks.split_marks(max_marks, [value / n for n, value in groups for _ in range(n)])
+
+
+def _with_openings(qp: QuestionParts, n: int) -> QuestionParts:
+    """The question with the last `n` of its openings as parts too."""
+    rest = qp.openings[:-n] + [qp.context[len(" ".join(qp.openings)):].strip()]
+    return QuestionParts.of(qp.openings[-n:] + [p for group in qp.pieces for p in group],
+                            list(range(-n, 0)) + qp.asked_in, context=" ".join(filter(None, rest)),
+                            table_sentences=qp.table_sentences, openings=qp.openings[:-n])
 
 
 def part_marks(text: str, tokens: List[Token], qp: QuestionParts,
@@ -109,19 +136,21 @@ def part_marks(text: str, tokens: List[Token], qp: QuestionParts,
     parts (else None). `text` and `tokens` come from read_marks, `qp` from splitting that text.
 
     Marks that add up to `max_marks` are used exactly, otherwise as weights. "(a) Define X and explain Y.
-    (8 marks)" gives two parts 4 each. An opening instruction with marks of its own ("Define X. (4 marks)
+    (8 marks)" gives two parts 4 each. An opening with marks of its own ("Give two uses. (4 marks)
     Explain Y. (8 marks) ...") is a part, not an introduction.
     """
-    pieces = [piece for group in qp.pieces for piece in group]
-    found: List[Tuple[QuestionParts, Reading]] = []
-    if qp.framing:
-        as_part = QuestionParts.of([qp.framing] + pieces, table_sentences=qp.table_sentences)
-        found += [(as_part, r) for r in _readings(_starts(text, [qp.framing] + pieces), tokens) if r[0][0][0] == 1]
-    found += [(qp, r) for r in _readings(_starts(text, pieces), tokens)]
-    if not found:
-        return qp, None
-    parts, reading = max(found, key=lambda f: _trust(f[1], max_marks))  # the first of equals
-    if not _trust(reading, max_marks):
+    found: List[Tuple[int, QuestionParts, Reading]] = []
+    for n in range(len(qp.openings), -1, -1):
+        parts = _with_openings(qp, n) if n else qp
+        for groups, spare in _readings(text, _starts(text, [p for group in parts.pieces for p in group]), tokens):
+            # An opening is a part only with a number of its own, which is not the question's total: that is also
+            # written after a title or "Read the notes.".
+            if all(pieces == 1 and (is_instruction(opening) or value != max_marks)
+                   for opening, (pieces, value) in zip(qp.openings[len(qp.openings) - n:], groups)):
+                found.append((_trust((groups, spare), parts.asked_in, max_marks), parts, (groups, spare)))
+
+    trust, parts, reading = max(found, key=lambda f: f[0], default=(0, qp, None))  # the first of equals
+    if not trust:
         return qp, None
     try:
         shares = iter(_shares(reading, max_marks))

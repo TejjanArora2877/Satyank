@@ -1,4 +1,5 @@
 """The stretches of textbook (or answer) text that facts are checked against."""
+from backend.app.services.grading.engine import GradingEngine
 from backend.app.services.models_loader import ModelsLoader
 from backend.app.services.rubric_generation import windows
 from backend.app.services.rubric_generation.windows import long_windows, premise_units, sentences
@@ -53,3 +54,6 @@ def test_long_windows_leave_the_shared_tokenizer_as_the_grader_sets_it(monkeypat
 def test_one_sentence_has_no_place_where_the_grader_would_cut_it():
     assert windows.one_sentence("Mohri et al. showed it; others followed.") == "Mohri et al showed it, others followed."
     assert windows.one_sentence("Perplexity was 3.5 bits") == "Perplexity was 3.5 bits"
+    row = windows.one_sentence("For Algorithm Merge sort, Stable? is yes, Fast! is no, and In place? is no.")
+    assert row == "For Algorithm Merge sort, Stable is yes, Fast is no, and In place is no."
+    assert len(GradingEngine._extract_propositions(row)) == 1

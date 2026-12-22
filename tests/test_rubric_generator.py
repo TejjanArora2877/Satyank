@@ -328,8 +328,8 @@ def test_all_parts_uncovered_raises_nothing_covered(monkeypatch, question):
 BACKED_ROWS = {NOMINAL: [_passage(NOMINAL_TEXT, 71)], ORDINAL: [_passage(ORDINAL_TEXT, 72)],
                RATIO: [_passage(HASH_TEXT, 99)]}
 UNBACKED_ROWS = {r: [_passage(HASH_TEXT, 99)] for r in (NOMINAL, ORDINAL, RATIO)}
-TABLE_CHECK = ('They mark the part "Describe what each measurement scale allows". Check the table\'s values: '
-               "most of them were found in the textbook, maybe not all.")
+TABLE_PART = 'They mark the part "Describe what each measurement scale allows". '
+TABLE_CHECK = "Check the table's values: most of them were found in the textbook, maybe not all."
 TABLE_Q = f"{HASH_Q} {SCALE_Q} {NOMINAL} {ORDINAL} {RATIO}"
 
 
@@ -342,7 +342,7 @@ def test_marked_table_gives_one_criterion_per_row(monkeypatch):
     assert result.criteria[0].warnings == []
     assert result.criteria[1].warnings == [
         "These 3 criteria come from the table in the question. A student who copies the table can earn their 6 marks. "
-        + TABLE_CHECK]
+        + TABLE_PART + TABLE_CHECK]
     assert result.criteria[2].warnings == []
     assert w.calls["list_facts"] == [HASH_Q]  # the table's part is marked on its rows
     assert result.model_answer == HASH_TEXT + "\n\n" + SCALE_TEXT
@@ -799,3 +799,18 @@ def test_teacher_criteria_with_the_same_name_are_told_apart(monkeypatch):
     FakeWorld(monkeypatch, names={"hash": "Core idea", "binary": "Core idea"})
     result = generate_for_question(TWO_PARTS, 10, "ALL", model_answer=TEACHER_ANSWER)
     assert [c.name for c in result.criteria] == ["Core idea", "Core idea (2)"]
+
+
+def test_table_rows_are_no_reason_for_the_llm_split_and_never_parts(monkeypatch):
+    table = f"{NOMINAL} {ORDINAL} {RATIO}"
+    w = FakeWorld(monkeypatch, by_query=BACKED_ROWS)
+    generate_for_question(f"{SCALE_Q} {table}", 12, "ALL")
+    assert w.calls["split_with_llm"] == []  # few words of its own, however long the table
+
+    # The prompt has the whole question: without its table llama3.2 listed "breaks down starch" as a part.
+    asked = "Describe what each measurement scale allows " + "for the data " * 15 + "in the table"
+    second = "say how binary search works"
+    w = FakeWorld(monkeypatch, by_query=BACKED_ROWS, llm_split=[asked, NOMINAL, NOMINAL[4:-1], second])
+    generate_for_question(f"{asked} and {second}. {table}", 12, "ALL")
+    assert w.calls["split_with_llm"] == [f"{asked} and {second}. {table}"]
+    assert w.calls["write_part_answer"] == [asked, second]

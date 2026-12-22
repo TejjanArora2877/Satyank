@@ -4,7 +4,7 @@ decides which of them count. A fact must be the answer's, the textbook's, and so
 to know: not what the question already says, and not what the grader would credit for repeating it.
 """
 from dataclasses import dataclass
-from typing import List
+from typing import List, Tuple
 
 from backend.app.services.rubric_generation import checks, llm
 from backend.app.services.rubric_generation.passages import Passage
@@ -28,27 +28,25 @@ def choose_facts(part: str, context: str, asked: str, paragraph: str, passages: 
     its parts, `asked` all of its own text.
     """
     said = premise_units([asked])
-    earned: List[str] = []
 
-    def usable(facts: List[str]) -> List[str]:
+    def usable(facts: List[str]) -> Tuple[List[str], List[str]]:
+        """The facts to mark, and those left out only because repeating the question earns them."""
         kept: List[str] = []
+        earned: List[str] = []
         for fact in facts:
             if checks.has_item_counting_wording(fact) or _entails(said, fact):
                 continue
             if any(_entails([k], fact) and _entails([fact], k) for k in kept):
                 continue  # says the same as one already kept
-            if checks.earned_by(asked, fact, question=f"{context} {part}".strip(), model_answer=paragraph):
-                earned.append(fact)
-            else:
-                kept.append(fact)
-        return kept
+            given_away = checks.earned_by(asked, fact, question=f"{context} {part}".strip(), model_answer=paragraph)
+            (earned if given_away else kept).append(fact)
+        return kept, earned
 
     listed = llm.list_facts(part, paragraph)
     not_in_answer = checks.unsupported_points(listed, premise_units([paragraph]))
     stated = [f for f in listed if f not in not_in_answer]
     unbacked = checks.unsupported_points(stated, premise_units([p.text for p in passages]))
-    kept = usable([f for f in stated if f not in unbacked])
-    left_out = list(earned)
+    kept, earned = usable([f for f in stated if f not in unbacked])
     if kept:
-        return ChosenFacts(kept, True, left_out)
-    return ChosenFacts(usable(unbacked), False, left_out)
+        return ChosenFacts(kept, True, earned)
+    return ChosenFacts(usable(unbacked)[0], False, earned)
