@@ -15,6 +15,7 @@ row by row instead, one criterion each: the grader takes half a criterion away f
 with all rows in one criterion a single misread cell would cost half the table.
 A teacher's sentences are all kept, with warnings.
 GenerationTimeout and GenerationUnavailable propagate: a question is generated whole or not at all.
+It also reads one version of the textbook throughout: a re-indexed one is swapped in before or after it.
 """
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Set, Tuple
@@ -22,6 +23,7 @@ from typing import Any, Dict, List, Optional, Set, Tuple
 import numpy as np
 
 from backend.app.config import settings
+from backend.app.services.index_gate import INDEX_GATE
 from backend.app.services.models_loader import ModelsLoader
 from backend.app.services.rubric_generation import checks, facts, llm, tables
 from backend.app.services.rubric_generation import marks as marks_mod
@@ -421,6 +423,7 @@ def _criteria_only(question_text: str, max_marks: float, doc_ids: List[str],
     )
 
 
+@INDEX_GATE.grading()
 def generate_for_question(question_text: str, max_marks: float, doc_scope: str,
                           model_answer: Optional[str] = None,
                           criteria: Optional[List[Dict[str, Any]]] = None) -> GenerationResult:
