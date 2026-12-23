@@ -75,7 +75,7 @@ def _no_wait():
 
 def test_upload_stores_current_extraction_version():
     doc_id = _upload()
-    assert _doc(doc_id)["extraction_version"] == document_indexer.EXTRACTION_VERSION == 2
+    assert _doc(doc_id)["extraction_version"] == document_indexer.EXTRACTION_VERSION
 
 
 def test_outdated_document_is_reindexed():
@@ -87,7 +87,7 @@ def test_outdated_document_is_reindexed():
     assert document_indexer.reindex_document(doc_id, wait_for_idle=_no_wait) is True
 
     doc = _doc(doc_id)
-    assert doc["extraction_version"] == 2
+    assert doc["extraction_version"] == document_indexer.EXTRACTION_VERSION
     texts = _chunk_texts(doc_id)
     assert not any("OLDTEXT" in t for t in texts)
     assert not any("OLDTEXT" in t for t in _chroma(doc_id).values())
@@ -158,7 +158,7 @@ def test_startup_starts_reindex_for_outdated_documents():
         thread = document_indexer._background_thread
         assert thread is not None and thread.name == "document-reindex"
         thread.join(timeout=120)
-    assert _doc(doc_id)["extraction_version"] == 2
+    assert _doc(doc_id)["extraction_version"] == document_indexer.EXTRACTION_VERSION
     assert not any("OLDTEXT" in t for t in _chunk_texts(doc_id))
 
 
@@ -185,6 +185,6 @@ def test_swap_failing_once_part_way_is_retried_to_a_consistent_index(monkeypatch
     monkeypatch.setattr(BM25Service, "add_document", flaky_add)
     monkeypatch.setattr(document_indexer, "SWAP_RETRY_DELAY_S", 0)
     assert document_indexer.reindex_document(doc_id, wait_for_idle=_no_wait) is True
-    assert _doc(doc_id)["extraction_version"] == 2
+    assert _doc(doc_id)["extraction_version"] == document_indexer.EXTRACTION_VERSION
     assert _bm25_has("collision") and not _bm25_has("OLDTEXT")
     assert not any("OLDTEXT" in t for t in _chroma(doc_id).values())

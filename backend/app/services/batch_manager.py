@@ -24,6 +24,7 @@ from backend.app.models import (
 from backend.app.services.text_extractor import TextExtractor
 from backend.app.services.grading import GradingEngine
 from backend.app.services.grading_records import save_grading_record
+from backend.app.services.index_gate import INDEX_GATE
 
 logger = logging.getLogger(__name__)
 
@@ -194,7 +195,8 @@ class BatchManager:
         while True:
             batch_id = cls._queue.get()
             try:
-                cls.process_batch_worker(batch_id)
+                with INDEX_GATE.grading():  # the whole batch reads one version of the index
+                    cls.process_batch_worker(batch_id)
             except Exception as e:
                 logger.error(f"Batch worker error for {batch_id}: {e}", exc_info=True)
             finally:

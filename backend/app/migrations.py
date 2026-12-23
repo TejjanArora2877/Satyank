@@ -9,8 +9,8 @@ A routine start with nothing pending is a single query.
 Adding a schema change:
   1. Write `_m000N_short_name(conn)` below. It may assume every earlier migration ran.
   2. Append `Migration(N, "what it does", _m000N_short_name)` to MIGRATIONS.
-  3. Never edit or renumber a migration that has been released: databases already
-     recorded it as applied and will not run it again.
+  3. Never edit, rename or renumber a migration that has been released: databases already
+     recorded its number and name as applied and will not run it again.
 SQLite runs DDL inside transactions, so a failing migration leaves no partial change.
 
 Migration 1 is the baseline: everything `init_db` did before migrations existed. Older
@@ -36,6 +36,10 @@ class Migration(NamedTuple):
 
 class SchemaTooNewError(RuntimeError):
     """The database was migrated by a newer version of the app."""
+
+
+class SchemaMismatchError(RuntimeError):
+    """The database had a different migration under a number that this version of the app uses."""
 
 
 # ---------------------------------------------------------------------------
@@ -348,6 +352,23 @@ def latest_version() -> int:
     return MIGRATIONS[-1].version
 
 
+def _check_recorded_names(conn: sqlite3.Connection):
+    """
+    Refuses a database on which another change ran under one of our numbers (it was opened by a
+    branch that numbered its migration the same). Going by the number alone, ours would be
+    skipped silently and its columns would be missing.
+    """
+    known = {m.version: m.name for m in MIGRATIONS}
+    for version, name in conn.execute("SELECT version, name FROM schema_migrations ORDER BY version"):
+        if known.get(version, name) != name:
+            raise SchemaMismatchError(
+                f"Schema version {version} of this database is '{name}', but in this version of the app it is "
+                f"'{known[version]}': the database was used with a different branch of the app. Start that branch, "
+                f"or restore the backup made before its migration "
+                f"({settings.SQLITE_DB_PATH.stem}.pre-migration-v*.bak in {settings.SQLITE_DB_PATH.parent})."
+            )
+
+
 def migrate() -> List[int]:
     """Applies pending migrations in order and returns the versions applied."""
     conn = _connect()
@@ -359,6 +380,7 @@ def migrate() -> List[int]:
                 applied_at TEXT NOT NULL
             );
         """)
+        _check_recorded_names(conn)
         version = _current_version(conn)
         if version > latest_version():
             raise SchemaTooNewError(

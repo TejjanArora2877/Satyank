@@ -30,6 +30,7 @@ from backend.app.models import (
     GradingResponse,
     QuestionGradingResult,
 )
+from backend.app.services.index_gate import INDEX_GATE
 from backend.app.services.models_loader import ModelsLoader
 from backend.app.services.vector_store import VectorStore
 from backend.app.services.retriever import HybridRetriever
@@ -333,6 +334,7 @@ class GradingEngine(
     _evaluate_criterion = evaluate_criterion
 
     @classmethod
+    @INDEX_GATE.grading()
     def grade_submission(
         cls,
         assessment: AssessmentResponse,
