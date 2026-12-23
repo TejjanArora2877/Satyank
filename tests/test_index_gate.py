@@ -1,4 +1,4 @@
-"""Grading and the swap of a re-indexed document never overlap (services/index_gate.py)."""
+"""Grading or generating a rubric and the swap of a re-indexed document never overlap (services/index_gate.py)."""
 import io
 import threading
 import time
@@ -14,6 +14,7 @@ from backend.app.services.batch_manager import BatchManager
 from backend.app.services.bm25_index import BM25Service
 from backend.app.services.models_loader import ModelsLoader
 from backend.app.services.retriever import HybridRetriever
+from backend.app.services.rubric_generation import llm
 from backend.app.services.vector_store import VectorStore
 
 client = TestClient(app)
@@ -145,3 +146,67 @@ def test_swap_waits_for_a_whole_batch_not_only_for_one_answer(outdated, monkeypa
     swap.join(30)
     assert waited, "the swap must wait for the batch, or its next answers would read other chunks"
     assert swapped == [True] and "OLDTEXT" in str(_finished(batch_id)["results"])
+
+
+QUESTION = "Describe how paging divides memory into frames. Explain what happens when two different keys give the same bucket."
+
+
+@pytest.fixture
+def ollama(monkeypatch):
+    """A stand-in for Ollama: `asked` is set when it is to write a part's answer, and it waits for `reply`.
+    `read` gets the textbook passages it was given for each part."""
+    asked, reply, read = threading.Event(), threading.Event(), []
+
+    def write_part_answer(part, context, passages, rows):
+        read.append(" ".join(p.text for p in passages))
+        asked.set()
+        assert reply.wait(30)
+        return NEW
+
+    monkeypatch.setattr(llm, "ollama_ready", lambda: True)
+    monkeypatch.setattr(llm, "write_part_answer", write_part_answer)
+    monkeypatch.setattr(llm, "list_facts", lambda *a: [NEW[:-1]])
+    return asked, reply, read
+
+
+def _generate():
+    r = client.post("/assessments/generate", json={"question_text": QUESTION, "max_marks": 4, "doc_scope": "ALL"})
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def test_generation_started_during_a_swap_waits_and_uses_the_new_chunks(outdated, ollama, monkeypatch):
+    doc_id, aid = outdated
+    asked, reply, read = ollama
+    reply.set()
+    _grade(aid)  # loads the models, so only the swap can keep the generation waiting below
+    HybridRetriever.clear_cache()
+    entered, release = _pause(monkeypatch, BM25Service, "add_document")  # Chroma and SQLite are already new
+    swap, swapped = _thread(document_indexer.reindex_document, doc_id)
+    assert entered.wait(30)
+    generation, result = _thread(_generate)
+    early = asked.wait(1)  # long enough to search, if nothing stopped it
+    release.set()
+    swap.join(30)
+    generation.join(30)
+    assert not early, "generation must not search a half-swapped index"
+    assert swapped == [True] and result and read and "OLDTEXT" not in " ".join(read)
+
+
+def test_swap_waits_until_every_part_of_a_question_is_generated(outdated, ollama):
+    doc_id, _ = outdated
+    asked, reply, read = ollama
+    generation, result = _thread(_generate)
+    assert asked.wait(30)  # the first part is being written, the second has not been searched yet
+    swap, swapped = _thread(document_indexer.reindex_document, doc_id)
+    swap.join(1)
+    waited = swap.is_alive()
+    reply.set()
+    generation.join(30)
+    swap.join(30)
+    assert waited, "the swap must wait, or the parts of one question would read different chunks"
+    assert result and len(read) == 2 and all("OLDTEXT" in text for text in read)
+    assert swapped == [True]
+    read.clear()
+    _generate()
+    assert read and "OLDTEXT" not in " ".join(read), "old passages must not come back from the cache"

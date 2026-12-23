@@ -1,4 +1,6 @@
 import os
+import dataclasses
+import json
 import uuid
 import logging
 from collections import defaultdict
@@ -12,8 +14,12 @@ from backend.app.models import (
     AssessmentResponse,
     AssessmentListResponse,
     RubricCriterionResponse,
-    AssessmentQuestionResponse
+    AssessmentQuestionResponse,
+    QuestionGeneration,
+    GenerateRequest,
+    GenerateResponse
 )
+from backend.app.services.rubric_generation import generator, llm
 from backend.app.services.assessment_parser import AssessmentDocumentParser
 from backend.app.config import settings
 from backend.app.errors import public_error_message
@@ -22,6 +28,15 @@ from backend.app.uploads import read_upload_limited, mb_to_bytes
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/assessments", tags=["Assessments & Rubrics"])
+
+def _parse_generation(raw):
+    if not raw:
+        return None
+    try:
+        return QuestionGeneration(**json.loads(raw))
+    except (ValueError, TypeError):
+        logger.warning("Ignoring unreadable generation provenance")
+        return None
 
 def _build_assessment(a_row, c_rows, q_rows) -> AssessmentResponse:
     """Builds an AssessmentResponse from an assessment row and its (ordered) criteria and question rows."""
@@ -51,7 +66,8 @@ def _build_assessment(a_row, c_rows, q_rows) -> AssessmentResponse:
                     question_text=qr["question_text"],
                     model_answer=qr["model_answer"],
                     max_marks=float(qr["max_marks"]),
-                    criteria=q_criteria
+                    criteria=q_criteria,
+                    generation=_parse_generation(qr["generation"] if "generation" in qr.keys() else None)
                 )
             )
     else:
@@ -161,15 +177,16 @@ def create_assessment(data: AssessmentCreate):
                 qid = str(uuid.uuid4())
                 conn.execute("""
                     INSERT INTO assessment_questions (
-                        id, assessment_id, question_order, question_text, model_answer, max_marks
-                    ) VALUES (?, ?, ?, ?, ?, ?)
+                        id, assessment_id, question_order, question_text, model_answer, max_marks, generation
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?)
                 """, (
                     qid,
                     assessment_id,
                     q_idx + 1,
                     q.question_text.strip(),
                     q.model_answer.strip() if q.model_answer else None,
-                    q_max
+                    q_max,
+                    q.generation.model_dump_json() if q.generation else None
                 ))
                 for crit in q.criteria:
                     crit_id = str(uuid.uuid4())
@@ -223,8 +240,8 @@ def create_assessment(data: AssessmentCreate):
             qid = str(uuid.uuid4())
             conn.execute("""
                 INSERT INTO assessment_questions (
-                    id, assessment_id, question_order, question_text, model_answer, max_marks
-                ) VALUES (?, ?, 1, ?, ?, ?)
+                    id, assessment_id, question_order, question_text, model_answer, max_marks, generation
+                ) VALUES (?, ?, 1, ?, ?, ?, NULL)
             """, (
                 qid,
                 assessment_id,
@@ -275,6 +292,31 @@ def list_assessments():
         for a in a_rows
     ]
     return AssessmentListResponse(assessments=assessments, total=len(assessments))
+
+OLLAMA_DOWN = "Generation needs Ollama, which isn't running."
+
+@router.post("/generate", response_model=GenerateResponse)
+def generate_rubric(data: GenerateRequest):
+    """Generate a question's model answer and/or rubric from the selected textbooks."""
+    if not llm.ollama_ready():
+        raise HTTPException(status_code=503, detail=OLLAMA_DOWN)
+    try:
+        result = generator.generate_for_question(
+            data.question_text,
+            data.max_marks,
+            data.doc_scope,
+            model_answer=data.model_answer,
+            criteria=[c.model_dump() for c in data.criteria] if data.criteria else None,
+        )
+    except generator.GenerationInputError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except generator.NothingCovered:
+        raise HTTPException(status_code=422, detail="The selected textbooks don't cover this question.")
+    except llm.GenerationTimeout:
+        raise HTTPException(status_code=504, detail="Ollama took too long to answer. Try again.")
+    except llm.GenerationUnavailable:
+        raise HTTPException(status_code=503, detail=OLLAMA_DOWN)
+    return GenerateResponse(**dataclasses.asdict(result))
 
 @router.get("/{assessment_id}", response_model=AssessmentResponse)
 def get_assessment(assessment_id: str):
@@ -347,15 +389,16 @@ def update_assessment(assessment_id: str, data: AssessmentUpdate):
                 qid = str(uuid.uuid4())
                 conn.execute("""
                     INSERT INTO assessment_questions (
-                        id, assessment_id, question_order, question_text, model_answer, max_marks
-                    ) VALUES (?, ?, ?, ?, ?, ?)
+                        id, assessment_id, question_order, question_text, model_answer, max_marks, generation
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?)
                 """, (
                     qid,
                     assessment_id,
                     q_idx + 1,
                     q.question_text.strip(),
                     q.model_answer.strip() if q.model_answer else None,
-                    q_max
+                    q_max,
+                    q.generation.model_dump_json() if q.generation else None
                 ))
                 for crit in q.criteria:
                     crit_id = str(uuid.uuid4())
@@ -414,8 +457,8 @@ def update_assessment(assessment_id: str, data: AssessmentUpdate):
             qid = str(uuid.uuid4())
             conn.execute("""
                 INSERT INTO assessment_questions (
-                    id, assessment_id, question_order, question_text, model_answer, max_marks
-                ) VALUES (?, ?, 1, ?, ?, ?)
+                    id, assessment_id, question_order, question_text, model_answer, max_marks, generation
+                ) VALUES (?, ?, 1, ?, ?, ?, NULL)
             """, (
                 qid,
                 assessment_id,

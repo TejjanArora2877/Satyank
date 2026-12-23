@@ -125,7 +125,7 @@ Other problems:
    - Failures are logged, and the document keeps its old chunks and old version, so it is retried at the next start.
    - A document whose file is missing is logged and left as it is.
    - Grading keeps working during the re-index with the old chunks.
-   - The swap and grading never overlap (`services/index_gate.py`), so no answer and no batch is graded half against the old textbook and half against the new one. The swap waits until nothing is being graded; grading that arrives during the swap (about 2 s for a textbook) waits for it. A swap that is still waiting does not hold back new grading, uploads or deletes. Batches resumed after a restart finish first. *(My call: this only happens once, on the first start after the update.)*
+   - The swap and grading never overlap (`services/index_gate.py`), so no answer and no batch is graded half against the old textbook and half against the new one. The swap waits until nothing is being graded; grading that arrives during the swap (about 2 s for a textbook) waits for it. A swap that is still waiting does not hold back new grading, uploads or deletes. Generating a question's model answer and rubric counts as grading here, from its first textbook search to its last, so its parts all come from one version of the textbook. Batches resumed after a restart finish first. *(My call: this only happens once, on the first start after the update.)*
 9. **The swap for each document:**
    1. Build the new chunks and embeddings fully in memory.
    2. Take a new per-process document-index lock. `delete_document` (`routers/documents.py:226`) takes no lock today, so this PR adds one and makes delete hold it from its existence check to its SQLite delete.
@@ -158,7 +158,7 @@ Other problems:
   - a failure keeps the old chunks;
   - a deleted document is not re-added;
   - search returns the new text afterwards;
-  - grading that starts during a swap waits for it, and a swap waits for an answer or a batch being graded.
+  - grading or rubric generation that starts during a swap waits for it, and a swap waits for an answer or a batch being graded, or a question being generated.
 - **Regression checks:**
   - Extracted text of the 8 test students and the question paper is identical to `main`, apart from intended changes, which are listed in the PR.
   - The full suite passes.

@@ -180,3 +180,11 @@ def test_migration_3_adds_extraction_version_defaulting_to_1(db_path):
     assert "extraction_version" in cols
     assert cols["extraction_version"]["notnull"] == 1
     assert cols["extraction_version"]["dflt_value"] == "1"
+
+
+def test_migration_4_adds_question_generation_column(db_path):
+    migrations.migrate()
+    assert migrations.latest_version() >= 4
+    cols = {r["name"]: r for r in _query(db_path, "PRAGMA table_info(assessment_questions)")}
+    assert "generation" in cols
+    assert cols["generation"]["notnull"] == 0
