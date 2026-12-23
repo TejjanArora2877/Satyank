@@ -598,6 +598,19 @@ input[type='radio'] {
   color: var(--ink-3);
 }
 
+/* A button that reads as a link inside a sentence */
+.text-link {
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  font-weight: 600;
+  color: inherit;
+  text-align: left;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
 /* Segmented control */
 .segmented {
   display: inline-flex;
@@ -639,7 +652,8 @@ input[type='radio'] {
 @media (max-width: 560px) {
   .segmented {
     display: grid;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
+    grid-auto-flow: column;
+    grid-auto-columns: minmax(0, 1fr);
     width: 100%;
   }
   .segmented button {

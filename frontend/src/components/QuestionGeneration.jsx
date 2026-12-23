@@ -53,30 +53,47 @@ export function criterionWarnings(q) {
   return out;
 }
 
-// Why the Generate button cannot be used right now, or null when it can
-export function generateBlockReason({ ollamaReady, marks, hasReadyDocument }) {
+// What a question still lacks. An uploaded paper's own gaps always count; `anyQuestion` also counts
+// those of a question typed in by hand (the "Generate from textbook" tab)
+export function missingParts(q, anyQuestion) {
+  return {
+    answer: !q.model_answer.trim() && Boolean(anyQuestion || q.needs_model_answer),
+    rubric: givenCriteria(q).length === 0 && Boolean(anyQuestion || q.needs_rubric),
+  };
+}
+
+export const NEEDS_TEXTBOOK = 'Upload a textbook in Reference materials first';
+
+// Why the Generate button cannot be used right now, or null when it can. What has to be set up
+// outside the form comes first, so nobody fills in a question before finding out.
+export function generateBlockReason({ question, ollamaReady, hasReadyDocument }) {
+  if (!hasReadyDocument) return NEEDS_TEXTBOOK;
   if (ollamaReady === false) return "Generation needs Ollama, which isn't running";
-  if (!(parseFloat(marks) > 0)) return "Enter the question's total marks first";
-  if (!hasReadyDocument) return 'Upload a textbook first';
+  if (!question.question_text.trim()) return 'Enter the question first';
+  const complete = (c) => c.name.trim() && c.description.trim() && parseFloat(c.max_marks) > 0;
+  if (!givenCriteria(question).every(complete)) {
+    return 'Finish or remove the incomplete criterion first (it needs a name, a description and marks)';
+  }
+  if (!(parseFloat(generationMarks(question)) > 0)) return "Enter the question's total marks first";
   return null;
 }
 
-// Per-question panel: the "missing from the paper" flag, the Generate button, the Marks box,
+// Per-question panel: what is missing, the Generate button, the Marks box,
 // progress, an error, and what was generated from where.
 export default function QuestionGeneration({
   question,
   state,
+  missing,
   scopeLabel,
   blockReason,
   onMarksChange,
   onGenerate,
+  onSwitchToGenerate, // set on the "Upload my own" tab, which links to the other tab instead of generating
 }) {
   const status = state?.status || 'idle';
   const busy = status === 'running' || status === 'queued';
-  const noAnswer = question.needs_model_answer && !question.model_answer.trim();
   const noCriteria = givenCriteria(question).length === 0;
-  const noRubric = question.needs_rubric && noCriteria;
-  const flagged = noAnswer || noRubric;
+  const flagged = missing.answer || missing.rubric;
   const generation = question.generation;
   const generated = generation && (generation.model_answer === 'generated' || generation.rubric === 'generated');
 
@@ -85,19 +102,30 @@ export default function QuestionGeneration({
     : null;
   const showMismatch = mismatch != null && Math.abs(mismatch - question.stated_marks) > 0.01;
 
-  if (!flagged && !generated && !busy && !state?.error && !showMismatch) return null;
+  if (!flagged && !generated && !busy && !showMismatch) return null;
 
-  const missing = noAnswer && noRubric
-    ? 'No model answer or rubric in the paper'
-    : noAnswer ? 'No model answer in the paper' : 'No rubric in the paper';
+  const what = missing.answer && missing.rubric
+    ? 'model answer or rubric'
+    : missing.answer ? 'model answer' : 'rubric';
+  // Only when the paper lacked all of it: the teacher may have cleared a part the paper did have
+  const fromPaper = (!missing.answer || question.needs_model_answer) && (!missing.rubric || question.needs_rubric);
+  // An error is about generating, so it goes with the button and with what it was meant to fill
+  const error = flagged && !onSwitchToGenerate ? state?.error : null;
   const markId = `q-${question._key}-gen-marks`;
   const fmt = (n) => String(Number(Number(n).toFixed(2)));
 
   return (
     <div style={{ margin: '4px 0 14px' }}>
-      {flagged && (
+      {flagged && onSwitchToGenerate && !busy && (
+        <Alert tone="warning">
+          No {what} in the paper. Write it below, or{' '}
+          <button type="button" className="text-link" onClick={onSwitchToGenerate}>generate it from the textbook</button>.
+        </Alert>
+      )}
+
+      {flagged && !onSwitchToGenerate && (
         <>
-          <Alert tone="warning">{missing}.</Alert>
+          <Alert tone={fromPaper ? 'warning' : 'info'}>No {what} {fromPaper ? 'in the paper' : 'yet'}.</Alert>
           <div className="row" style={{ marginTop: 10, alignItems: 'flex-end', flexWrap: 'wrap', gap: 12 }}>
             {noCriteria && (
               <div className="form-group" style={{ marginBottom: 0, maxWidth: 140 }}>
@@ -138,7 +166,7 @@ export default function QuestionGeneration({
           <StageText>Generating from the textbook. This can take a minute or two…</StageText>
         </div>
       )}
-      {state?.error && <div style={{ marginTop: 10 }}><Alert tone="danger">{state.error}</Alert></div>}
+      {error && <div style={{ marginTop: 10 }}><Alert tone="danger">{error}</Alert></div>}
 
       {generated && (
         <div style={{ marginTop: 10 }}>

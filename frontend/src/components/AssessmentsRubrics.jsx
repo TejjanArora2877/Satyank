@@ -18,6 +18,8 @@ import QuestionGeneration, {
   generationMarks,
   givenCriteria,
   isBlankCriterion,
+  missingParts,
+  NEEDS_TEXTBOOK,
 } from './QuestionGeneration';
 import {
   Alert,
@@ -27,6 +29,7 @@ import {
   LoadingRow,
   PageHeader,
   SearchInput,
+  SegmentedControl,
   StageText,
   formatMark,
 } from './ui';
@@ -38,7 +41,36 @@ const rowKey = () => `row-${++nextRowKey}`;
 // How often an open editor re-checks whether Ollama is running (it may be started after the form opens)
 const HEALTH_RECHECK_MS = 10000;
 
-const newCriterion = (fields = {}) => ({ _key: rowKey(), name: '', description: '', max_marks: 5, ...fields });
+// The two ways to make a new assessment. Both tabs share one form, so switching keeps what is in it.
+const CREATE_TABS = {
+  upload: {
+    label: 'Upload my own',
+    icon: FileUp,
+    intro: 'Use your own model answers and rubric.',
+    uploadLabel: 'Fill in from your document (optional)',
+    uploadTitle: 'Drop your marking scheme',
+    uploadHint: 'Satyank pulls out the questions, model answers, tables and rubric. PDF, DOCX or TXT. Or type them in below.',
+    reading: 'Extracting questions, answers and rubric…',
+    scopeLabel: 'Reference material to check against',
+  },
+  generate: {
+    label: 'Generate from textbook',
+    icon: Sparkles,
+    intro: 'Satyank writes the missing model answers and rubrics from your textbook. You review them before saving.',
+    uploadLabel: 'Fill in from a question paper (optional)',
+    uploadTitle: 'Drop a question paper',
+    uploadHint: 'It only needs the questions. PDF, DOCX or TXT. Or type them in below.',
+    reading: 'Extracting questions and tables…',
+    scopeLabel: 'Textbook to use',
+  },
+};
+
+const DEFAULT_CRITERION_MARKS = 5;
+const newCriterion = (fields = {}) => ({
+  _key: rowKey(), name: '', description: '', max_marks: DEFAULT_CRITERION_MARKS, ...fields,
+});
+// A criterion row as the form added it, which nobody has filled in
+const isUntouchedCriterion = (c) => isBlankCriterion(c) && Number(c.max_marks) === DEFAULT_CRITERION_MARKS;
 
 const newQuestion = (questionOrder, criteria) => ({
   _key: rowKey(),
@@ -56,7 +88,8 @@ export default function AssessmentsRubrics({
   assessmentsError,
   refreshAssessments,
   selectedAssessmentId,
-  onSelectAssessment
+  onSelectAssessment,
+  leaveGuard, // ref: set to a function that runs an action now, or after the teacher drops unsaved edits
 }) {
   const [documents, setDocuments] = useState([]);
   // /health: generation needs Ollama
@@ -74,12 +107,19 @@ export default function AssessmentsRubrics({
 
   // Form mode: null (view list) | 'create' | 'edit'
   const [formMode, setFormMode] = useState(null);
+  // 'upload' | 'generate': the tab of a new assessment (editing a saved one has no tabs)
+  const [createTab, setCreateTab] = useState('upload');
   const [editingId, setEditingId] = useState(null);
-  // Each opening of the editor is a session; the form as it opened is kept to spot unsaved edits
+  // Each opening of the editor is a session (null in the ref while it is closed); the form as it
+  // opened is kept to spot unsaved edits
   const [formSession, setFormSession] = useState(0);
   const formSnapshot = useRef(null);
+  const formSessionRef = useRef(null);
+  formSessionRef.current = formMode ? formSession : null;
   // Leaving the editor with unsaved edits waits here for the teacher to confirm
   const [pendingLeave, setPendingLeave] = useState(null);
+  // A document dropped on a form that already has content waits here in the same way
+  const [pendingUpload, setPendingUpload] = useState(null);
 
   // Form fields
   const [title, setTitle] = useState('');
@@ -133,6 +173,7 @@ export default function AssessmentsRubrics({
     setDocScope('ALL');
     setQuestions([newQuestion(1, [newCriterion(), newCriterion()])]);
     setEditingId(null);
+    setCreateTab('upload');
     setFormMode('create');
     setFormSession((n) => n + 1);
     setError(null);
@@ -144,11 +185,20 @@ export default function AssessmentsRubrics({
   const handleAutoFillUpload = async (file) => {
     if (!file) return;
 
+    // The reply belongs to the form it was dropped on, not to one opened while it was being read
+    const session = formSession;
+    const isStale = () => formSessionRef.current !== session;
     try {
       setAutofillLoading(true);
       setError(null);
       setAutofillSuccess(null);
       const parsed = await api.parseAssessmentDocument(file);
+      if (isStale()) return;
+      if (!parsed.questions?.length) {
+        throw new Error(
+          `No questions were found in "${file.name}", so nothing was filled in. Each question needs a heading such as "Question 1", and a scanned document needs selectable text.`
+        );
+      }
 
       if (parsed.title) {
         setTitle(parsed.title);
@@ -156,42 +206,43 @@ export default function AssessmentsRubrics({
       if (parsed.total_marks) {
         setTotalMarks(parsed.total_marks);
       }
-      if (parsed.doc_scope) {
-        setDocScope(parsed.doc_scope);
-      }
-      if (parsed.questions && parsed.questions.length > 0) {
-        setQuestions(parsed.questions.map((q, idx) => ({
-          _key: rowKey(),
-          question_order: q.question_order || idx + 1,
-          question_text: q.question_text || '',
-          model_answer: q.model_answer || '',
-          needs_model_answer: Boolean(q.needs_model_answer),
-          needs_rubric: Boolean(q.needs_rubric),
-          stated_marks: q.stated_marks ?? null,
-          max_marks: q.max_marks ?? q.stated_marks ?? '',
-          generation: q.generation || null,
-          // No placeholder criterion: a question without a rubric stays empty and flagged
-          criteria: (q.criteria || []).map(c => newCriterion({
-            name: c.name || '',
-            description: c.description || '',
-            max_marks: parseFloat(c.max_marks) || 5
-          }))
-        })));
-        setGenState({});
-    setFormError(null);
-      }
+      setQuestions(parsed.questions.map((q, idx) => ({
+        _key: rowKey(),
+        question_order: q.question_order || idx + 1,
+        question_text: q.question_text || '',
+        model_answer: q.model_answer || '',
+        needs_model_answer: Boolean(q.needs_model_answer),
+        needs_rubric: Boolean(q.needs_rubric),
+        stated_marks: q.stated_marks ?? null,
+        max_marks: q.max_marks ?? q.stated_marks ?? '',
+        generation: q.generation || null,
+        // No placeholder criterion: a question without a rubric stays empty and flagged
+        criteria: (q.criteria || []).map(c => newCriterion({
+          name: c.name || '',
+          description: c.description || '',
+          max_marks: parseFloat(c.max_marks) || 5
+        }))
+      })));
+      setGenState({});
+      setFormError(null);
 
       setAutofillSuccess(
         `Filled in from "${file.name}". Check the questions, tables and marks before saving.`
       );
     } catch (err) {
-      setError(err.message || 'Failed to auto-fill from document.');
+      if (!isStale()) setError(err.message || 'Failed to auto-fill from document.');
     } finally {
-      setAutofillLoading(false);
-      if (fileInputRef.current) {
-        fileInputRef.current.value = '';
-      }
+      if (!isStale()) setAutofillLoading(false);
     }
+  };
+
+  // A document replaces the questions in the form, so ask first when there is something to lose
+  const handleUpload = (file) => {
+    if (fileInputRef.current) fileInputRef.current.value = ''; // the same file can be chosen again
+    const hasContent = questions.some((q) => (
+      q.question_text.trim() || q.model_answer.trim() || givenCriteria(q).length > 0));
+    if (file && hasContent) setPendingUpload(file);
+    else handleAutoFillUpload(file);
   };
 
   const openEditForm = (assessment) => {
@@ -238,8 +289,27 @@ export default function AssessmentsRubrics({
     setSuccessMsg(null);
   };
 
+  const tab = formMode === 'create' ? createTab : null;
+
+  // Switching keeps everything the form holds. Only the rows waiting for a rubric to be typed in get in
+  // the way of generating one: those nobody has touched are set aside, and put back on the other tab
+  // unless criteria were generated or added meanwhile.
+  const switchTab = (next) => {
+    if (next === createTab) return;
+    setCreateTab(next);
+    setQuestions((prev) => prev.map((q) => {
+      if (next === 'generate') {
+        const criteria = q.criteria.filter((c) => !isUntouchedCriterion(c));
+        return { ...q, criteria, setAside: { rows: q.criteria.filter(isUntouchedCriterion), beside: criteria.length } };
+      }
+      const { setAside, ...rest } = q;
+      const criteria = setAside?.beside === q.criteria.length ? [...q.criteria, ...setAside.rows] : q.criteria;
+      return { ...rest, criteria: criteria.length > 0 || mayHaveNoCriteria(q) ? criteria : [newCriterion()] };
+    }));
+  };
+
   const handleAddQuestion = () => {
-    setQuestions((prev) => [...prev, newQuestion(prev.length + 1)]);
+    setQuestions((prev) => [...prev, newQuestion(prev.length + 1, tab === 'generate' ? [] : undefined)]);
   };
 
   const handleRemoveQuestion = (qIndex) => {
@@ -260,6 +330,9 @@ export default function AssessmentsRubrics({
 
   // All edits below copy the question / criterion they change instead of mutating it
   const updateQuestion = (qIndex, change) => {
+    // What an earlier attempt complained about may be what is being changed
+    const key = questions[qIndex]._key;
+    if (genState[key]?.error) setGen(key, { status: 'idle', error: null });
     setQuestions((prev) => prev.map((q, i) => (i === qIndex ? change(q) : q)));
   };
 
@@ -288,8 +361,9 @@ export default function AssessmentsRubrics({
   };
 
   // A question flagged as missing its rubric, or whose rubric was generated, may be left with none
-  // (to generate again); any other question keeps at least one criterion
-  const canRemoveLastCriterion = (q) => Boolean(q.needs_rubric) || q.generation?.rubric === 'generated';
+  // (to generate again), and so may any question on the generate tab; others keep at least one criterion
+  const mayHaveNoCriteria = (q) => Boolean(q.needs_rubric) || q.generation?.rubric === 'generated';
+  const canRemoveLastCriterion = (q) => tab === 'generate' || mayHaveNoCriteria(q);
 
   const handleRemoveCriterion = (qIndex, critIndex) => {
     if (questions[qIndex].criteria.length <= 1 && !canRemoveLastCriterion(questions[qIndex])) {
@@ -332,7 +406,7 @@ export default function AssessmentsRubrics({
     ? 'all indexed documents'
     : docScope.split(',').map((id) => documents.find((d) => d.id === id.trim())?.title || id).join(', ');
   const ollamaReady = health ? health.ollama_ready : undefined;
-  const blockReasonFor = (q) => generateBlockReason({ ollamaReady, marks: generationMarks(q), hasReadyDocument });
+  const blockReasonFor = (q) => generateBlockReason({ question: q, ollamaReady, hasReadyDocument });
 
   // Runs one question; resolves when finished. Errors are shown on that question only.
   const generateQuestion = async (key) => {
@@ -409,9 +483,9 @@ export default function AssessmentsRubrics({
     }
   };
 
-  const isFlagged = (q) =>
-    (q.needs_model_answer && !q.model_answer.trim()) || (q.needs_rubric && givenCriteria(q).length === 0);
-  const flaggedKeys = questions.filter(isFlagged).map((q) => q._key);
+  const missingIn = (q) => missingParts(q, tab === 'generate');
+  const isFlagged = (q) => missingIn(q).answer || missingIn(q).rubric;
+  const flaggedKeys = questions.filter((q) => isFlagged(q) && q.question_text.trim()).map((q) => q._key);
   const generatingAny = Object.values(genState).some((g) => g.status === 'running' || g.status === 'queued');
 
   // One question after another: a local model is the bottleneck
@@ -563,14 +637,16 @@ export default function AssessmentsRubrics({
     }
   };
 
-  // The editor's content without the React row keys, to compare against how it opened
+  // The editor's content without the React row keys and the rows nobody has touched (switching tabs
+  // adds and drops those), to compare against how it opened
   const formSignature = () => JSON.stringify({
     title,
     totalMarks: String(totalMarks),
     docScope,
-    questions: questions.map(({ _key, criteria, ...rest }) => ({
+    questions: questions.map(({ _key, setAside, criteria, ...rest }) => ({
       ...rest,
-      criteria: criteria.map(({ _key: _ck, ...c }) => ({ ...c, max_marks: String(c.max_marks) })),
+      criteria: criteria.filter((c) => !tab || !isUntouchedCriterion(c))
+        .map(({ _key: _ck, ...c }) => ({ ...c, max_marks: String(c.max_marks) })),
     })),
   });
 
@@ -588,6 +664,12 @@ export default function AssessmentsRubrics({
     if (hasUnsavedEdits()) setPendingLeave(() => action);
     else action();
   };
+  // Other sections of the app ask before they close this one
+  useEffect(() => {
+    if (!leaveGuard) return undefined;
+    leaveGuard.current = leaveEditor;
+    return () => { leaveGuard.current = null; };
+  });
 
   const q = query.trim().toLowerCase();
   const visible = q ? assessments.filter((a) => a.title.toLowerCase().includes(q)) : assessments;
@@ -607,20 +689,37 @@ export default function AssessmentsRubrics({
       </div>
 
       <div className="detail-body">
-        {formMode === 'create' && (
+        {tab && (
+          <div style={{ marginBottom: 18 }}>
+            <SegmentedControl
+              label="How to make this assessment"
+              options={Object.entries(CREATE_TABS).map(([value, { label, icon }]) => ({ value, label, icon }))}
+              value={tab}
+              onChange={switchTab}
+            />
+            {/* Below the tabs, so that its length never moves them while someone is clicking */}
+            <p className="detail-sub" style={{ marginTop: 10 }}>{CREATE_TABS[tab].intro}</p>
+          </div>
+        )}
+        {tab && (
           <div className="form-group" style={{ marginBottom: 22 }}>
-            <span className="form-label">Fill in from a question paper (optional)</span>
+            <span className="form-label">{CREATE_TABS[tab].uploadLabel}</span>
             <FileDropzone
               accept=".pdf,.docx,.txt,.md"
-              onFile={handleAutoFillUpload}
+              onFile={handleUpload}
               disabled={autofillLoading}
               inputRef={fileInputRef}
               icon={FileUp}
-              title={autofillLoading ? 'Reading the document…' : 'Drop a question paper or marking scheme'}
-              hint="Satyank pulls out the title, questions, tables and rubric criteria. PDF, DOCX or TXT."
+              title={autofillLoading ? 'Reading the document…' : CREATE_TABS[tab].uploadTitle}
+              hint={CREATE_TABS[tab].uploadHint}
             />
-            {autofillLoading && <div style={{ marginTop: 10 }}><StageText>Extracting questions, tables and rubric…</StageText></div>}
+            {autofillLoading && <div style={{ marginTop: 10 }}><StageText>{CREATE_TABS[tab].reading}</StageText></div>}
             {autofillSuccess && <div style={{ marginTop: 12 }}><Alert tone="success">{autofillSuccess}</Alert></div>}
+            {autofillSuccess && tab === 'generate' && questions.every((q) => !isFlagged(q) && !q.generation) && (
+              <div style={{ marginTop: 12 }}>
+                <Alert tone="info">Every question already has a model answer and a rubric, so there is nothing to generate.</Alert>
+              </div>
+            )}
           </div>
         )}
 
@@ -664,11 +763,14 @@ export default function AssessmentsRubrics({
             </div>
 
             <div className="form-group">
-              <label className="form-label" htmlFor="assessment-doc-scope">Reference material to check against</label>
+              <label className="form-label" htmlFor="assessment-doc-scope">
+                {tab ? CREATE_TABS[tab].scopeLabel : 'Reference material to check against'}
+              </label>
               <select
                 id="assessment-doc-scope"
                 className="form-select"
                 value={docScope}
+                disabled={generatingAny}
                 onChange={(e) => setDocScope(e.target.value)}
               >
                 <option value="ALL">All indexed documents</option>
@@ -689,10 +791,10 @@ export default function AssessmentsRubrics({
               </span>
             </div>
             <div className="row">
-              {flaggedKeys.length > 0 && (
+              {flaggedKeys.length > 0 && tab !== 'upload' && (
                 <span
                   title={
-                    !hasReadyDocument ? 'Upload a textbook first'
+                    !hasReadyDocument ? NEEDS_TEXTBOOK
                       : ollamaReady === false ? "Generation needs Ollama, which isn't running" : undefined
                   }
                   style={{ display: 'inline-flex' }}
@@ -750,10 +852,12 @@ export default function AssessmentsRubrics({
                 <QuestionGeneration
                   question={question}
                   state={genState[question._key]}
+                  missing={missingIn(question)}
                   scopeLabel={scopeLabel}
                   blockReason={blockReasonFor(question)}
                   onMarksChange={(v) => handleQuestionChange(qIdx, 'max_marks', v)}
                   onGenerate={() => generateQuestion(question._key)}
+                  onSwitchToGenerate={tab === 'upload' ? () => switchTab('generate') : undefined}
                 />
 
                 <div className="form-group">
@@ -1012,8 +1116,8 @@ export default function AssessmentsRubrics({
               icon={ClipboardList}
               title="Set up your first assessment"
             >
-              Write the question and model answer, then split the marks into rubric criteria. You can also fill
-              it in from a question paper.
+              Write the question and model answer, then split the marks into rubric criteria. You can also
+              upload your marking scheme, or generate the answers and rubric from a textbook.
             </EmptyState>
           </section>
         )}
@@ -1035,6 +1139,22 @@ export default function AssessmentsRubrics({
             {formMode === 'create' ? 'This new assessment is not saved.' : 'Your edits to this assessment are not saved.'}{' '}
             If you leave now, the questions, model answers and criteria you changed are lost.
           </p>
+        </ConfirmModal>
+      )}
+
+      {pendingUpload && (
+        <ConfirmModal
+          title="Replace what is in the form?"
+          confirmLabel="Replace"
+          icon={TriangleAlert}
+          onConfirm={() => {
+            const file = pendingUpload;
+            setPendingUpload(null);
+            handleAutoFillUpload(file);
+          }}
+          onCancel={() => setPendingUpload(null)}
+        >
+          <p>The questions, model answers and criteria in the form will be replaced by those in “{pendingUpload.name}”.</p>
         </ConfirmModal>
       )}
 

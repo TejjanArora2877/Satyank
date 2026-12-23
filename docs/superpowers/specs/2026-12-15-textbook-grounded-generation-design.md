@@ -149,6 +149,7 @@ Input: question text, question total marks, doc scope, and optionally the teache
 - The form sets `edited: true` when the teacher changes a generated field.
 
 ### E. Assessment form (`AssessmentsRubrics.jsx`)
+*(Amended by `2026-12-23-new-assessment-tabs-design.md`: a new assessment has two tabs, and questions typed in by hand can be generated too.)*
 - **Flagged questions** show "No model answer or rubric in the paper", with a **Generate from textbook** button that uses the form's textbook selection. There is also **Generate all missing** at the top.
 - **The button is disabled** when `/health` reports Ollama not ready ("Generation needs Ollama, which isn't running"), when no total marks are entered, or when no ready textbook is selected. `/health` is checked when the form opens and every 10 seconds while it is open, so starting Ollama later enables the button.
 - **While generating,** the question shows progress. Afterwards the fields are filled, with the note "Generated from <title>, pp. … Review before saving.", per-criterion warnings (saved with the question and shown again in the form and the assessment view; editing a criterion's description clears its warnings), and any uncovered parts ("Not in the selected textbooks: '<part>' — write it yourself or remove it from the question").
