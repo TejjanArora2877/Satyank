@@ -60,8 +60,13 @@ class TableLinearizer:
         r'(?i)\b(mark|marks|point|points|score|weight|weightage|max)\b'
     )
 
-    # pdfplumber prints glyphs that have no Unicode mapping as "(cid:N)"; they are never text
-    _CID_PATTERN = re.compile(r'\(cid:\d+\)')
+    # pdfplumber prints glyphs that have no Unicode mapping as "(cid:N)". They become a space: the
+    # glyph may be the font's space. A line of codes only goes with its line break, so that it
+    # does not read as a paragraph break.
+    _CID_PATTERN = re.compile(r'^[ \t]*(?:\(cid:\d+\)[ \t]*)+\n|[ \t]*(?:\(cid:\d+\)[ \t]*)+', re.MULTILINE)
+    # Stands for a table cell that holds nothing but such glyphs (a tick, a cross)
+    UNMAPPED_SYMBOL = "\u2022"
+    _WORD_PATTERN = re.compile(r'[A-Za-z]+')
     # An alphabetic run this long is almost always several words read without the spaces
     _RUN_TOGETHER_PATTERN = re.compile(r'[A-Za-z]{20,}')
     RUN_TOGETHER_MIN = 3
@@ -83,7 +88,9 @@ class TableLinearizer:
         """
         if not cell:
             return ""
-        c = cls._CID_PATTERN.sub('', str(cell))
+        c = cls._CID_PATTERN.sub(' ', str(cell))
+        if not c.strip() and str(cell).strip():
+            return cls.UNMAPPED_SYMBOL  # not an empty cell: _merge_wrapped_rows would join its row to the one above
         c = re.sub(r'([A-Za-z]{3,})-\s*\n\s*([a-z]{2,})', r'\1-\2', c)
         c = re.sub(r'-\s*\n\s*', '-', c)
         c = re.sub(r'\s*\n\s*', ' ', c)
@@ -100,7 +107,7 @@ class TableLinearizer:
         """
         if not raw_text:
             return ""
-        raw_text = cls._CID_PATTERN.sub('', raw_text)
+        raw_text = cls._CID_PATTERN.sub(' ', raw_text)
 
         # 1. Clean mid-word hyphenated line breaks
         text = re.sub(r'([A-Za-z]{3,})-\s*\n\s*([a-z]{2,})', r'\1-\2', raw_text)
@@ -652,6 +659,17 @@ class TableLinearizer:
         return len(cls._RUN_TOGETHER_PATTERN.findall(text or ""))
 
     @classmethod
+    def _splits_words_into_letters(cls, default_text: str, tight_text: str) -> bool:
+        """
+        True if at least half of the words that the tighter gap adds are single letters: the page
+        is letter-spaced and the gap cuts its words up. Separating words that ran together adds
+        some too ("a", variables), but always more longer words.
+        """
+        before, after = cls._WORD_PATTERN.findall(default_text), cls._WORD_PATTERN.findall(tight_text)
+        added_letters = sum(len(w) == 1 for w in after) - sum(len(w) == 1 for w in before)
+        return added_letters > 0 and added_letters * 2 >= len(after) - len(before)
+
+    @classmethod
     def _page_text_settings(cls, page) -> Tuple[Dict[str, float], str]:
         """
         Text settings for one page and the page's text read with them. Pages read normally
@@ -663,15 +681,77 @@ class TableLinearizer:
         if default_count >= cls.RUN_TOGETHER_MIN:
             tight = {"x_tolerance": cls.TIGHT_X_TOLERANCE}
             tight_text = page.extract_text(**tight) or ""
-            if cls._count_run_together(tight_text) <= default_count // 2:
+            if (cls._count_run_together(tight_text) <= default_count // 2
+                    and not cls._splits_words_into_letters(default_text, tight_text)):
                 return tight, tight_text
         return {}, default_text
 
     @classmethod
     def _page_edge_lines(cls, page_text: str) -> Tuple[str, str]:
         """The page's raw first and last non-empty lines (where running heads and feet sit)."""
-        lines = [ln.strip() for ln in cls._CID_PATTERN.sub('', page_text or "").splitlines() if ln.strip()]
+        lines = [ln.strip() for ln in cls._CID_PATTERN.sub(' ', page_text or "").splitlines() if ln.strip()]
         return (lines[0], lines[-1]) if lines else ("", "")
+
+    @staticmethod
+    def _touches_page(page, x0: float, top: float, x1: float, bottom: float) -> bool:
+        """False for a box wholly off the page. A malformed (zero-area) page box excludes nothing."""
+        page_x0, page_top, page_x1, page_bottom = page.bbox
+        if page_x1 <= page_x0 or page_bottom <= page_top:
+            return True
+        return x1 > page_x0 and x0 < page_x1 and bottom > page_top and top < page_bottom
+
+    @classmethod
+    def _without_text_off_page(cls, page):
+        """
+        The page without lines of text printed wholly above or below it, such as a printer's slug
+        (for sideways text: wholly beside it). A line that runs past the end of the page is kept
+        whole, and so are ruled lines: a table wider than the page needs its outer border to
+        keep its last column.
+        """
+        x0, top, x1, bottom = page.bbox
+
+        def is_kept(obj) -> bool:
+            if obj["object_type"] != "char":
+                return True
+            if obj["upright"]:
+                return cls._touches_page(page, x0, obj["top"], x1, obj["bottom"])
+            return cls._touches_page(page, obj["x0"], top, obj["x1"], bottom)
+
+        return page if all(map(is_kept, page.chars)) else page.filter(is_kept)
+
+    @staticmethod
+    def _without_text_beside_page(page):
+        """
+        For reading a page's lines: the page without the text past an end of its lines, if an
+        empty strip lies between that text and the page, like the gutter of a two-page spread.
+        A line that runs past the edge fills the strip, and then all text on that side stays.
+        Tables are read from the whole page, as their cells keep the columns apart.
+        """
+        x0, top, x1, bottom = page.bbox
+        if x1 <= x0 or bottom <= top:  # malformed page box
+            return page
+
+        def side_and_gap(char) -> Tuple[Optional[str], float]:
+            """The page edge that the character lies wholly past, and how far past it."""
+            start, end, low, high = ((char["x0"], char["x1"], x0, x1) if char["upright"]
+                                     else (char["top"], char["bottom"], top, bottom))
+            if end <= low:
+                return f"before {char['upright']}", low - end
+            if start >= high:
+                return f"after {char['upright']}", start - high
+            return None, 0
+
+        past, reached = set(), set()
+        for char in page.chars:
+            side, gap = side_and_gap(char)
+            if side:
+                past.add(side)
+                if gap <= 2 * char["size"]:  # wider than any space between two words
+                    reached.add(side)
+        dropped = past - reached
+        if not dropped:
+            return page
+        return page.filter(lambda obj: obj["object_type"] != "char" or side_and_gap(obj)[0] not in dropped)
 
     @classmethod
     def _extract_pdf_page_blocks(cls, page, page_idx: int) -> List[Dict[str, Any]]:
@@ -680,13 +760,12 @@ class TableLinearizer:
         page's raw first and last lines (head_line, foot_line), so they survive table
         stitching removing some of the page's blocks.
         """
-        # Only what lies on the page: printers' slugs drawn outside the MediaBox are not text.
-        # A malformed (zero-area) box cannot be cropped; such a page is read as before.
-        try:
-            page = page.crop(page.bbox)
-        except ValueError:
-            pass
-        text_kw, full_text = cls._page_text_settings(page)
+        # A page box may name any two opposite corners. pdfplumber puts them in order, but pdfminer
+        # places the text by them as written: off the page, if they are reversed.
+        x0, y0, x1, y1 = page.page_obj.mediabox
+        page.page_obj.mediabox = (min(x0, x1), min(y0, y1), max(x0, x1), max(y0, y1))
+        page = cls._without_text_off_page(page)
+        text_kw, full_text = cls._page_text_settings(cls._without_text_beside_page(page))
         head_line, foot_line = cls._page_edge_lines(full_text)
         blocks = cls._pdf_page_content_blocks(page, page_idx, text_kw, full_text)
         for b in blocks:
@@ -707,6 +786,9 @@ class TableLinearizer:
             default_tables = page.find_tables()
         except Exception:
             default_tables = []
+        # Boxes drawn off the page (a printer's colour bar) are not a table of this page
+        settings_tables = [t for t in settings_tables if cls._touches_page(page, *t.bbox)]
+        default_tables = [t for t in default_tables if cls._touches_page(page, *t.bbox)]
 
         if len(settings_tables) >= len(default_tables) and len(settings_tables) > 0:
             tables = settings_tables

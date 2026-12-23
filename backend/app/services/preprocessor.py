@@ -1,6 +1,6 @@
 import re
 from collections import Counter
-from typing import List, Dict, Any, Optional, Set
+from typing import List, Dict, Any, Optional, Set, Tuple
 
 class Preprocessor:
     # Patterns for PII detection
@@ -29,15 +29,31 @@ class Preprocessor:
     LIGATURES = str.maketrans({"\ufb00": "ff", "\ufb01": "fi", "\ufb02": "fl", "\ufb03": "ffi",
                                "\ufb04": "ffl", "\ufb05": "st", "\ufb06": "st"})
 
-    # Running heads and feet (book title, chapter title, author, page number) are lines that
-    # repeat at the top or bottom of many pages. Only looked for in documents this long.
+    # Running heads and feet (book title, chapter title, author, page number): first or last lines
+    # that repeat together with the page's own printed number, or word for word on most pages. A
+    # line that only repeats on some pages may be a slide's title or a result ("Total = 12") and
+    # stays: a leftover running head does less harm than lost teaching text. Only looked for in
+    # documents this long.
     RUNNING_HEAD_MIN_PAGES = 10
     RUNNING_HEAD_MIN_REPEATS = 3
     RUNNING_HEAD_MAX_CHARS = 80
-    # Pages under these running heads are bibliography or index, not teaching text. Compared
-    # with spaces removed: tightly set heads read as "AuthorIndex".
+    PAGE_NUMBER_MIN_SHARE = 0.5
+    UNNUMBERED_LINE_MIN_SHARE = 0.75
+    _NUMBER = re.compile(r'(?<!\d)\d{1,5}(?!\d)')
+
+    # Pages under these running heads are bibliography or index, not teaching text, if they also
+    # read like it: a year for every few words, or a term followed by page numbers. Teaching pages
+    # can carry the same names (C++ references, database indexes). Compared with spaces removed:
+    # tightly set heads read as "AuthorIndex".
     BACK_MATTER_HEADS = {"references", "bibliography", "index", "author index", "subject index"}
     _BACK_MATTER_SQUASHED = {h.replace(" ", "") for h in BACK_MATTER_HEADS}
+    BACK_MATTER_MIN_ENTRIES = 5
+    BIBLIOGRAPHY_MAX_WORDS_PER_ENTRY = 60
+    INDEX_MAX_WORDS_PER_ENTRY = 15
+    INDEX_MAX_SHARE_AFTER = 0.05  # adverts or a back cover may follow the index
+    REFERENCES_MIN_WORDS_ABOVE = 30
+    _YEAR = re.compile(r'\b(?:1[5-9]|20)\d\d[a-z]?\b')
+    _INDEX_ENTRY = re.compile(r'[^\W\d_][.)\]]{0,2},\s?\d+')
 
     @classmethod
     def redact_pii(cls, text: str) -> str:
@@ -101,18 +117,77 @@ class Preprocessor:
 
         return "\n\n".join(cleaned_paragraphs)
 
-    @staticmethod
-    def _line_key(line: str) -> Optional[str]:
-        """A page's edge line with page numbers ignored, or None if it is too long to be a running head."""
-        line = (line or "").strip()
-        if not line or len(line) > Preprocessor.RUNNING_HEAD_MAX_CHARS:
+    @classmethod
+    def _page_number_offset(cls, pages: List[Dict[str, Any]], edge: str) -> Optional[int]:
+        """Printed page number minus PDF page number, if at least half of the pages print theirs in this edge line."""
+        counts: Counter = Counter()
+        for p in pages:
+            numbers = cls._NUMBER.findall(f"{p.get('head_line') or ''} {p.get('foot_line') or ''}")
+            counts.update({int(n) - p["page_number"] for n in numbers})
+        if not counts:
             return None
-        return re.sub(r'\s+', ' ', re.sub(r'\d+', ' ', line)).strip().lower()
+        # One offset for the document, but it must show in this line: page numbers at the foot do
+        # not make a page number of the title "Chapter 3" at the top of page 3
+        offset = counts.most_common(1)[0][0]
+        n = sum(p["page_number"] + offset in map(int, cls._NUMBER.findall(p.get(edge) or "")) for p in pages)
+        return offset if n >= cls.PAGE_NUMBER_MIN_SHARE * len(pages) else None
 
-    @staticmethod
-    def _repeated_keys(lines: List[str]) -> Set[str]:
-        counts = Counter(k for k in map(Preprocessor._line_key, lines) if k is not None)
-        return {k for k, n in counts.items() if n >= Preprocessor.RUNNING_HEAD_MIN_REPEATS}
+    @classmethod
+    def _edge_line_keys(cls, line: Optional[str], printed_number: Optional[int]) -> Set[Tuple[bool, str]]:
+        """
+        What a page's first or last line is compared by, ignoring spaces and case: (False, line)
+        and, if it contains the page's printed number, (True, line without that number). Empty if
+        the line is too long to be a running head.
+        """
+        line = (line or "").strip().lower()
+        if not line or len(line) > cls.RUNNING_HEAD_MAX_CHARS:
+            return set()
+        keys = {(False, line)} | {(True, line[:m.start()] + line[m.end():])
+                                  for m in cls._NUMBER.finditer(line) if int(m.group()) == printed_number}
+        return {(numbered, re.sub(r'\s+', '', text)) for numbered, text in keys}
+
+    @classmethod
+    def _running_lines(cls, pages: List[Dict[str, Any]], edge: str) -> List[bool]:
+        """For each page, whether its first (edge="head_line") or last ("foot_line") line is a running one."""
+        offset = cls._page_number_offset(pages, edge)
+        printed = [None if offset is None else p["page_number"] + offset for p in pages]
+        page_keys = [cls._edge_line_keys(p.get(edge), n) for p, n in zip(pages, printed)]
+        counts = Counter(k for keys in page_keys for k in keys)
+        most_pages = cls.UNNUMBERED_LINE_MIN_SHARE * len(pages)
+        running = {k for k, n in counts.items() if n >= (cls.RUNNING_HEAD_MIN_REPEATS if k[0] else most_pages)}
+
+        result, seen = [], set()
+        for number, keys in zip(printed, page_keys):
+            # A line without a page number stays on its first page: it may be the document's title.
+            # So does the first line of page 1: "1 Sorting" is the title of chapter 1
+            is_title = edge == "head_line" and number == 1
+            result.append(not is_title and any(k in running and (k[0] or k in seen) for k in keys))
+            seen |= keys
+        return result
+
+    @classmethod
+    def _reads_as_back_matter(cls, name: str, text: str) -> bool:
+        if name.endswith("index"):
+            entry, max_words = cls._INDEX_ENTRY, cls.INDEX_MAX_WORDS_PER_ENTRY
+        else:
+            entry, max_words = cls._YEAR, cls.BIBLIOGRAPHY_MAX_WORDS_PER_ENTRY
+        entries = len(entry.findall(text))
+        return entries >= cls.BACK_MATTER_MIN_ENTRIES and len(text.split()) <= max_words * entries
+
+    @classmethod
+    def _holds_teaching_text(cls, names: List[str], i: int, text: str) -> bool:
+        """
+        For a page that reads as back matter: an "index" with more than a few other pages after it
+        (sample records read like index entries), or the page where a list of references starts
+        below other text.
+        """
+        name = names[i]
+        if name.endswith("index"):
+            return sum(n not in cls._BACK_MATTER_SQUASHED for n in names[i + 1:]) > cls.INDEX_MAX_SHARE_AFTER * len(names)
+        if i > 0 and names[i - 1] == name:
+            return False
+        above = [text[:m.start()] for m in re.finditer(rf'\b(?:{name.capitalize()}|{name.upper()})\b', text)]
+        return any(len(t.split()) > cls.REFERENCES_MIN_WORDS_ABOVE and not cls._reads_as_back_matter(name, t) for t in above)
 
     @staticmethod
     def _words_pattern(line: str) -> str:
@@ -129,26 +204,22 @@ class Preprocessor:
         """
         if len(pages) < cls.RUNNING_HEAD_MIN_PAGES or not any("head_line" in p for p in pages):
             return pages
-        heads = cls._repeated_keys([p.get("head_line", "") for p in pages])
-        feet = cls._repeated_keys([p.get("foot_line", "") for p in pages])
-        # Back matter is recognised with spaces removed: "Author Index" and "AuthorIndex 745"
-        # are the same running head printed differently
-        squashed_heads = {h.replace(" ", "") for h in
-                          cls._repeated_keys([(p.get("head_line") or "").replace(" ", "") for p in pages])}
+        # Without digits and spaces: "Author Index" and "AuthorIndex 745" are the same running head
+        names = [re.sub(r'[\d\s]+', '', p.get("head_line") or "").lower() for p in pages]
+        name_counts = Counter(names)
 
         out = []
-        for page in pages:
-            head_key = cls._line_key(page.get("head_line", ""))
-            # Only a repeated running head marks back matter: a single slide titled
-            # "References" (reference variables) or "Index" (database indexes) is content
-            squashed = head_key.replace(" ", "") if head_key is not None else None
-            if squashed in squashed_heads and squashed in cls._BACK_MATTER_SQUASHED:
+        for i, (page, name, head_runs, foot_runs) in enumerate(zip(
+            pages, names, cls._running_lines(pages, "head_line"), cls._running_lines(pages, "foot_line")
+        )):
+            text = page.get("text") or ""
+            # One slide titled "Index" is content, so the name must repeat like a running head
+            if (name in cls._BACK_MATTER_SQUASHED and name_counts[name] >= cls.RUNNING_HEAD_MIN_REPEATS
+                    and cls._reads_as_back_matter(name, text) and not cls._holds_teaching_text(names, i, text)):
                 continue
-            text = page.get("text", "") or ""
-            if head_key is not None and head_key in heads:
+            if head_runs:
                 text = re.sub(r'^\s*' + cls._words_pattern(page["head_line"]) + r'(?=\s|$)', '', text, count=1)
-            foot_key = cls._line_key(page.get("foot_line", ""))
-            if foot_key is not None and foot_key in feet:
+            if foot_runs:
                 text = re.sub(r'(?:(?<=\s)|^)' + cls._words_pattern(page["foot_line"]) + r'\s*$', '', text, count=1)
             out.append({**page, "text": text.strip()})
         return out
