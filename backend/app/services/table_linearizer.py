@@ -4,6 +4,7 @@ import re
 import time
 import pickle
 import tempfile
+import threading
 import multiprocessing
 import logging
 from concurrent.futures import ProcessPoolExecutor
@@ -1029,6 +1030,22 @@ def _extract_pdf_page_range(source, start: int, end: int) -> List[Dict[str, Any]
     return blocks
 
 
+def _exit_with_app(temp_path: str):
+    """
+    Run in every worker process at its start. If the app is killed while it reads a PDF, nobody
+    is left to stop its workers or to remove their copy of the PDF, so they do both themselves.
+    """
+    def wait_for_app():
+        multiprocessing.parent_process().join()
+        try:
+            os.remove(temp_path)
+        except OSError:
+            pass
+        os._exit(1)
+
+    threading.Thread(target=wait_for_app, name="exit-with-app", daemon=True).start()
+
+
 def _extract_pdf_pages_parallel(file_bytes: bytes, n_pages: int, workers: int) -> List[Dict[str, Any]]:
     # Several small ranges per worker balance pages of uneven cost (e.g. table-heavy chapters)
     batch = max(5, -(-n_pages // (workers * 4)))
@@ -1043,7 +1060,8 @@ def _extract_pdf_pages_parallel(file_bytes: bytes, n_pages: int, workers: int) -
         # with torch and other threads running, and a forked child can deadlock on locks
         # it inherits from them. (Windows and macOS already spawn.)
         with ProcessPoolExecutor(
-            max_workers=min(workers, len(ranges)), mp_context=multiprocessing.get_context("spawn")
+            max_workers=min(workers, len(ranges)), mp_context=multiprocessing.get_context("spawn"),
+            initializer=_exit_with_app, initargs=(tmp.name,)
         ) as pool:
             futures = [pool.submit(_extract_pdf_page_range, tmp.name, s, e) for s, e in ranges]
             blocks: List[Dict[str, Any]] = []

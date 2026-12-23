@@ -90,6 +90,7 @@ Other problems:
    - If kept, that page's table cells also use `x_tolerance=1.5` (`t.extract(x_tolerance=1.5, …)`).
    - In a kept page or cell, a line whose split words are mostly cut into single letters ("stack" read as "s t a c k") keeps its default reading, and so does such a word in any other line. At least three letters of the word must stand alone, as fewer may be symbols ("S S", "5 M"). A table cell that holds only a number always keeps it ("3.5"). A row of three or more single letters less than 3 pt apart ("D B E A F C") can't be told from a cut word and is joined, as on `main`. Letter-spaced table headings or program code (LaTeX's `listings`) can share a page with prose that needs the tighter gap. *(Added after review.)*
    - Pages that pass the first check are untouched.
+   - Worker processes that read a long PDF end themselves, and remove their temporary copy of it, if the app is killed. Re-indexing at startup made this likely: Ctrl-C under `uvicorn --reload` kills the app. *(Added after review.)*
 3. **Font codes.** Replace `(cid:N)` with a space in `normalize_pdf_text` and `clean_cell_text`.
    - This affects only text that contains them. The code often stands for the font's space, so removing it would join the words around it.
    - A table cell that holds only such codes (a tick, a cross) becomes "•". Left empty, its row would be taken for a wrapped line and joined to the row above. A tick and a cross can't be told apart, as the codes differ from font to font.
