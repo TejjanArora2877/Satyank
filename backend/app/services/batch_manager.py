@@ -24,6 +24,7 @@ from backend.app.models import (
 from backend.app.services.text_extractor import TextExtractor
 from backend.app.services.grading import GradingEngine
 from backend.app.services.grading_records import save_grading_record
+from backend.app.services.index_gate import INDEX_GATE
 
 logger = logging.getLogger(__name__)
 
@@ -177,6 +178,11 @@ class BatchManager:
         return len(rows)
 
     @classmethod
+    def is_idle(cls) -> bool:
+        """True when no batch is queued or being graded."""
+        return cls._queue.unfinished_tasks == 0
+
+    @classmethod
     def _enqueue(cls, batch_id: str):
         cls._queue.put(batch_id)
         with cls._worker_lock:
@@ -189,7 +195,8 @@ class BatchManager:
         while True:
             batch_id = cls._queue.get()
             try:
-                cls.process_batch_worker(batch_id)
+                with INDEX_GATE.grading():  # the whole batch reads one version of the index
+                    cls.process_batch_worker(batch_id)
             except Exception as e:
                 logger.error(f"Batch worker error for {batch_id}: {e}", exc_info=True)
             finally:

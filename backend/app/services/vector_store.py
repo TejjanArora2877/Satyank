@@ -113,6 +113,13 @@ class VectorStore:
         collection.delete(where={"document_id": document_id})
 
     @classmethod
+    def delete_chunks_from(cls, document_id: str, start_index: int):
+        """Removes a document's chunks whose chunk_index is start_index or more."""
+        cls.get_collection().delete(
+            where={"$and": [{"document_id": document_id}, {"chunk_index": {"$gte": start_index}}]}
+        )
+
+    @classmethod
     def get_document_ids(cls) -> set:
         """Returns the set of document_ids present in the collection (metadata only, no text or vectors)."""
         collection = cls.get_collection()

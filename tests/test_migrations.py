@@ -152,3 +152,31 @@ def test_database_from_newer_app_is_refused(db_path):
 
     with pytest.raises(migrations.SchemaTooNewError):
         migrations.migrate()
+
+
+def test_database_with_another_change_under_the_same_number_is_refused(db_path):
+    """A branch that also numbered its migration 3 ran on this database: ours must not be skipped silently."""
+    migrations.migrate()
+    conn = sqlite3.connect(str(db_path))
+    conn.execute("UPDATE schema_migrations SET name = 'criterion answer_type' WHERE version = 3")
+    conn.commit()
+    conn.close()
+
+    with pytest.raises(migrations.SchemaMismatchError, match="criterion answer_type.*document extraction version"):
+        migrations.migrate()
+
+
+def test_migrations_are_numbered_without_gaps_or_duplicates():
+    """Two branches merged with the same number would leave one of the two never applied."""
+    assert [m.version for m in migrations.MIGRATIONS] == list(range(1, len(migrations.MIGRATIONS) + 1))
+
+
+def test_migration_3_adds_extraction_version_defaulting_to_1(db_path):
+    conn = sqlite3.connect(str(db_path))
+    conn.close()
+    migrations.migrate()
+    assert migrations.latest_version() >= 3
+    cols = {r["name"]: r for r in _query(db_path, "PRAGMA table_info(documents)")}
+    assert "extraction_version" in cols
+    assert cols["extraction_version"]["notnull"] == 1
+    assert cols["extraction_version"]["dflt_value"] == "1"

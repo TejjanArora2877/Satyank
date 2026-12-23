@@ -1,6 +1,12 @@
 """
-Parallel PDF extraction must return exactly what sequential extraction returns.
+Parallel PDF extraction must return exactly what sequential extraction returns, and leave
+nothing behind when the app is stopped in the middle of it.
 """
+import os
+import signal
+import subprocess
+import sys
+import time
 from concurrent.futures.process import BrokenProcessPool
 
 import fitz
@@ -66,3 +72,53 @@ def test_broken_worker_pool_falls_back_to_sequential(pdf_bytes, monkeypatch):
     monkeypatch.setattr(tl, "_extract_pdf_pages_parallel", broken)
     blocks = TableLinearizer._extract_pdf_blocks_pdfplumber(pdf_bytes)
     assert blocks == tl._extract_pdf_page_range(pdf_bytes, 0, N_PAGES)
+
+
+# Prints its workers' process ids once both have started, then waits to be killed
+_APP = """
+import multiprocessing, sys, threading, time
+from backend.app.services.table_linearizer import _extract_pdf_pages_parallel
+if __name__ == "__main__":
+    data = open(sys.argv[1], "rb").read()
+    reading = threading.Thread(target=_extract_pdf_pages_parallel, args=(data, int(sys.argv[2]), 2), daemon=True)
+    reading.start()
+    while reading.is_alive() and len(multiprocessing.active_children()) < 2:
+        time.sleep(0.01)
+    print(*[p.pid for p in multiprocessing.active_children()], flush=True)
+    time.sleep(60)
+"""
+
+
+def _is_running(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    return True
+
+
+@pytest.mark.skipif(os.name == "nt", reason="uses POSIX signals")
+@pytest.mark.parametrize("stop", [signal.SIGTERM, signal.SIGKILL])
+def test_workers_and_temporary_file_go_when_the_app_is_stopped(pdf_bytes, tmp_path, stop):
+    (tmp_path / "book.pdf").write_bytes(pdf_bytes)
+    (tmp_path / "app.py").write_text(_APP)
+    temp = tmp_path / "temp"
+    temp.mkdir()
+    env = {**os.environ, "TMPDIR": str(temp), "PYTHONPATH": os.getcwd()}
+    app = subprocess.Popen([sys.executable, str(tmp_path / "app.py"), str(tmp_path / "book.pdf"), str(N_PAGES)],
+                           env=env, stdout=subprocess.PIPE, text=True)
+    workers = []
+    try:
+        workers = [int(pid) for pid in app.stdout.readline().split()]
+        assert len(workers) == 2
+        app.send_signal(stop)
+        app.wait(timeout=10)
+        deadline = time.monotonic() + 15
+        while time.monotonic() < deadline and (any(map(_is_running, workers)) or list(temp.glob("*.pdf"))):
+            time.sleep(0.05)
+        assert not any(map(_is_running, workers))
+        assert not list(temp.glob("*.pdf"))
+    finally:
+        app.kill()
+        for pid in filter(_is_running, workers):
+            os.kill(pid, signal.SIGKILL)
