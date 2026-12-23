@@ -10,7 +10,8 @@ saved upload file, one at a time, in a background thread.
 A re-index replaces the chunks in Chroma, SQLite and BM25, then records the new version.
 If it fails part way, the version is unchanged and the whole re-index is redone at the
 next start. INDEX_LOCK is held while chunks are written and while a document is deleted,
-so a document deleted during its re-index never comes back.
+so a document deleted during its re-index never comes back. INDEX_GATE keeps grading out
+while the chunks are replaced.
 """
 import logging
 import os
@@ -23,6 +24,7 @@ from typing import Any, Callable, Dict, List, Optional
 from backend.app.database import get_db
 from backend.app.errors import UserFacingError
 from backend.app.services.bm25_index import BM25Service
+from backend.app.services.index_gate import INDEX_GATE
 from backend.app.services.models_loader import ModelsLoader
 from backend.app.services.preprocessor import Preprocessor
 from backend.app.services.retriever import HybridRetriever
@@ -32,7 +34,8 @@ from backend.app.services.vector_store import VectorStore
 logger = logging.getLogger(__name__)
 
 # 1: before visible-area extraction, adaptive word spacing and running-head removal
-EXTRACTION_VERSION = 2
+# 2: first version of these; it dropped some teaching text (slide titles, result lines)
+EXTRACTION_VERSION = 3
 
 INDEX_LOCK = threading.Lock()
 
@@ -128,7 +131,7 @@ def _swap_with_retries(doc_id: str, title: str, built: BuiltIndex):
 
 
 def _wait_for_batches():
-    """Blocks while a grading batch is queued or running, so a batch reads one consistent index."""
+    """Blocks while a grading batch is queued or running, so batches resumed after a restart finish first."""
     from backend.app.services.batch_manager import BatchManager
     while not BatchManager.is_idle():
         time.sleep(BATCH_POLL_SECONDS)
@@ -156,7 +159,8 @@ def reindex_document(doc_id: str, wait_for_idle: Callable[[], None] = _wait_for_
             return False
         built = build_index(row["file_path"])
         wait_for_idle()
-        with INDEX_LOCK:
+        # The gate first: waiting for it with INDEX_LOCK held would block uploads and deletes
+        with INDEX_GATE.swapping(), INDEX_LOCK:
             row = _ready_row(doc_id)
             if row is None:
                 logger.info(f"[Reindex] Document {doc_id} was deleted while it was being re-indexed; skipped.")
