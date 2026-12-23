@@ -75,16 +75,22 @@ Other problems:
 
 ### A. Shared PDF extractor (`services/table_linearizer.py`). Applies to every PDF, but only takes effect where a problem is found.
 
-1. **Visible area only.** Extract each page from `page.crop(page.bbox)`, so characters outside the page are dropped.
+1. **No text from above or below the page.** Lines of text printed wholly above or below the page box are dropped (for sideways text: wholly beside it).
    - On normal PDFs nothing lies outside, so the output is identical.
+   - A line that starts on the page and runs past its edge is kept whole, as on `main`. Ruled lines are kept too: a table wider than the page needs its outer border to keep its last column. *(Changed after review: the first version cropped the page to its box, which cut both.)*
+   - Text past the left or right edge (the other half of a two-page spread) is dropped if an empty strip, two characters wide, separates it from the page. A line that runs past the edge fills that strip, and then all text on that side is kept. Ruled tables are read from the whole page, as their cells keep the columns apart. So a column without ruled lines that lies wholly past the page edge may not be read.
+   - A table found wholly off the page (a printer's colour bar) is ignored.
+   - A page box may name its corners in any order. It is put in order before the page is read; otherwise pdfminer places all text off the page.
 2. **Word spacing per page.**
    - Extract with the default setting first.
    - If the text has 3 or more alphabetic tokens of 20+ letters, extract the page again with `x_tolerance=1.5`.
    - Keep the second version only if it has at most half as many such tokens.
+   - Discard it if at least half of the words it adds are single letters: the page is letter-spaced and the tighter gap cuts its words up. On the textbook's 762 re-read pages the share is at most 0.23; on letter-spaced pages it is 0.44 or more. At a letter gap of exactly 1.5 pt only some letters split, the share can be lower and the page can still be cut up.
    - If kept, that page's table cells also use `x_tolerance=1.5` (`t.extract(x_tolerance=1.5, …)`).
    - Pages that pass the first check are untouched.
-3. **Font codes.** Remove `(cid:N)` in `normalize_pdf_text` and `clean_cell_text`.
-   - This affects only text that contains them, and they are never useful text.
+3. **Font codes.** Replace `(cid:N)` with a space in `normalize_pdf_text` and `clean_cell_text`.
+   - This affects only text that contains them. The code often stands for the font's space, so removing it would join the words around it.
+   - A table cell that holds only such codes (a tick, a cross) becomes "•". Left empty, its row would be taken for a wrapped line and joined to the row above. A tick and a cross can't be told apart, as the codes differ from font to font.
 
 ### B. Reference-document cleanup (`services/preprocessor.py`, called from `elc_chunk_document`). Applies to uploaded reference documents only, never to student answers or question papers.
 
@@ -94,23 +100,29 @@ Other problems:
    - Instead, the extractor adds each page's raw first and last text lines as an extra field on the page dict (`head_line`, `foot_line`). The page `text` is unchanged, so student and question-paper output stays identical.
    - The Preprocessor detects heads and feet from those fields and strips the matching prefix or suffix from the normalised page text. *(Builder's call.)*
    - For documents of 10 or more pages, take each page's first and last non-empty line.
-   - Normalise it: digits and whitespace collapsed, lower case.
-   - A normalised line of 80 characters or fewer that appears as a first (or last) line on 3 or more pages is a running head (or foot). Remove it from those pages.
-   - A head or foot line may also be just a page number.
+   - Compare lines of 80 characters or fewer, ignoring case and spaces. A line is a running head (or foot) in two cases:
+     - it contains the page's own printed number, and the rest of it repeats on 3 or more pages. The printed number is the PDF page number plus one offset, which must show in that line (first or last) on at least half of the pages. The line may be just the number. "1 Sorting" at the top of page 1 stays, as the title of chapter 1;
+     - it repeats word for word on at least 75% of the pages. Its first page keeps it, as it may be the document's title.
+   - Any other repeated line stays: it may be a slide title used on several slides, a chapter title ("4 Theory of Parsing") or a result ("Total = 12"). Losing teaching text is worse than keeping a stray running head. *(Changed after review: the first version ignored all digits and removed every line that repeated 3 times.)*
+   - So some running lines are not removed, as on `main`: a chapter's head without a page number in it, and footers whose numbers do not follow the PDF pages (Beamer overlays, hidden slides, two pages per sheet).
 6. **Back matter.**
    - Skip pages whose running head is exactly "references", "bibliography", "index", "author index" or "subject index".
-   - A chapter whose reference list begins mid-page keeps that page. Its later pages, which carry the "References" running head, are skipped.
+   - The page must also read like a bibliography (5 or more years, one per 60 words or fewer) or an index (5 or more "term, number" entries, one per 15 words or fewer). Teaching pages can have the same heading: C++ references, database indexes. *(Added after review.)*
+   - An index must also be at the end: at most 5% of the document's pages may follow it. Sample records on slides about database indexes ("Ashby, 25") read like index entries.
+   - An index without commas after its terms ("clustering 12") is not recognised and stays: teaching text is full of "node 12" and "page 3".
+   - A chapter whose reference list begins mid-page keeps that page, also if its running head already says "References". Its later pages, which carry the "References" running head, are skipped.
 
 ### C. Re-indexing documents uploaded before the fix
 
 7. **Migration 3** adds `documents.extraction_version INTEGER NOT NULL DEFAULT 1`.
-   - New uploads store the current version, `EXTRACTION_VERSION = 2`, a constant next to the extractor.
+   - New uploads store the current version, `EXTRACTION_VERSION`, a constant in `services/document_indexer.py`. It is 3: version 2 was this branch before its review.
+   - `migrate()` refuses a database that recorded a different change under one of its numbers (a branch that also used number 3). By number alone, the migration would be skipped without a message.
 8. **On startup,** after `StorageReconciler.reconcile()`, a background thread re-indexes each `ready` document whose version is below the current one, oldest first.
    - It reads from the document's saved upload file (`documents.file_path`, kept after indexing).
    - Failures are logged, and the document keeps its old chunks and old version, so it is retried at the next start.
    - A document whose file is missing is logged and left as it is.
    - Grading keeps working during the re-index with the old chunks.
-   - The swap waits while a batch is running (`BatchManager`), so no batch is graded half against the old textbook and half against the new one. Resumed batches finish first. A batch queued after the wait ends runs on the new chunks. *(My call: this only happens once, on the first start after the update.)*
+   - The swap and grading never overlap (`services/index_gate.py`), so no answer and no batch is graded half against the old textbook and half against the new one. The swap waits until nothing is being graded; grading that arrives during the swap (about 2 s for a textbook) waits for it. A swap that is still waiting does not hold back new grading, uploads or deletes. Batches resumed after a restart finish first. *(My call: this only happens once, on the first start after the update.)*
 9. **The swap for each document:**
    1. Build the new chunks and embeddings fully in memory.
    2. Take a new per-process document-index lock. `delete_document` (`routers/documents.py:226`) takes no lock today, so this PR adds one and makes delete hold it from its existence check to its SQLite delete.
@@ -127,19 +139,22 @@ Other problems:
 ## Tests
 
 - Unit tests on small generated PDFs (with reportlab or pdfplumber test fixtures, whichever the suite already uses):
-  - text drawn above the page is dropped;
+  - text drawn above or below the page is dropped; lines and tables running past its edge are kept;
+  - reversed page boxes, letter-spaced pages, unmapped spaces and unmapped symbols in tables;
   - tightly spaced text is spaced correctly;
   - a normal PDF's text is byte-identical before and after.
 - Preprocessor tests:
   - running-head detection and removal, including alternating left and right heads;
-  - back-matter pages are skipped;
+  - repeated slide titles, chapter titles and result lines stay;
+  - back-matter pages are skipped, teaching pages with the same headings are not;
   - ligatures are mapped;
   - short documents are untouched.
 - Migration test (version 3) and re-index tests:
   - an old-version document is re-indexed;
   - a failure keeps the old chunks;
   - a deleted document is not re-added;
-  - search returns the new text afterwards.
+  - search returns the new text afterwards;
+  - grading that starts during a swap waits for it, and a swap waits for an answer or a batch being graded.
 - **Regression checks:**
   - Extracted text of the 8 test students and the question paper is identical to `main`, apart from intended changes, which are listed in the PR.
   - The full suite passes.
