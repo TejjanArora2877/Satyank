@@ -106,6 +106,11 @@ class TableLinearizer:
         header_re = re.compile(
             r'(?i)^\s*(?:question|ques|q|problem|part|model\s+answer|authoritative\s+answer|expected\s+answer|sample\s+answer|rubric|grading\s+criteria|marking\s+criteria|marking\s+scheme|criteria|title|assessment\s+title)\b'
         )
+        # Numbered answer labels followed by text on the same line ("Q2. ...", "Q3) ...", "Answer 2: ..."),
+        # which header_re misses because it needs a word boundary right after the keyword.
+        numbered_label_re = re.compile(
+            r'(?i)^\s*(?:question|ques|q|answer|ans|problem|part)\s*[\.\:\-\)]*\s*\d+\s*[:\.\-\)]'
+        )
         bullet_re = re.compile(r'^\s*(?:[-*•]|\d+[\.)]|\([0-9a-zA-Z]+\))\s+')
 
         for p in paragraphs:
@@ -121,6 +126,7 @@ class TableLinearizer:
             for line in lines:
                 is_boundary = (
                     bool(question_label_pattern.match(line))
+                    or bool(numbered_label_re.match(line))
                     or bool(header_re.match(line))
                     or bool(bullet_re.match(line))
                     or line.startswith("|")
@@ -224,12 +230,30 @@ class TableLinearizer:
                     H2 = b2.get("headers", [])
                     R2 = b2.get("rows", [])
 
-                    if len(H1) == len(H2) and len(H1) > 0:
-                        H1_clean = [cls.clean_cell_text(c) for c in H1]
-                        H2_clean = [cls.clean_cell_text(c) for c in H2]
+                    H1_clean = [cls.clean_cell_text(c) for c in H1]
+                    H2_clean = [cls.clean_cell_text(c) for c in H2]
+                    H1_norm = [c.strip().lower() for c in H1_clean]
+                    H2_norm = [c.strip().lower() for c in H2_clean]
+                    # A table whose first row differs from the previous table's header is a continuation
+                    # only when it starts on the next page; two separate tables on one page or in a DOCX
+                    # (where the empty paragraphs between them are dropped) must not be merged.
+                    # b1 may already hold parts from several pages; the next part follows the last of them.
+                    p1, p2 = b1.get("last_page", b1.get("page")), b2.get("page")
+                    next_page = p1 is not None and p2 is not None and p2 == p1 + 1
 
-                        H1_norm = [c.strip().lower() for c in H1_clean]
-                        H2_norm = [c.strip().lower() for c in H2_clean]
+                    # _split_header_row leaves the next page's part without a header when it starts with
+                    # a data row; it continues the table when it is on the next page and as wide
+                    if (not H2 and next_page and len(H1) > 0 and R2
+                            and all(len(row) == len(H1) for row in R2)):
+                        H1_clean = [cls.clean_cell_text(c) for c in H1]
+                        R1.extend(R2)
+                        b1["rows"] = cls._merge_wrapped_rows(H1_clean, R1)
+                        b1["last_page"] = p2
+                        indices_to_remove = set([j] + noise_indices)
+                        blocks = [b for idx, b in enumerate(blocks) if idx not in indices_to_remove]
+                        continue
+
+                    if len(H1) == len(H2) and len(H1) > 0 and (H1_norm == H2_norm or next_page):
 
                         if H1_norm == H2_norm:
                             # Repeated header row on the new page
@@ -241,11 +265,34 @@ class TableLinearizer:
                             R1.extend(R2)
 
                         b1["rows"] = cls._merge_wrapped_rows(H1_clean, R1)
+                        if p2 is not None:
+                            b1["last_page"] = p2
                         indices_to_remove = set([j] + noise_indices)
                         blocks = [b for idx, b in enumerate(blocks) if idx not in indices_to_remove]
                         continue
             i += 1
         return blocks
+
+    @classmethod
+    def _split_header_row(cls, raw_rows: List[List[str]]) -> Tuple[List[str], List[List[str]]]:
+        """(headers, data rows) for a DOCX/PDF table. The first row is a header only when it looks like one:
+        short labels without sentence punctuation, or the column titles of a rubric table, which can be long
+        ("Description of what a full answer should cover"). Otherwise every row is data and the headers are empty,
+        so the linearizer writes key-value or "Column N" sentences instead of treating row 1 as labels."""
+        first = raw_rows[0]
+
+        def label_like(cell: str) -> bool:
+            words = (cell or "").split()
+            # A full stop ends a sentence only after several words; "S.No.", "Q. No." or "Marks Avail."
+            # are abbreviated labels
+            ends_sentence = len(words) > 3 and re.search(r'\.\s*$', cell or "")
+            return len(words) <= 6 and ";" not in (cell or "") and not ends_sentence
+
+        is_rubric_header = cls.is_rubric_table(first) and not any(re.fullmatch(r'[\d.\s]+', cell or "") for cell in first)
+        looks_like_header = is_rubric_header or all(label_like(cell) for cell in first)
+        if looks_like_header or len(raw_rows) == 1:
+            return first, raw_rows[1:]
+        return [], raw_rows
 
     @classmethod
     def is_rubric_table(cls, headers: List[str]) -> bool:
@@ -358,40 +405,16 @@ class TableLinearizer:
         i = 0
         separator_pattern = re.compile(r'^\s*\|?\s*[-:]+[-| :]*\|?\s*$')
 
-        def parse_pipe_row(line_str: str) -> List[str]:
-            stripped = line_str.strip()
-            if stripped.startswith("|"):
-                stripped = stripped[1:]
-            if stripped.endswith("|"):
-                stripped = stripped[:-1]
-
-            # Mask mathematical cardinality/norm expressions e.g. |G|, |N|, |V_D|, |w|
-            math_pipes: List[str] = []
-            def mask_math(m):
-                idx = len(math_pipes)
-                math_pipes.append(m.group(0))
-                return f"__MATH_CARD_{idx}__"
-
-            masked = re.sub(r'\|([A-Za-z0-9_\\^]+)\|', mask_math, stripped)
-
-            cells = []
-            for c in masked.split("|"):
-                cleaned_c = re.sub(r'\s+', ' ', c).strip()
-                for idx, orig in enumerate(math_pipes):
-                    cleaned_c = cleaned_c.replace(f"__MATH_CARD_{idx}__", orig)
-                cells.append(cleaned_c)
-            return cells
-
         while i < len(lines):
             line = lines[i].strip()
             # Check if current line contains pipes and next line is a markdown separator row
             if "|" in line and i + 1 < len(lines) and separator_pattern.match(lines[i + 1].strip()):
-                raw_headers = parse_pipe_row(line)
+                raw_headers = _split_pipe_row(line)
                 i += 2  # Skip header and separator rows
 
                 table_rows: List[List[str]] = []
                 while i < len(lines) and "|" in lines[i] and not separator_pattern.match(lines[i].strip()):
-                    r = parse_pipe_row(lines[i])
+                    r = _split_pipe_row(lines[i], len(raw_headers))
                     # Pad or trim row to match header length
                     if len(r) < len(raw_headers):
                         r.extend([""] * (len(raw_headers) - len(r)))
@@ -472,30 +495,6 @@ class TableLinearizer:
         current_text_lines: List[str] = []
         separator_pattern = re.compile(r'^\s*\|?\s*[-:]+[-| :]*\|?\s*$')
 
-        def parse_pipe_row(line_str: str) -> List[str]:
-            stripped = line_str.strip()
-            if stripped.startswith("|"):
-                stripped = stripped[1:]
-            if stripped.endswith("|"):
-                stripped = stripped[:-1]
-
-            # Mask mathematical cardinality/norm expressions e.g. |G|, |N|, |V_D|, |w|
-            math_pipes: List[str] = []
-            def mask_math(m):
-                idx = len(math_pipes)
-                math_pipes.append(m.group(0))
-                return f"__MATH_CARD_{idx}__"
-
-            masked = re.sub(r'\|([A-Za-z0-9_\\^]+)\|', mask_math, stripped)
-
-            cells = []
-            for c in masked.split("|"):
-                cleaned_c = re.sub(r'\s+', ' ', c).strip()
-                for idx, orig in enumerate(math_pipes):
-                    cleaned_c = cleaned_c.replace(f"__MATH_CARD_{idx}__", orig)
-                cells.append(cleaned_c)
-            return cells
-
         i = 0
         while i < len(lines):
             line = lines[i]
@@ -512,7 +511,7 @@ class TableLinearizer:
                         blocks.append({"type": "text", "text": text_content})
                     current_text_lines = []
 
-                raw_headers = parse_pipe_row(stripped_line)
+                raw_headers = _split_pipe_row(stripped_line)
                 i += 2 if has_sep else 1
 
                 table_rows: List[List[str]] = []
@@ -522,9 +521,9 @@ class TableLinearizer:
                         i += 1
                         continue
                     if not (s_curr.startswith("|") and s_curr.endswith("|") and s_curr.count("|") >= 2):
-                        if not ("|" in s_curr and len(parse_pipe_row(s_curr)) >= 2):
+                        if not ("|" in s_curr and len(_split_pipe_row(s_curr)) >= 2):
                             break
-                    r = parse_pipe_row(s_curr)
+                    r = _split_pipe_row(s_curr, len(raw_headers))
                     if len(r) < len(raw_headers):
                         r.extend([""] * (len(raw_headers) - len(r)))
                     table_rows.append(r)
@@ -584,8 +583,8 @@ class TableLinearizer:
                         row_cells = [cls.clean_cell_text(cell.text) for cell in row.cells]
                         raw_rows.append(row_cells)
                     if raw_rows:
-                        headers = raw_rows[0]
-                        data_rows = cls._merge_wrapped_rows(headers, raw_rows[1:])
+                        headers, body_rows = cls._split_header_row(raw_rows)
+                        data_rows = cls._merge_wrapped_rows(headers, body_rows) if headers else body_rows
                         blocks.append({
                             "type": "table",
                             "headers": headers,
@@ -688,12 +687,11 @@ class TableLinearizer:
                 t_data = t.extract()
 
             if t_data and len(t_data) >= 1:
-                headers = [cls.clean_cell_text(c) for c in t_data[0]]
-                data_rows = [
-                    [cls.clean_cell_text(c) for c in row]
-                    for row in t_data[1:]
-                ]
-                data_rows = cls._merge_wrapped_rows(headers, data_rows)
+                headers, data_rows = cls._split_header_row(
+                    [[cls.clean_cell_text(c) for c in row] for row in t_data]
+                )
+                if headers:
+                    data_rows = cls._merge_wrapped_rows(headers, data_rows)
                 blocks.append({
                     "type": "table",
                     "headers": headers,
@@ -835,3 +833,41 @@ def _extract_pdf_pages_parallel(file_bytes: bytes, n_pages: int, workers: int) -
         f"in {time.perf_counter() - t0:.1f}s"
     )
     return blocks
+
+
+def _split_pipe_row(line: str, n_cols: Optional[int] = None) -> List[str]:
+    """
+    Cells of one Markdown table row. |X| cardinality/norm bars such as O(|G|+|N|) are kept inside their cell.
+    Only bars inside parentheses are sure to be math: in a compact row like "Algorithm|Time|Space" they are
+    separators. When that gives more cells than the table has columns (n_cols), bars after an operator
+    ("2^|Q|"), then all |X| bars, are taken as math too, if the row then fits.
+    """
+    row = line.strip()
+    row = row[1:] if row.startswith("|") else row
+    row = row[:-1] if row.endswith("|") else row
+
+    def split(bars: str, is_math=lambda m: True) -> List[str]:
+        kept: List[str] = []
+
+        def mask(m):
+            if not is_math(m):
+                return m.group(0)
+            kept.append(m.group(0))
+            return f"__MATH_CARD_{len(kept) - 1}__"
+
+        cells = []
+        for cell in re.sub(bars, mask, row).split("|"):
+            cell = re.sub(r'\s+', ' ', cell).strip()
+            for idx, original in enumerate(kept):
+                cell = cell.replace(f"__MATH_CARD_{idx}__", original)
+            cells.append(cell)
+        return cells
+
+    any_bars = r'\|([A-Za-z0-9_\\^]+)\|'
+    cells = split(any_bars, lambda m: row.count("(", 0, m.start()) > row.count(")", 0, m.start()))
+    if n_cols and len(cells) > n_cols:
+        for bars in (r'(?<=[\^*+/=·×\-])' + any_bars, any_bars):
+            retry = split(bars)
+            if len(retry) == n_cols:
+                return retry
+    return cells

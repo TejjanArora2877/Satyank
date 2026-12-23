@@ -129,7 +129,7 @@ class ContradictionsMixin:
                             u0_ok = (
                                 not u0_toks
                                 or bool(u0_toks & s_toks)
-                                or any(not cls._attribute_values_conflict(unlabeled_seg0_val, cv) for cv in cand_vals)
+                                or any(cls._attribute_value_relation(unlabeled_seg0_val, cv) == "consistent" for cv in cand_vals)
                             )
                         if u0_ok:
                             struct_full_cand = s_text

@@ -59,6 +59,29 @@ class GradingEngine(
     """Grades answers against rubric criteria; see the module docstring for the layout."""
 
     @classmethod
+    def _aggregate_review(cls, total_score: float, question_results: List[Any]) -> Tuple[bool, List[str]]:
+        """Review flag and reasons for a multi-question submission. Each question was graded with the
+        single-question zero-score guard, which already clears off-topic answers and keeps on-topic
+        contradictions flagged, so the per-question decisions are kept; a zero total with no flagged
+        question needs no review."""
+        requires_review = any(qr.requires_teacher_review for qr in question_results)
+        if total_score == 0.0 and not requires_review:
+            return False, []
+        reasons = list(dict.fromkeys(r for qr in question_results for r in qr.review_reasons))
+        return requires_review, reasons
+
+    @classmethod
+    def _apply_batch_feedback(cls, question_results: List[Any], batch_fb_map: Dict[str, str]) -> None:
+        """Applies batched feedback by "<question_id>:<criterion name>" only. Criterion names repeat across
+        questions (e.g. the default "Core Concept Alignment"), so a bare-name lookup would hand one
+        question's feedback to a criterion in another question that was never batched."""
+        for qr in question_results:
+            for cb in qr.criterion_breakdown:
+                cid = f"{qr.question_id}:{cb.criterion_name}"
+                if cid in batch_fb_map:
+                    cb.feedback = batch_fb_map[cid]
+
+    @classmethod
     def evaluate_criterion(
         cls,
         question: str,
@@ -346,6 +369,7 @@ class GradingEngine(
         Main grading pipeline for both pasted text and file uploads.
         """
         student_text = TableLinearizer.linearize_markdown_tables(student_text or "")
+        student_text = cls._collapse_doubled_math(student_text)
 
         # Multi-question assessment check: auto-delegate if multiple questions exist
         if hasattr(assessment, "questions") and assessment.questions and len(assessment.questions) > 1:
@@ -670,6 +694,7 @@ class GradingEngine(
         scoping evidence retrieval.
         """
         student_text = TableLinearizer.linearize_markdown_tables(student_text or "")
+        student_text = cls._collapse_doubled_math(student_text)
         t_overall_start = time.perf_counter()
 
         effective_feedback_mode = (feedback_mode or settings.FEEDBACK_MODE).lower()
@@ -681,6 +706,7 @@ class GradingEngine(
 
         question_grading_results: List[QuestionGradingResult] = []
         sub_responses: List[GradingResponse] = []
+        sub_assessments: List[AssessmentResponse] = []
 
         for idx, q in enumerate(questions):
             qid = getattr(q, "id", None) or str(getattr(q, "question_order", idx + 1))
@@ -721,6 +747,7 @@ class GradingEngine(
                 defer_llm_feedback=True
             )
             sub_responses.append(sub_res)
+            sub_assessments.append(sub_assessment)
 
             q_pct = round((sub_res.total_score / sub_res.max_score) * 100, 1) if sub_res.max_score > 0 else 0.0
             q_result = QuestionGradingResult(
@@ -743,9 +770,17 @@ class GradingEngine(
 
         # Consolidated single batch feedback generation across all questions
         all_criteria_to_batch: List[Dict[str, Any]] = []
-        for qr in question_grading_results:
+        for qr, sub_assessment in zip(question_grading_results, sub_assessments):
+            q_descriptions = {c.name: c.description for c in sub_assessment.criteria}
+            q_irrelevant = None
             for cb in qr.criterion_breakdown:
                 if getattr(cb, "_needs_llm_feedback", False):
+                    if q_irrelevant is None:
+                        q_irrelevant = LLMFeedbackService._is_submission_irrelevant(
+                            student_text=qr.student_answer_slice,
+                            question=qr.question_text,
+                            all_criteria_descriptions=q_descriptions
+                        )
                     desc = ""
                     for q in questions:
                         if getattr(q, "id", None) == qr.question_id or str(getattr(q, "question_order", None)) == qr.question_id:
@@ -769,7 +804,11 @@ class GradingEngine(
                         "contradictions": cb.contradictions_detected,
                         "missing_concepts": cb.missing_concepts,
                         "present_concepts": cb.present_concepts,
-                        "citations": cb.supporting_citations or []
+                        "citations": cb.supporting_citations or [],
+                        # Same checks as single-question feedback: drift into this question's other
+                        # criteria, and the irrelevant-answer template
+                        "all_criteria_descriptions": q_descriptions,
+                        "is_submission_irrelevant": q_irrelevant,
                     })
 
         batch_fb_duration_ms = 0.0
@@ -782,13 +821,10 @@ class GradingEngine(
             )
             batch_fb_duration_ms = (time.perf_counter() - t_batch0) * 1000
             batch_ollama_call_count = 1
-            for qr in question_grading_results:
-                for cb in qr.criterion_breakdown:
-                    cid = f"{qr.question_id}:{cb.criterion_name}"
-                    if cid in batch_fb_map:
-                        cb.feedback = batch_fb_map[cid]
-                    elif cb.criterion_name in batch_fb_map:
-                        cb.feedback = batch_fb_map[cb.criterion_name]
+            cls._apply_batch_feedback(question_grading_results, batch_fb_map)
+            # Batched feedback replaced per-criterion text after each question was sanitized: check it again
+            for qr, sub_r, sub_assessment in zip(question_grading_results, sub_responses, sub_assessments):
+                cls.validate_and_sanitize_response(sub_r, sub_assessment, qr.student_answer_slice)
 
         # Aggregate scores across questions
         total_awarded = sum(qr.awarded_marks for qr in question_grading_results)
@@ -831,16 +867,7 @@ class GradingEngine(
                 seen_snippets.add(key)
                 unique_citations.append(c)
 
-        has_multi_contra = any(any(len(c.contradictions_detected) > 0 for c in qr.criterion_breakdown) for qr in question_grading_results)
-        all_multi_present_empty = all(len(c.present_concepts) == 0 for c in all_criteria)
-        has_positive_answer = any(qr.student_answer_slice.strip() and qr.awarded_marks > 0 for qr in question_grading_results)
-
-        # Guard C: Zero-Grounding Off-Topic Multi-Question Guard
-        if total_score == 0.0 and (not has_multi_contra or (all_multi_present_empty and not has_positive_answer)):
-            requires_teacher_review = False
-            all_review_reasons = []
-        else:
-            requires_teacher_review = any(qr.requires_teacher_review for qr in question_grading_results)
+        requires_teacher_review, all_review_reasons = cls._aggregate_review(total_score, question_grading_results)
 
         if effective_feedback_mode == "none":
             overall_feedback = ""
