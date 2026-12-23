@@ -7,6 +7,10 @@ Part of GradingEngine (see engine.py); methods are called through cls.
 import re
 from typing import List, Dict, Tuple, Optional, Set
 
+from sklearn.metrics.pairwise import cosine_similarity
+
+from backend.app.services.models_loader import ModelsLoader
+
 
 class TableAttributesMixin:
     HEADER_NOUNS = {
@@ -191,6 +195,35 @@ class TableAttributesMixin:
     )
     PRIVATIVE_WORD_PATTERN = re.compile(r'\b\w{3,}less\b|\bnon-?\w+|\bun\w{3,}')
 
+    OPPOSITE_MIN_SIMILARITY = 0.45
+
+    @classmethod
+    def _negation_inverts(cls, negated: str, plain: str) -> bool:
+        """Whether a cell with a negation contradicts a cell without one. "No connection setup" agrees with
+        "connectionless"; "not stateless" contradicts "stateless", as the word itself is negated."""
+        privatives = cls.PRIVATIVE_WORD_PATTERN.findall(plain)
+        if not privatives:
+            return True
+        return any(
+            cls.NEG_MARKER_PATTERN.search(clause) and any(re.search(rf'\b{re.escape(w)}\b', clause) for w in privatives)
+            for clause in re.split(r'[,;(]|\b(?:and|but|with|so)\b', negated)
+        )
+
+    @classmethod
+    def _are_opposite_values(cls, prop_val: str, cand_val: str) -> bool:
+        """True for short cells that exclude each other ("Fastest" / "Slowest"). NLI must be sure in both
+        directions, but it is also sure about a term and its description ("Queue" / "First in first out") or a
+        synonym it does not know ("Cold-blooded" / "Ectothermic"). Opposites are the same kind of phrase: about
+        as long, and close in embedding space."""
+        a, b = (v.strip().rstrip('.').lower() for v in (prop_val, cand_val))
+        if abs(len(a.split()) - len(b.split())) > 1:
+            return False
+        s1, s2 = f"The value is {a}.", f"The value is {b}."
+        if any(r["contradiction"] < 0.90 for r in cls._predict_nli_batch([(s1, s2), (s2, s1)])):
+            return False
+        embs = ModelsLoader.encode_texts([a, b])
+        return float(cosine_similarity(embs[:1], embs[1:])[0][0]) >= cls.OPPOSITE_MIN_SIMILARITY
+
     @classmethod
     def _complexity_words_as_big_o(cls, value: str, other: str) -> str:
         """Rewrites a short cell such as "logarithmic" as "o(log n)" when the other cell uses Big-O notation."""
@@ -223,10 +256,11 @@ class TableAttributesMixin:
         """
         Compares two normalized attribute values for a shared table column/attribute and returns
         "consistent", "conflict" or "unknown".
-        "conflict" means polarity/antonym inversion, conflicting math/Big-O bounds, or low lexical
-        similarity between long descriptive cells that NLI does not reconcile. Short cells with low
-        lexical similarity ("Reliable" vs "Guaranteed delivery") are "unknown": they get neither
-        structural credit nor a contradiction penalty, and ordinary NLI scoring decides.
+        "conflict" means polarity/antonym inversion, conflicting math/Big-O bounds, short cells that NLI
+        finds mutually exclusive, or low lexical similarity between long descriptive cells that NLI does
+        not reconcile. Other short cells with low lexical similarity ("Reliable" vs "Guaranteed
+        delivery") are "unknown": they get neither structural credit nor a contradiction penalty, and
+        ordinary NLI scoring decides.
         """
         v1 = re.sub(r'\s+', ' ', cls._normalize_math_notation(prop_val or "").strip().lower()).rstrip('.;,')
         v2 = re.sub(r'\s+', ' ', cls._normalize_math_notation(cand_val or "").strip().lower()).rstrip('.;,')
@@ -241,10 +275,9 @@ class TableAttributesMixin:
             return "consistent"
 
         # 1. Explicit boolean / negation polarity mismatch (e.g. "closed" vs "not closed", "yes" vs "no").
-        # A privative word on the other side ("connectionless" vs "no connection setup") is not an inversion.
         neg1 = bool(cls.NEG_MARKER_PATTERN.search(v1))
         neg2 = bool(cls.NEG_MARKER_PATTERN.search(v2))
-        if neg1 != neg2 and not cls.PRIVATIVE_WORD_PATTERN.search(v2 if neg1 else v1):
+        if neg1 != neg2 and cls._negation_inverts(*((v1, v2) if neg1 else (v2, v1))):
             return "conflict"
         if ({v1, v2} == {"yes", "no"}) or ({v1, v2} == {"true", "false"}):
             return "conflict"
@@ -293,8 +326,9 @@ class TableAttributesMixin:
                         return "consistent"
                     return "conflict"
             # Short technical values (complexity classes, acronyms, math, decidability) that differ are a
-            # genuine conflict; short plain-word cells with different wording are not evidence of one.
-            if cls._is_technical_cell(prop_val) or cls._is_technical_cell(cand_val):
+            # genuine conflict; short plain-word cells with different wording only are when they are opposites.
+            if (cls._is_technical_cell(prop_val) or cls._is_technical_cell(cand_val)
+                    or cls._are_opposite_values(prop_val, cand_val)):
                 return "conflict"
             return "unknown"
 

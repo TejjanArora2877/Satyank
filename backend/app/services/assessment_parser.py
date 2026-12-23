@@ -2,7 +2,7 @@ import os
 import re
 import json
 import logging
-from typing import List, Dict, Any, Optional, Tuple
+from typing import List, Dict, Any, Iterable, Iterator, Optional, Tuple
 import httpx
 
 from backend.app.config import settings
@@ -31,31 +31,42 @@ class AssessmentDocumentParser:
     QUESTION_HEADER_PATTERN = re.compile(
         r'(?i)^\s*(?:question|ques|q|problem|part)\s*[\.\:\-\)]*\s*(\d+|[a-zA-Z])\b(?:\s*[:.\-\)]\s*(.*))?$'
     )
-    # "Question: Define TCP." / "Q: Define TCP." (no number or letter label)
+    # "Question: Define TCP." / "Q - Define TCP." (no number or letter label). A dash needs a space after it,
+    # so a term such as "Q-learning" does not start a question.
     UNNUMBERED_QUESTION_PATTERN = re.compile(
-        r'(?i)^\s*(?:question|ques|q)\s*[:.\-)]\s*(?!\d+\b)(?![a-zA-Z]\s*[:.\-)])(\S.*)$'
+        r'(?i)^\s*(?:question|ques|q)\s*(?:[:.)]\s*|[-–—]\s+)(?!\d+\b)(?![a-zA-Z]\s*[:.\-)])(\S.*)$'
     )
+    MARKS_NOTE_PATTERN = re.compile(r'(?i)[\(\[]?\s*\b\d+(?:\.\d+)?\s*(?:marks?|pts?|points?)\b\s*[\)\]]?')
     # "1. Define TCP." / "2) Explain ..." - a bare number followed by a question word
     NUMBERED_QUESTION_PATTERN = re.compile(
         r'(?i)^\s*(\d+)\s*[.)]\s+((?:what|why|how|when|where|which|who|explain|define|describe|compare|contrast|'
         r'list|discuss|state|distinguish|differentiate|write|give|name|outline|evaluate|analy[sz]e|justify|'
         r'illustrate|identify|calculate|derive|prove|show|summari[sz]e)\b.*)$'
     )
+    # After a section name: the question it belongs to ("Model Answer 1:", "Rubric for Question 1:"), a bracketed
+    # note ("(5 marks)"), then a colon, a dash or the end of the line
+    # ("Answer 2-3 of the following" is no header, so a dash right after the number takes no digit after it)
+    _SECTION_HEADER_END = (
+        r'(?:\s*(?:\b(?:for|to|of)\s+)?(?:\b(?:question|ques|q)\s*(?:no\b\.?\s*)?)?(?P<num>\d+)(?!\d|[-–—]\d))?'
+        r'\s*(?:\([^)]*\)\s*)?(?:[:\-–—]\s*(?P<rest>.*)|$)'
+    )
     MODEL_ANSWER_PATTERN = re.compile(
-        # A colon/dash or the end of the line must follow, so "Answer the following ..." or "Answers will
-        # vary." are not section headers. A bracketed note ("Model Answer (5 marks):") and en/em dashes
-        # are allowed before it.
+        # The separator or line end is required, so "Answer the following ..." or "Answers will vary." are
+        # not section headers.
         r'(?i)^\s*(?:model\s+answer|authoritative\s+answer|expected\s+answer|sample\s+answer|answer\s+key|solution|answer)'
-        r'\s*(?:\([^)]*\)\s*)?(?:[:\-–—]\s*(.*)|$)'
+        + _SECTION_HEADER_END
     )
     RUBRIC_HEADER_PATTERN = re.compile(
         r'(?i)^\s*(?:rubric|grading\s+criteria|marking\s+criteria|evaluation\s+criteria|marking\s+scheme|criteria)'
-        r'\s*(?:\([^)]*\)\s*)?(?:[:\-–—]\s*(.*)|$)'
+        + _SECTION_HEADER_END
     )
-    # "- Name (2 marks): description". The separator is a colon or a dash with spaces around it, so a
-    # hyphenated name ("Cross-validation") stays whole; a marks-only bullet ("- Accuracy (2 marks)") needs none.
+    # "- Name (2 marks): description". The separator is a colon or dash after the marks, a colon, or a dash with
+    # a space after it, so a hyphenated name ("Cross-validation", "Pre- and post-conditions") stays whole; a
+    # marks-only bullet ("- Accuracy (2 marks)") needs none.
     BULLET_CRITERION_PATTERN = re.compile(
-        r'(?i)^\s*(?:[-*•]|\d+[\.)])\s*(.+?)(?:\s*[\(\[]\s*(\d+(?:\.\d+)?)\s*(?:marks?|pts?|points?)\s*[\)\]])?(?:\s*:\s*|\s+[-–—]\s+)(.*)$'
+        r'(?i)^\s*(?:[-*•]|\d+[\.)])\s*(.+?)'
+        r'(?:\s*[\(\[]\s*(\d+(?:\.\d+)?)\s*(?:marks?|pts?|points?)\s*[\)\]]\s*[:\-–—]\s*'
+        r'|\s*:\s*|\s+[-–—]\s+|(?<=\w)[-–—]\s+(?!(?:and|or|to)\b))(.*)$'
     )
     BULLET_MARKS_ONLY_PATTERN = re.compile(
         r'(?i)^\s*(?:[-*•]|\d+[\.)])\s*(.+?)\s*[\(\[]\s*(\d+(?:\.\d+)?)\s*(?:marks?|pts?|points?)\s*[\)\]]\s*$'
@@ -124,10 +135,14 @@ class AssessmentDocumentParser:
         line: str,
         questions: List[Dict[str, Any]],
         curr_q: Optional[Dict[str, Any]],
+        allow_bare_numbers: bool = True,
+        following: Iterable[str] = (),
     ) -> Optional[Tuple[str, str, str]]:
         """Returns (identifier, trailing text, keyword) when the line starts a question, else None.
-        Besides "Question 2:"/"Q2." it accepts unnumbered "Question:"/"Q:" headings and bare "N." headings
-        that begin with a question word, carry the next number and are not rubric bullets."""
+        Besides "Question 2:"/"Q2." it accepts unnumbered "Question:"/"Q:" headings and, in a paper without
+        any of those (allow_bare_numbers), "N." headings that begin with a question word, carry the next
+        number and are neither rubric bullets nor the next step of a numbered list in a model answer.
+        following gives the lines after this one, up to the next rubric table."""
         m_q = cls.QUESTION_HEADER_PATTERN.match(line)
         if m_q:
             kw_match = re.match(r'(?i)^\s*(question|ques|q|problem|part)\b', line)
@@ -138,56 +153,153 @@ class AssessmentDocumentParser:
         if m_uq:
             return (str(next_num), m_uq.group(1).strip(), "question")
 
-        m_nq = cls.NUMBERED_QUESTION_PATTERN.match(line)
+        m_nq = cls.NUMBERED_QUESTION_PATTERN.match(line) if allow_bare_numbers else None
         if m_nq and int(m_nq.group(1)) == next_num:
-            in_rubric = curr_q is not None and curr_q.get("active_section") == "rubric"
-            if not (in_rubric and cls._parse_bullet_criterion(line)):
-                return (m_nq.group(1), m_nq.group(2).strip(), "question")
+            section = curr_q.get("active_section") if curr_q else None
+            if section == "rubric" and cls._parse_bullet_criterion(line):
+                return None
+            if (section == "model_answer" and curr_q.get("last_step") == next_num - 1
+                    and not cls._gets_own_answer(next_num, following)):
+                return None
+            return (m_nq.group(1), m_nq.group(2).strip(), "question")
         return None
+
+    @classmethod
+    def _gets_own_answer(cls, number: int, following: Iterable[str]) -> bool:
+        """True when a model answer comes next, so that the line numbered `number` is the question it answers. A
+        rubric, or a question with the same or a lower number, comes first when the line is a step of a list."""
+        for line in following:
+            m = re.match(r'\s*(\d{1,3})\s*[.)]\s', line)
+            if (m and int(m.group(1)) <= number) or cls.RUBRIC_HEADER_PATTERN.match(line):
+                return False
+            if cls.MODEL_ANSWER_PATTERN.match(line):
+                return True
+        return False
+
+    @staticmethod
+    def _lines_after(blocks: List[Dict[str, Any]], block_no: int, line_no: int) -> Iterator[str]:
+        """The text lines after line line_no of a block, through the next blocks and up to the next rubric table."""
+        for i in range(block_no, len(blocks)):
+            if blocks[i].get("type") == "table":
+                if TableLinearizer.is_rubric_table(blocks[i].get("headers", [])):
+                    return
+            else:
+                yield from (blocks[i].get("text") or "").splitlines()[line_no if i == block_no else 0:]
+
+    @classmethod
+    def _add_question_text(cls, question: Dict[str, Any], text: str) -> None:
+        """Adds text from a question's header line, which can go on to its model answer ("... Model Answer: ...")."""
+        ma_match = re.search(
+            r'(?i)\b(?:Model\s+Answer|Authoritative\s+Answer|Expected\s+Answer|Sample\s+Answer|Answer\s+Key)\s*[:\-]\s*(.*)$',
+            text
+        )
+        q_part = text[:ma_match.start()].strip() if ma_match else text
+        if q_part:
+            question["question_text_parts"].append(q_part)
+        if ma_match:
+            question["active_section"] = "model_answer"
+            if ma_match.group(1).strip():
+                question["model_answer_parts"].append(ma_match.group(1).strip())
+
+    @classmethod
+    def _awaits_question_text(cls, question: Optional[Dict[str, Any]]) -> bool:
+        """True right after a header such as "Question 1" or "Question 1: (5 marks)", before any question text."""
+        return (question is not None and question["active_section"] == "question" and not question["criteria"]
+                and not cls.MARKS_NOTE_PATTERN.sub("", " ".join(question["question_text_parts"])).strip())
+
+    @staticmethod
+    def _section_owner(
+        header: "re.Match[str]", section_key: str, questions: List[Dict[str, Any]], curr_q: Optional[Dict[str, Any]]
+    ) -> Optional[Dict[str, Any]]:
+        """The question a "Model Answer 2:" / "Rubric for Question 2:" header names, when it has no such section
+        yet; otherwise the current question."""
+        if header.group("num"):
+            for q in questions:
+                if q.get("doc_num") == int(header.group("num")) and not q[section_key]:
+                    return q
+        return curr_q
+
+    QUESTION_COLUMN_PATTERN = re.compile(r'(?i)^(?:question|ques|q)s?\b\.?\s*(?:no\b\.?|number|num\b\.?|#)?$')
+    # "Q1", "Question 2:", "Q1a - " at the start of a rubric row's name
+    ROW_QUESTION_PATTERN = re.compile(r'(?i)^\s*(?:question|ques|q)\s*[.\-]?\s*(\d{1,3})(?:\([a-z]\)|[a-z])?(?:\s*[:.)\-–—]+\s*|\s+|$)')
+    # "8", "5 marks", "40%", "0-5", "/10": a cell with marks and nothing else
+    NUMERIC_CELL_PATTERN = re.compile(r'(?i)^[\W\d]*\d[\W\d]*(?:(?:marks?|points?|pts?|max|each|total)\b[\W\d]*)*$')
+    LEVEL_HEADER_PATTERN = re.compile(r'(?i)(\d+(?:\.\d+)?)\s*(?:marks?|points?|pts?)\b')
+
+    @classmethod
+    def _rubric_level_columns(cls, headers: List[str], rows: List[List[str]]) -> Dict[int, float]:
+        """Columns of a level-based rubric ("Excellent (4 points)" | "Good (2 points)") -> points. Their cells
+        describe the level; a column that holds numbers is a marks column whatever its title."""
+        levels: Dict[int, float] = {}
+        for idx, header in enumerate(headers):
+            m = cls.LEVEL_HEADER_PATTERN.search(header)
+            if not m:
+                continue
+            label = re.sub(r'[\W\d_]+', ' ', header[:m.start()] + " " + header[m.end():]).strip()
+            if any(p.search(label) for p in (cls.CRITERION_NAME_PATTERN, cls.CRITERION_DESC_PATTERN, cls.CRITERION_MARKS_PATTERN)):
+                continue
+            cells = [r[idx] for r in rows if idx < len(r) and (r[idx] or "").strip()]
+            if cells and not any(cls.NUMERIC_CELL_PATTERN.match(c) for c in cells):
+                levels[idx] = float(m.group(1))
+        return levels
 
     @classmethod
     def _parse_rubric_table(cls, headers: List[str], rows: List[List[str]]) -> List[Dict[str, Any]]:
         """
         Extracts structured criteria from a rubric table:
         [{"name": ..., "description": ..., "max_marks": ...}]
+        A row that says which question it is for ("Q1 Accuracy", or a "Question" column) also gets "question_ref".
         """
         extracted_criteria: List[Dict[str, Any]] = []
         if not headers or not rows:
             return extracted_criteria
 
-        name_idx: Optional[int] = None
-        desc_idx: Optional[int] = None
-        marks_idx: Optional[int] = None
+        headers = [(h or "").strip() for h in headers]
+        # What stands outside the brackets says what a column is: "Criteria (20 marks)" holds criteria
+        titles = [re.sub(r'\([^)]*\)|\[[^\]]*\]', ' ', h).strip() or h for h in headers]
+        columns = range(len(headers))
 
-        marks_candidates: List[int] = []
-        for idx, h in enumerate(headers):
-            h_clean = (h or "").strip()
-            if cls.CRITERION_DESC_PATTERN.search(h_clean):
-                if desc_idx is None:
-                    desc_idx = idx
-            elif cls.CRITERION_MARKS_PATTERN.search(h_clean):
-                marks_candidates.append(idx)
-            elif cls.CRITERION_NAME_PATTERN.search(h_clean):
-                if name_idx is None:
-                    name_idx = idx
+        question_refs = cls._question_column_refs(headers, rows)
+        levels = cls._rubric_level_columns(headers, rows)
+        top_level = max(levels, key=lambda i: (levels[i], -i)) if levels else None
 
-        # Several marks-like columns ("Points Possible | Points Earned"): use the one that holds numbers,
-        # preferring maximum/possible over earned/obtained.
-        def _marks_rank(idx: int) -> Tuple[int, int, int]:
-            header = (headers[idx] or "").lower()
+        def is_marks_column(i: int) -> bool:
+            if i in levels or cls.CRITERION_DESC_PATTERN.search(titles[i]):
+                return False
+            return bool(cls.CRITERION_MARKS_PATTERN.search(titles[i])) or (
+                bool(cls.CRITERION_MARKS_PATTERN.search(headers[i])) and not cls.CRITERION_NAME_PATTERN.search(titles[i]))
+
+        # Several marks-like columns ("Weight (%) | Marks", "Points Possible | Points Earned"): use one that holds
+        # numbers, preferring marks/points over a weight or percentage, and maximum/possible over earned/obtained.
+        def _marks_rank(idx: int) -> Tuple[bool, int, int, int, int]:
+            header = headers[idx].lower()
             numeric_rows = sum(1 for r in rows if idx < len(r) and re.search(r'\d', r[idx] or ""))
+            if re.search(r'weight|%|percent', header):
+                kind = 0
+            else:
+                kind = 2 if re.search(r'\b(?:marks?|points?|pts|score)\b', titles[idx].lower()) else 1
             preference = (1 if re.search(r'possible|max|available|allocated|out\s+of|total', header) else 0) \
                 - (1 if re.search(r'earned|obtained|awarded|scored|achieved|actual|student', header) else 0)
-            return (numeric_rows, preference, -idx)
+            return (numeric_rows > 0, kind, preference, numeric_rows, -idx)
 
-        if marks_candidates:
-            marks_idx = max(marks_candidates, key=_marks_rank)
+        marks_candidates = [i for i in columns if is_marks_column(i)]
+        marks_idx: Optional[int] = max(marks_candidates, key=_marks_rank) if marks_candidates else None
 
-        if name_idx is None:
-            name_idx = next((i for i in range(len(headers)) if i != desc_idx and i not in marks_candidates), 0)
+        # Columns that can hold a name or a description: not marks, question numbers or row numbers
+        def holds_numbers(i: int) -> bool:
+            cells = [r[i] for r in rows if i < len(r) and (r[i] or "").strip()]
+            return bool(cells) and all(cls.NUMERIC_CELL_PATTERN.match(c) for c in cells)
+
+        text_columns = [i for i in columns if i not in marks_candidates and i not in levels
+                        and not (question_refs and cls.QUESTION_COLUMN_PATTERN.match(headers[i])) and not holds_numbers(i)]
+        named = [i for i in text_columns if cls.CRITERION_NAME_PATTERN.search(titles[i])]
+        # "Topic/Concept" is a name column although "concept" can also title a description
+        described = [i for i in text_columns if i not in named and cls.CRITERION_DESC_PATTERN.search(titles[i])]
+        desc_idx: Optional[int] = min(described, key=lambda i: ("descri" not in titles[i].lower(), i)) if described else None
+        name_idx = next((i for i in named + text_columns if i != desc_idx), desc_idx if desc_idx is not None else 0)
         if desc_idx is None:
             # Never default the description to a marks column; fall back to the name when no other column exists.
-            desc_idx = next((i for i in range(len(headers)) if i not in (name_idx,) and i not in marks_candidates), name_idx)
+            desc_idx = top_level if top_level is not None else next((i for i in text_columns if i != name_idx), name_idx)
 
         for r_idx, row in enumerate(rows):
             if not row:
@@ -206,6 +318,8 @@ class AssessmentDocumentParser:
                             parsed_marks = val
                     except ValueError:
                         parsed_marks = None
+            elif marks_idx is None and top_level is not None and name_val:
+                parsed_marks = levels[top_level]
 
             if parsed_marks is not None:
                 if not name_val and not desc_val:
@@ -240,8 +354,91 @@ class AssessmentDocumentParser:
                         "description": desc,
                         "max_marks": 5.0
                     })
+                else:
+                    continue
+            if extracted_criteria and "question_ref" not in extracted_criteria[-1]:
+                m_ref = cls.ROW_QUESTION_PATTERN.match(extracted_criteria[-1]["name"])
+                ref = question_refs.get(r_idx) or (int(m_ref.group(1)) if m_ref else None)
+                if ref is not None:
+                    extracted_criteria[-1]["question_ref"] = ref
 
         return extracted_criteria
+
+    @classmethod
+    def _question_column_refs(cls, headers: List[str], rows: List[List[str]]) -> Dict[int, int]:
+        """Row index -> question number from a "Question" / "Q. No." column. An empty cell repeats the one above."""
+        idx = next((i for i, h in enumerate(headers) if cls.QUESTION_COLUMN_PATTERN.match(h)), None)
+        refs: Dict[int, int] = {}
+        current: Optional[int] = None
+        for r_idx, row in enumerate(rows if idx is not None else []):
+            cell = (row[idx] or "").strip() if idx < len(row) else ""
+            if cell:
+                m = re.match(r'(?i)^(?:question|ques|q)?\s*[.\-]?\s*(\d{1,3})\b', cell)
+                current = int(m.group(1)) if m else None
+            if current is not None:
+                refs[r_idx] = current
+        return refs
+
+    @staticmethod
+    def _questions_named_by_rows(
+        criteria: List[Dict[str, Any]], questions: List[Dict[str, Any]]
+    ) -> Optional[List[Dict[str, Any]]]:
+        """The question each rubric row names, or None unless every row names one of the paper's questions."""
+        by_number = {q["doc_num"]: q for q in questions if q.get("doc_num") is not None}
+        targets = [by_number.get(c.get("question_ref")) for c in criteria]
+        return targets if targets and all(t is not None for t in targets) else None
+
+    # Words that rubric rows share whatever their subject
+    _RUBRIC_STOPWORDS = frozenset(
+        "the and for with that this from are was one two its how why what when which not any all use uses used using "
+        "define defines explain explains describe describes state states mention mentions give gives list lists say says "
+        "show shows identify identifies compare compares discuss discusses include includes example examples answer "
+        "question correct correctly clear clearly mark marks point points".split())
+
+    @classmethod
+    def _questions_matching_rows(
+        cls, owner: Dict[str, Any], criteria: List[Dict[str, Any]], questions: List[Dict[str, Any]]
+    ) -> Optional[List[Dict[str, Any]]]:
+        """
+        Splits a rubric at the end of a paper whose rows do not name their questions, by the words each row shares
+        with only one question or its model answer. Returns None, which leaves the table with the last question,
+        unless every question gets a row of its own and the rows follow the order of the questions.
+        """
+        if len(questions) < 2 or owner is not questions[-1] or len(criteria) <= len(questions):
+            return None
+        if any(q["criteria"] for q in questions[:-1]):
+            return None
+
+        def words(text: str) -> set:
+            return {re.sub(r'(?:es|s)$', '', w) for w in re.findall(r'[a-z]{3,}', text.lower())
+                    if w not in cls._RUBRIC_STOPWORDS}
+
+        question_words = [words(" ".join(q["question_text_parts"] + q["model_answer_parts"])) for q in questions]
+        own_words = [w - set().union(*(o for o in question_words if o is not w)) for w in question_words]
+        order: List[int] = []
+        evidence = set()
+        for c in criteria:
+            row_words = words(f'{c["name"]} {c["description"]}')
+            hits = [len(row_words & own) for own in own_words]
+            best = max(range(len(hits)), key=hits.__getitem__)
+            if hits[best] and hits.count(hits[best]) == 1:
+                evidence.add(best)
+                order.append(best)
+            elif order:
+                order.append(order[-1])
+            else:
+                return None
+        if len(evidence) < len(questions) or order != sorted(order):
+            return None
+        return [questions[i] for i in order]
+
+    @classmethod
+    def _move_rubric_rows(cls, criteria: List[Dict[str, Any]], targets: List[Dict[str, Any]]) -> None:
+        """Gives each rubric row to its question, without the "Q1" prefix that named it."""
+        for crit, target in zip(criteria, targets):
+            crit["name"] = cls.ROW_QUESTION_PATTERN.sub("", crit["name"]).strip() or crit["name"]
+            target["criteria"].append(crit)
+            target["has_real_criteria"] = True
 
     @classmethod
     def detect_rubric_tables(cls, tables: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
@@ -285,23 +482,23 @@ class AssessmentDocumentParser:
         title = default_title
 
         # Check if the document contains any explicit question headers (Q1, Question 1, etc.)
-        has_explicit_questions = False
-        for b in blocks:
-            if b.get("type") == "text":
-                for l in b.get("text", "").splitlines():
-                    if cls.QUESTION_HEADER_PATTERN.match(l.strip()) or cls.UNNUMBERED_QUESTION_PATTERN.match(l.strip()):
-                        has_explicit_questions = True
-                        break
-            if has_explicit_questions:
-                break
+        header_lines = [
+            l.strip() for b in blocks if b.get("type") == "text" for l in b.get("text", "").splitlines()
+            if cls.QUESTION_HEADER_PATTERN.match(l.strip()) or cls.UNNUMBERED_QUESTION_PATTERN.match(l.strip())
+        ]
+        has_explicit_questions = bool(header_lines)
+        # "1. ..." lines are questions only when nothing else marks them ("Part A" headers group questions);
+        # otherwise they are instructions, steps or sub-parts
+        allow_bare_numbers = all(re.match(r'(?i)part\b', l) for l in header_lines)
 
         questions: List[Dict[str, Any]] = []
         curr_q: Optional[Dict[str, Any]] = None
         unassigned_rubric_tables: List[List[Dict[str, Any]]] = []
+        owned_rubric_tables: List[Tuple[Dict[str, Any], List[Dict[str, Any]]]] = []
         master_candidate: Optional[Dict[str, Any]] = None
         title_found = False
 
-        for block in blocks:
+        for block_no, block in enumerate(blocks):
             b_type = block.get("type")
 
             if b_type == "table":
@@ -320,6 +517,7 @@ class AssessmentDocumentParser:
                         curr_q["criteria"].extend(tbl_criteria)
                         curr_q["has_real_criteria"] = True
                         curr_q["active_section"] = "rubric"
+                        owned_rubric_tables.append((curr_q, tbl_criteria))
                     else:
                         unassigned_rubric_tables.append(tbl_criteria)
                 else:
@@ -339,7 +537,7 @@ class AssessmentDocumentParser:
                     continue
 
                 lines = text_content.splitlines()
-                for line in lines:
+                for line_no, line in enumerate(lines, 1):
                     stripped = line.strip()
                     if not stripped:
                         continue
@@ -378,7 +576,14 @@ class AssessmentDocumentParser:
                         continue
 
                     # Check for Question Header
-                    header = cls._match_question_header(stripped, questions, curr_q)
+                    m_label = cls.UNNUMBERED_QUESTION_PATTERN.match(stripped)
+                    if m_label and cls._awaits_question_text(curr_q):
+                        # "Question 1" on one line, "Question: Define TCP." on the next
+                        cls._add_question_text(curr_q, m_label.group(1).strip())
+                        continue
+
+                    header = cls._match_question_header(stripped, questions, curr_q, allow_bare_numbers,
+                                                        cls._lines_after(blocks, block_no, line_no))
                     if header:
                         raw_ident, trailing, cand_kw = header
 
@@ -448,21 +653,7 @@ class AssessmentDocumentParser:
                             if raw_ident.isdigit():
                                 curr_q["doc_num"] = int(raw_ident)
 
-                            # Check if Model Answer appears on the same line as Question Header
-                            ma_match = re.search(
-                                r'(?i)\b(?:Model\s+Answer|Authoritative\s+Answer|Expected\s+Answer|Sample\s+Answer|Answer\s+Key)\s*[:\-]\s*(.*)$',
-                                trailing
-                            )
-                            if ma_match:
-                                q_part = trailing[:ma_match.start()].strip()
-                                ans_part = ma_match.group(1).strip()
-                                if q_part:
-                                    curr_q["question_text_parts"].append(q_part)
-                                curr_q["active_section"] = "model_answer"
-                                if ans_part:
-                                    curr_q["model_answer_parts"].append(ans_part)
-                            elif trailing:
-                                curr_q["question_text_parts"].append(trailing)
+                            cls._add_question_text(curr_q, trailing)
                             continue
 
                     # If no question has started yet and the document has explicit questions,
@@ -478,9 +669,11 @@ class AssessmentDocumentParser:
                     if m_ma:
                         if not curr_q and not has_explicit_questions:
                             curr_q = cls._start_new_question(questions)
+                        curr_q = cls._section_owner(m_ma, "model_answer_parts", questions, curr_q)
                         if curr_q:
                             curr_q["active_section"] = "model_answer"
-                            trailing = m_ma.group(1).strip() if m_ma.group(1) else ""
+                            curr_q["last_step"] = None
+                            trailing = (m_ma.group("rest") or "").strip()
                             if trailing:
                                 curr_q["model_answer_parts"].append(trailing)
                         continue
@@ -490,9 +683,10 @@ class AssessmentDocumentParser:
                     if m_rub:
                         if not curr_q and not has_explicit_questions:
                             curr_q = cls._start_new_question(questions)
+                        curr_q = cls._section_owner(m_rub, "criteria", questions, curr_q)
                         if curr_q:
                             curr_q["active_section"] = "rubric"
-                            trailing = m_rub.group(1).strip() if m_rub.group(1) else ""
+                            trailing = (m_rub.group("rest") or "").strip()
                             if trailing:
                                 criterion = cls._parse_bullet_criterion(trailing)
                                 if criterion:
@@ -519,10 +713,27 @@ class AssessmentDocumentParser:
                             curr_q["criteria"][-1]["description"] += " " + stripped
                     elif curr_q["active_section"] == "model_answer":
                         curr_q["model_answer_parts"].append(stripped)
+                        m_step = re.match(r'(\d{1,3})\s*[.)]\s', stripped)
+                        if m_step:
+                            curr_q["last_step"] = int(m_step.group(1))
                     else:
                         curr_q["question_text_parts"].append(stripped)
 
-        # 3. Master rubric at the end of the paper: one row per question, after the last question, and no other
+        # 3. Rubric rows that say which question they are for, wherever their table stands
+        for owner, tbl_criteria in owned_rubric_tables:
+            targets = (cls._questions_named_by_rows(tbl_criteria, questions)
+                       or cls._questions_matching_rows(owner, tbl_criteria, questions))
+            if targets:
+                owner["criteria"] = [c for c in owner["criteria"] if not any(c is row for row in tbl_criteria)]
+                cls._move_rubric_rows(tbl_criteria, targets)
+                owner["has_real_criteria"] = bool(owner["criteria"])
+        for tbl_criteria in list(unassigned_rubric_tables):
+            targets = cls._questions_named_by_rows(tbl_criteria, questions)
+            if targets:
+                unassigned_rubric_tables.remove(tbl_criteria)
+                cls._move_rubric_rows(tbl_criteria, targets)
+
+        # Master rubric at the end of the paper: one row per question, after the last question, and no other
         # question has criteria of its own -> one criterion per question, in order
         if master_candidate and len(questions) == master_candidate["n_questions"]:
             owner = master_candidate["owner"]
@@ -554,7 +765,7 @@ class AssessmentDocumentParser:
             if not m_ans:
                 m_ans = q_text
 
-            crits = q["criteria"]
+            crits = [{k: v for k, v in c.items() if k != "question_ref"} for c in q["criteria"]]
             if not crits:
                 crits = [{
                     "name": "Core Concept Alignment",

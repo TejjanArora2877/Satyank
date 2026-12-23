@@ -1,6 +1,6 @@
 import re
 import logging
-from typing import List, Dict, Any, Optional
+from typing import List, Dict, Any, Optional, Set, Tuple
 import numpy as np
 
 from backend.app.services.models_loader import ModelsLoader
@@ -26,13 +26,16 @@ STOPWORDS = {
 }
 
 ANCHOR_REGEX = re.compile(
-    # [ \t]* rather than \s*: \s* would also consume newlines, so every line start inside a run of blank
-    # lines would rescan the rest of the run (quadratic time on long blank runs)
-    r'(?im)^[ \t]*(?:'
+    # [^\S\n]* (any space but a newline, so pasted non-breaking spaces count) rather than \s*: \s* would also
+    # consume newlines, so every line start inside a run of blank lines would rescan the rest of the run
+    # (quadratic time on long blank runs)
+    r'(?im)^[^\S\n]*(?:'
     r'(?:question|ques|q|answer|ans|part)\s*[\.\:\-\)]*\s*(?P<kw_num>\d+)\b'
-    # A letter label ("Part A:", "Question B)") needs a delimiter or line end after it, and is not
-    # accepted after answer/ans, so "Ans: A process is..." stays an answer that starts with "A".
-    r'|(?:question|ques|q|part)\s*[\.\:\-\)]*\s*(?P<kw_letter>[a-zA-Z])(?=[ \t]*(?:[\.\:\-\)]|$))'
+    # A letter label ("Part A:", "Question B)") needs a delimiter or line end after it. After answer/ans the
+    # letter must follow directly ("Answer A: ..."), so "Ans: A process is..." stays an answer that starts
+    # with "A", and "Answer B." alone on a line is a multiple-choice answer.
+    r'|(?:question|ques|q|part)\s*[\.\:\-\)]*\s*(?P<kw_letter>[a-zA-Z])(?=[^\S\n]*(?:[\.\:\-\)]|$))'
+    r'|(?:answer|ans)[^\S\n]+(?P<ans_letter>[a-zA-Z])(?=[^\S\n]*(?:[:\)]|[\.\-][^\S\n]*\S))'
     r'|(?P<list_num>\d+)[\.\)]\s+'
     r'|\((?P<paren_num>\d+)\)\s+'
     r')'
@@ -45,15 +48,67 @@ def _starts_paragraph(text: str, pos: int) -> bool:
     counts there; numbered lines inside a paragraph are a list within one answer. Looks back at most two
     lines, so checking every numbered line of a long list stays linear."""
     line_start = text.rfind("\n", 0, pos) + 1
-    if text[line_start:pos].strip(" \t\r"):
+    if text[line_start:pos].strip():
         return False
     if line_start == 0:
         return True
     prev_start = text.rfind("\n", 0, line_start - 1) + 1
-    return not text[prev_start:line_start - 1].strip(" \t\r")
+    return not text[prev_start:line_start - 1].strip()
+
+
+# "Name: Asha", "Roll No. 12", "Answer Sheet", "Physics Test": lines above the first answer
+SHEET_INFO_REGEX = re.compile(
+    r'(?i)^(?:(?:student|candidate|full|roll|reg(?:istration)?|enrol\w*|class|course|subject|exam|test|paper)\.?\s+)*'
+    r'(?:name|roll|reg(?:istration)?|enrol\w*|id|no|number|code|date|class|section|semester|course|subject|exam|test|paper)'
+    r'\.?\s*[:\-#\d]'
+    r'|^(?:[\w&]+\s+){0,4}(?:answers?|answer\s+sheet|exam(?:ination)?|test|quiz|assignment)\s*:?$'
+)
+
+
+def _numbers_are_questions(text: str, labels: List[Tuple[int, int]], orders: Set[int]) -> bool:
+    """True when the numbered lines of an answer sheet, given as (position, number), are question numbers even
+    without blank lines between them, and not a list inside one answer: only name or title lines stand above
+    the first, and the numbers rise through the paper's questions."""
+    numbers = [n for _, n in labels]
+    if len(numbers) < 2 or not set(numbers) <= orders or any(b <= a for a, b in zip(numbers, numbers[1:])):
+        return False
+    preamble = [line.strip() for line in text[:labels[0][0]].splitlines() if line.strip()]
+    if not all(SHEET_INFO_REGEX.match(line) for line in preamble):
+        return False
+    skips_a_question = numbers != list(range(1, len(numbers) + 1))
+    if set(numbers) == orders or skips_a_question:
+        return True
+    # "1. ... 2. ..." on a longer paper could also be a list that opens the first of several unlabelled answers
+    return not re.search(r'\n\s*\n', text[labels[-1][0]:])
+
+
+def _lines_to_route(text: str, paragraphs: List[str], n_questions: int) -> Optional[List[str]]:
+    """The separate answers in a text whose answers are divided by single line breaks, or None when its
+    paragraphs should be kept whole."""
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    if len(paragraphs) >= n_questions or len(lines) <= len(paragraphs):
+        return None
+
+    def ends_sentence(line: str) -> bool:
+        return bool(re.search(r'[.!?:;][)\]"\'”’]*$', line))
+
+    if len(paragraphs) > 1:
+        # Some questions are skipped, or a paragraph holds several answers: only when every line is one
+        return lines if len(lines) <= n_questions and all(ends_sentence(line) for line in lines) else None
+
+    # One block. If its lines are wrapped, a line belongs to the unfinished sentence before it.
+    if any(line[0].islower() and not ends_sentence(prev) for prev, line in zip(lines, lines[1:])):
+        joined = [lines[0]]
+        for prev, line in zip(lines, lines[1:]):
+            if ends_sentence(prev):
+                joined.append(line)
+            else:
+                joined[-1] += "\n" + line
+        lines = joined
+    return lines if len(lines) > 1 else None
 
 INLINE_ANCHOR_REGEX = re.compile(
-    r'(?im)^[ \t]*(?:question|ques|q)\s*(\d+)\s*[:\.\-\)]\s+'
+    r'(?im)^[^\S\n]*(?:question|ques|q)\s*(\d+)\s*[:\.\-\)]\s+'
 )
 
 EXPLICIT_PREFIX_REGEX = re.compile(
@@ -140,14 +195,22 @@ class AnswerSegmenter:
                     seen_starts.add(m.start())
 
         # Check general anchor regex
-        for m in ANCHOR_REGEX.finditer(text):
+        anchors = list(ANCHOR_REGEX.finditer(text))
+        has_numbered_labels = bool(matches) or any(m.group("kw_num") for m in anchors)
+        number_labels = [(m.start(), int(m.group("list_num") or m.group("paren_num")))
+                         for m in anchors if m.group("list_num") or m.group("paren_num")]
+        numbers_are_questions = _numbers_are_questions(text, number_labels, set(order_to_qid))
+        for m in anchors:
             if m.start() in seen_starts:
                 continue
-            raw_lbl = m.group("kw_num") or m.group("kw_letter") or m.group("list_num") or m.group("paren_num")
+            raw_lbl = (m.group("kw_num") or m.group("kw_letter") or m.group("ans_letter")
+                       or m.group("list_num") or m.group("paren_num"))
             if not raw_lbl:
                 continue
-            is_explicit = bool(m.group("kw_num") or m.group("kw_letter"))
-            if not is_explicit:
+            if m.group("ans_letter") and has_numbered_labels:
+                continue  # "Q1. ... / Answer B: ..." names a choice, not a question
+            is_explicit = bool(m.group("kw_num") or m.group("kw_letter") or m.group("ans_letter"))
+            if not is_explicit and not numbers_are_questions:
                 label_pos = m.start("list_num") if m.group("list_num") else m.start("paren_num") - 1
                 if not _starts_paragraph(text, label_pos):
                     continue
@@ -232,10 +295,10 @@ class AnswerSegmenter:
         if not paragraphs:
             return {}
 
-        # Answers separated only by single line breaks form fewer paragraphs than questions, so route
-        # line by line instead; a line that matches no question stays with the line before it.
-        lines = [l.strip() for l in text.splitlines() if l.strip()]
-        line_mode = len(paragraphs) < len(questions) and len(lines) > len(paragraphs)
+        # Answers separated only by single line breaks are routed line by line; a line that matches no
+        # question stays with the line before it.
+        lines = _lines_to_route(text, paragraphs, len(questions))
+        line_mode = lines is not None
         if line_mode:
             paragraphs = lines
 

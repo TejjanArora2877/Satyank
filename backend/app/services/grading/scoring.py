@@ -144,9 +144,13 @@ class ScoringMixin:
         # If criterion is an enumeration (e.g. applications), evaluate item coverage proportionately
         if enum_items and is_proportional:
             enum_ratio, matched_items, missing_items = cls._evaluate_enumeration_coverage(enum_items, student_text)
-            # An explanation criterion also needs its propositions covered, so naming the example terms
-            # alone cannot reach full marks; list criteria are measured by item count.
-            semantic_coverage = min(enum_ratio, prop_coverage) if cls._asks_for_explanation(criterion_description) else enum_ratio
+            semantic_coverage = enum_ratio
+            if cls._asks_for_explanation(criterion_description):
+                if cls._only_names_items(matched_items, student_sentences, criterion_description):
+                    # Naming the listed terms is only half of what an explanation criterion asks for
+                    semantic_coverage = min(enum_ratio, cls.BARE_LIST_COVERAGE)
+                elif cls._requires_every_item(criterion_description):
+                    semantic_coverage = len(matched_items) / len(enum_items)
             # Strip full enumeration proposition from present and missing concepts to avoid leaking unrequired examples into LLM prompts
             present_concepts = [p for p in present_concepts if not any(it.lower() in p.lower() for it in enum_items[:2])]
             missing_concepts = [m for m in missing_concepts if not any(it.lower() in m.lower() for it in enum_items[:2])]

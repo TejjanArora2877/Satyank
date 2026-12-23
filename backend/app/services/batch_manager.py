@@ -467,6 +467,9 @@ class BatchManager:
         question_order: Dict[Optional[str], int] = {}
         for c in assessment.criteria:
             question_order.setdefault(c.question_id, len(question_order) + 1)
+        order_to_qid = {order: qid for qid, order in question_order.items()}
+        texts = [q.question_text for q in assessment.questions or []]
+        text_to_qid = {q.question_text: q.id for q in assessment.questions or [] if texts.count(q.question_text) == 1}
         multi_question = len(question_order) > 1
         columns = [
             (c.question_id, c.name, f"Q{question_order[c.question_id]} {c.name}" if multi_question else c.name)
@@ -505,9 +508,17 @@ class BatchManager:
 
             crit_map = {}
             if item.question_results:
-                for qr in item.question_results:
+                # Editing an assessment gives its questions new ids; results from before the edit are matched
+                # by question text, or by position when that question has no other match
+                matched = [qr.question_id if qr.question_id in question_order else text_to_qid.get(qr.question_text)
+                           for qr in item.question_results]
+                for qr, qid in zip(item.question_results, matched):
+                    if qid is None:
+                        qid = order_to_qid.get(qr.question_order)
+                        if qid in matched:
+                            continue
                     for cb in qr.criterion_breakdown:
-                        crit_map[(qr.question_id, cb.criterion_name)] = cb
+                        crit_map[(qid, cb.criterion_name)] = cb
             elif item.criterion_breakdown:
                 for cb in item.criterion_breakdown:
                     for qid, name, _ in columns:

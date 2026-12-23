@@ -119,7 +119,12 @@ class PolarityMixin:
     # Math copied from a rendered page (KaTeX/MathJax) arrives twice: the visible rendering, with
     # superscripts flattened and "∣" bars ("O(∣G∣n3)"), then its TeX source ("O(|G|n^3)").
     _MATH_CALL = r'[A-Za-z]{1,10}\((?:[^()]|\([^()]*\))*\)'
-    _DOUBLED_MATH_PATTERN = re.compile(rf'(?<![A-Za-z])({_MATH_CALL})\s?({_MATH_CALL})')
+    # The two copies stand on one line, at most one space apart
+    _DOUBLED_MATH_PATTERN = re.compile(rf'(?<![A-Za-z])({_MATH_CALL})([^\S\n]?)({_MATH_CALL})')
+    _ASYMPTOTIC_CALL_PATTERN = re.compile(r'(?i)(?:O|Omega|Theta|[A-Z]*SPACE|[A-Z]*TIME)\(')
+    # Characters only a rendering has, and an exponent or index flattened onto its base ("n3", "∣2", ")2")
+    _RENDERED_ONLY_PATTERN = re.compile(r'[\u2223\u2061-\u2064\u200b⁰¹²³⁴⁵⁶⁷⁸⁹ⁿ⁺⁻]')
+    _FLATTENED_SCRIPT_PATTERN = re.compile(r'[A-Za-z)|∣]\d')
     _INVISIBLE_MATH_CHARS = dict.fromkeys(map(ord, "⁡⁢⁣⁤​"), None)
 
     @classmethod
@@ -128,14 +133,28 @@ class PolarityMixin:
         return re.sub(r'[\s\\^_{}]', '', s).lower()
 
     @classmethod
+    def _is_rendering_and_source(cls, shown: str, gap: str, source: str) -> bool:
+        """True when two adjacent formulas are one formula written twice, and not a product ("P(A)P(A)") or two
+        separate formulas ("O(2n) O(2^n)")."""
+        if cls._math_skeleton(shown) != cls._math_skeleton(source):
+            return False
+        if re.sub(r'\s', '', shown) == re.sub(r'\s', '', source):
+            # Identical copies carry no trace of rendering; a bound such as O(n)O(n) is still no real product
+            return not gap and bool(cls._ASYMPTOTIC_CALL_PATTERN.match(shown))
+        rendered = bool(cls._RENDERED_ONLY_PATTERN.search(shown))
+        if not rendered and not re.search(r'[\\^_{}]', source):
+            return False  # they differ in letter case only: P(A)P(a)
+        return not gap or rendered or "\\" in source or bool(cls._FLATTENED_SCRIPT_PATTERN.search(shown))
+
+    @classmethod
     def _collapse_doubled_math(cls, text: str) -> str:
         """Keeps only the TeX source of a formula written twice (rendering + source), which keeps the exponents."""
         if not text or "(" not in text:
             return text or ""
 
         def collapse(m: "re.Match[str]") -> str:
-            shown, source = m.group(1), m.group(2)
-            if cls._math_skeleton(shown) != cls._math_skeleton(source):
+            shown, gap, source = m.groups()
+            if not cls._is_rendering_and_source(shown, gap, source):
                 return m.group(0)
             source = source.translate(cls._INVISIBLE_MATH_CHARS)
             # TeX commands that extraction split or left a backslash on ("\l og", "\log") take the rendering's word
@@ -147,8 +166,10 @@ class PolarityMixin:
 
     MATH_EXPR_PATTERN = re.compile(
         # Complexity classes need math inside the parentheses (a variable, digit, log, ^ or |), so ordinary
-        # words such as "space (an auxiliary array)" or "runtime (the JVM)" are not taken for math.
+        # words such as "space (an auxiliary array)" or "runtime (the JVM)" are not taken for math. A bound may
+        # use any variables: O(VE), O(mn), O(h), O(rows * cols).
         r'(?i)(?:\b(?:O|Omega|Theta|[A-Z]*SPACE|[A-Z]*TIME)\s*\((?=[^)]*(?:\b[nmkvegx]\b|\d|log|\^|\|))[^)]+\)|'
+        r'\b(?:O|Omega|Theta)\((?:\s*[a-z]{1,3}\s*|(?=[^()+*·×/]*[+*·×/])[^()]*)\)|'
         r'\b[a-z0-9]+\s*\^\s*\{?[a-z0-9\(\)\+\-]+\}?|'
         r'\b\d+\s*[a-z]\s*[\+\-]\s*\d+\b)'
     )
@@ -163,8 +184,14 @@ class PolarityMixin:
             return False
         t1 = cls._normalize_math_notation(text1)
         t2 = cls._normalize_math_notation(text2)
-        m1 = {re.sub(r'[\s\*·×\{\}]+', '', x.lower()) for x in cls.MATH_EXPR_PATTERN.findall(t1)}
-        m2 = {re.sub(r'[\s\*·×\{\}]+', '', x.lower()) for x in cls.MATH_EXPR_PATTERN.findall(t2)}
+
+        def canonical(expr: str) -> str:
+            expr = re.sub(r'[\s\*·×\{\}]+', '', expr.lower())
+            product = re.fullmatch(r'(o|omega|theta)\(([a-z]{2,3})\)', expr)  # O(mn) is O(nm)
+            return f"{product.group(1)}({''.join(sorted(product.group(2)))})" if product else expr
+
+        m1 = {canonical(x) for x in cls.MATH_EXPR_PATTERN.findall(t1)}
+        m2 = {canonical(x) for x in cls.MATH_EXPR_PATTERN.findall(t2)}
         if m1 and m2 and m1 != m2:
             return bool(m1 - m2) and bool(m2 - m1)
         return False

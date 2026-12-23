@@ -891,38 +891,52 @@ Provide 2-3 concise, constructive feedback sentences for the student adhering to
 
     BATCH_FEEDBACK_MAX_ITEMS = 4
     BATCH_FEEDBACK_TOKENS_PER_ITEM = 70
+    CHARS_PER_TOKEN = 4  # rough average for English prompts
 
     @classmethod
     def _build_batch_feedback_requests(cls, llm_items: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-        """Splits batched criteria into LLM requests of at most BATCH_FEEDBACK_MAX_ITEMS. Each request
-        names its criteria C1, C2, ... (key_map maps them back to the real criterion ids, which can be
-        long "<uuid>:<name>" strings) and gets an output budget scaled to its size."""
+        """Splits batched criteria into LLM requests of at most BATCH_FEEDBACK_MAX_ITEMS that fit, with their
+        reply, in OLLAMA_FEEDBACK_NUM_CTX (Ollama silently cuts a longer prompt). Each request names its
+        criteria C1, C2, ... (key_map maps them back to the real criterion ids, which can be long
+        "<uuid>:<name>" strings) and gets an output budget scaled to its size."""
         requests: List[Dict[str, Any]] = []
-        size = cls.BATCH_FEEDBACK_MAX_ITEMS
-        for start in range(0, len(llm_items), size):
-            group = llm_items[start:start + size]
-            key_map: Dict[str, str] = {}
-            crit_blocks = []
-            for pos, item in enumerate(group, 1):
-                short_key = f"C{pos}"
-                key_map[short_key] = item["criterion_id"]
-                clean_m = cls._clean_concept_list(
-                    [m for m in item.get("missing_concepts", []) if m.strip()],
-                    strip_examples=False
-                )
-                clean_p = cls._clean_concept_list(
-                    [p for p in item.get("present_concepts", []) if p.strip()],
-                    strip_examples=False
-                )
-                crit_blocks.append(
-                    f'[Criterion ID: "{short_key}"]\n'
-                    f'Criterion Name: {item["criterion_name"]}\n'
-                    f'Marks: {item.get("awarded_marks", 0.0):.2f} / {item.get("max_marks", 0.0):.2f}\n'
-                    f'Demonstrated Concepts: {len(clean_p)}\n'
-                    f'Missing Concepts: {"; ".join(clean_m[:3]) if clean_m else "None"}'
-                )
-            criteria_joined = "\n\n".join(crit_blocks)
-            prompt = f"""<|begin_of_text|><|start_header_id|>system<|end_header_id|>
+        group: List[Dict[str, Any]] = []
+        for item in llm_items:
+            candidate = cls._batch_feedback_request(group + [item])
+            tokens = len(candidate["prompt"]) / cls.CHARS_PER_TOKEN + candidate["options"]["num_predict"]
+            if group and (len(group) == cls.BATCH_FEEDBACK_MAX_ITEMS or tokens > settings.OLLAMA_FEEDBACK_NUM_CTX):
+                requests.append(cls._batch_feedback_request(group))
+                group = []
+            group.append(item)
+        if group:
+            requests.append(cls._batch_feedback_request(group))
+        return requests
+
+    @classmethod
+    def _batch_feedback_request(cls, group: List[Dict[str, Any]]) -> Dict[str, Any]:
+        """The prompt, id map and options of one batch feedback request."""
+        key_map: Dict[str, str] = {}
+        crit_blocks = []
+        for pos, item in enumerate(group, 1):
+            short_key = f"C{pos}"
+            key_map[short_key] = item["criterion_id"]
+            clean_m = cls._clean_concept_list(
+                [m for m in item.get("missing_concepts", []) if m.strip()],
+                strip_examples=False
+            )
+            clean_p = cls._clean_concept_list(
+                [p for p in item.get("present_concepts", []) if p.strip()],
+                strip_examples=False
+            )
+            crit_blocks.append(
+                f'[Criterion ID: "{short_key}"]\n'
+                f'Criterion Name: {item["criterion_name"]}\n'
+                f'Marks: {item.get("awarded_marks", 0.0):.2f} / {item.get("max_marks", 0.0):.2f}\n'
+                f'Demonstrated Concepts: {len(clean_p)}\n'
+                f'Missing Concepts: {"; ".join(clean_m[:3]) if clean_m else "None"}'
+            )
+        criteria_joined = "\n\n".join(crit_blocks)
+        prompt = f"""<|begin_of_text|><|start_header_id|>system<|end_header_id|>
 You are an expert academic evaluator. For each criterion, provide 1 direct, constructive sentence of feedback.
 CRITICAL FORMAT REQUIREMENT:
 Respond with ONLY a valid JSON object mapping each criterion ID to its 1-sentence feedback string.
@@ -942,13 +956,15 @@ Criteria to evaluate:
 Respond with ONLY the JSON object mapping each criterion ID to its feedback string:
 <|eot_id|><|start_header_id|>assistant<|end_header_id|>
 """
-            num_predict = 30 + cls.BATCH_FEEDBACK_TOKENS_PER_ITEM * len(group)
-            requests.append({
-                "prompt": prompt,
-                "key_map": key_map,
-                "options": {"temperature": 0.0, "num_predict": num_predict, "num_ctx": max(2048, settings.OLLAMA_FEEDBACK_NUM_CTX)},
-            })
-        return requests
+        return {
+            "prompt": prompt,
+            "key_map": key_map,
+            "options": {
+                "temperature": 0.0,
+                "num_predict": 30 + cls.BATCH_FEEDBACK_TOKENS_PER_ITEM * len(group),
+                "num_ctx": settings.OLLAMA_FEEDBACK_NUM_CTX,
+            },
+        }
 
     @classmethod
     def generate_batch_criteria_feedback(
@@ -1032,7 +1048,7 @@ Respond with ONLY the JSON object mapping each criterion ID to its feedback stri
         if not llm_items:
             return result_map
 
-        # Requests of at most BATCH_FEEDBACK_MAX_ITEMS criteria with short keys (C1, C2, ...) and an output
+        # Small requests (see _build_batch_feedback_requests) with short keys (C1, C2, ...) and an output
         # budget scaled to the request, so the JSON reply is never cut off and dropped for every criterion.
         parsed_feedback: Dict[str, Any] = {}
         for request in cls._build_batch_feedback_requests(llm_items):
@@ -1065,6 +1081,11 @@ Respond with ONLY the JSON object mapping each criterion ID to its feedback stri
                     logger.info(f"[Batch LLM Feedback] Generated feedback for {len(request['key_map'])} criteria in {duration_ms:.1f}ms")
                 else:
                     logger.warning(f"[Batch LLM Feedback] Ollama returned HTTP status {response.status_code}")
+            except httpx.TransportError as e:
+                # Ollama is stalled or down: the remaining requests would each wait for the same timeout
+                duration_ms = (time.perf_counter() - t0) * 1000
+                logger.warning(f"[Batch LLM Feedback] Ollama did not answer in {duration_ms:.1f}ms, using templates: {e!r}")
+                break
             except Exception as e:
                 duration_ms = (time.perf_counter() - t0) * 1000
                 logger.warning(f"[Batch LLM Feedback] Ollama call failed in {duration_ms:.1f}ms: {e}")

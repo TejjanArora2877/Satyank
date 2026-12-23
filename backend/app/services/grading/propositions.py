@@ -41,6 +41,22 @@ class PropositionsMixin:
                     cleaned.append(p_clean)
         return cleaned if cleaned else [text.strip()]
 
+    # "The answer must include relevant examples [and a neat diagram] [where appropriate]." asks for a kind of
+    # content without naming any, unlike "... a definition of entropy" or "... examples of lossy compression".
+    _GENERIC_CONTENT = (
+        r'(?:(?:an?|the|some|any|all|its|proper|properly|relevant|suitable|appropriate|clear|clearly|neat|neatly|well|labell?ed|'
+        r'correct|valid|real|real-life|real-world|practical|simple|specific|concrete|supporting|necessary|required|brief|'
+        r'short|detailed|good|illustrative|basic|formal|numerical|worked|drawn)\s+)*'
+        r'(?:examples?|illustrations?|diagrams?|figures?|sketch(?:es)?|graphs?|charts?|definitions?|formulae?|formulas|'
+        r'equations?|headings?|steps|units|calculations?|workings?|introduction|conclusion|references|citations)'
+    )
+    _GENERIC_REQUIREMENT_PATTERN = re.compile(
+        rf'(?i)\bthe\s+answer\s+must\s+(?:include|contain|mention)\s+{_GENERIC_CONTENT}'
+        rf'(?:\s*(?:,\s*(?:and\s+|or\s+)?|\band\s+|\bor\s+){_GENERIC_CONTENT})*'
+        r'(?:\s+(?:(?:where(?:ver)?|when(?:ever)?|if|as)\s+(?:appropriate|applicable|needed|necessary|possible|relevant|required)'
+        r'|to\s+(?:support|illustrate|justify|clarify)\b[^.]*))?[\s.]*$'
+    )
+
     @staticmethod
     def _is_administrative_sentence(text: str) -> bool:
         """
@@ -61,7 +77,7 @@ class PropositionsMixin:
             # states required content and is kept (its prefix is stripped by _clean_proposition).
             r'(?i)\bthe\s+answer\s+must\s+(include|contain|mention)\s+(?:at\s+least|a\s+minimum\s+of|no\s+more\s+than|\d+|one|two|three|four|five)\b',
         ]
-        return any(re.search(p, text) for p in patterns)
+        return any(re.search(p, text) for p in patterns) or bool(PropositionsMixin._GENERIC_REQUIREMENT_PATTERN.search(text))
 
     @staticmethod
     def _clean_proposition(text: str, prev_text: str = "") -> str:
@@ -376,6 +392,47 @@ class PropositionsMixin:
             criterion_description)
         return bool(asks_to_explain) and not asks_for_list
 
+    # Share of the marks for naming the listed items of an explanation criterion without explaining them
+    BARE_LIST_COVERAGE = 0.5
+    # Words that pad a list without explaining it ("There are many attacks today. All are very important.")
+    LIST_PADDING_WORDS = frozenset(
+        "there these those they them this that and for with are all any each both many most some several various "
+        "different other such very also today main major common important dangerous useful known called named "
+        "include includes included including use used uses example examples type types kind kinds following two "
+        "three four five six seven eight nine ten first second third".split())
+
+    @classmethod
+    def _only_names_items(cls, matched_items: List[str], student_sentences: List[str], criterion_description: str) -> bool:
+        """True when the answer names the listed items but says nothing about them: in and next to the sentences
+        that mention them there is at most one word per item besides the criterion's own words."""
+        named_in = [i for i, s in enumerate(student_sentences)
+                    if any(cls._mentions_item(it, s) for it in matched_items)]
+        nearby = {j for i in named_in for j in (i - 1, i, i + 1)} if named_in else range(len(student_sentences))
+        text = " ".join(s for j, s in enumerate(student_sentences) if j in nearby).lower()
+        said = set(re.findall(r'[a-z]{3,}', text)) & cls._extract_content_tokens(text)
+        said -= cls._extract_content_tokens(" ".join([criterion_description, *matched_items])) | cls.LIST_PADDING_WORDS
+        return len(said) <= len(matched_items)
+
+    @staticmethod
+    def _requires_every_item(criterion_description: str) -> bool:
+        """True for "..., including A, B and C", which names what must be covered. "Such as A, B and C" and
+        "including any two of A, B and C" only give a choice, of which three are enough."""
+        intro = re.search(r'(?i)\b(such as|including|e\.g|for example|applications in|tasks in|examples in)\b\s*(\w*)',
+                          criterion_description)
+        return (bool(intro) and intro.group(1).lower() == "including" and not re.fullmatch(
+            r'(?i)any|some|at|either|examples?|\d+|one|two|three|four|five', intro.group(2)))
+
+    @staticmethod
+    def _mentions_item(item: str, text: str) -> bool:
+        """Whole-phrase match, so "wait" is not found inside "circular waiting"; a simple plural counts. The
+        lookarounds (rather than \\b) also work for items that end in a bracket, such as "O(n log n)"."""
+        item = item.lower().strip()
+        if item.endswith("y"):
+            phrase = re.escape(item[:-1]) + r'(?:y|ys|ies)'
+        else:
+            phrase = re.escape(item) + (r'(?:s|es)?' if item[-1:].isalpha() else '')
+        return bool(re.search(rf'(?<!\w){phrase}(?!\w)', text.lower()))
+
     @classmethod
     def _evaluate_enumeration_coverage(cls, items: List[str], student_text: str) -> Tuple[float, List[str], List[str]]:
         """
@@ -398,11 +455,9 @@ class PropositionsMixin:
 
         for i, it in enumerate(items):
             best_sim = float(sim_matrix[i].max())
-            it_lower = it.lower()
-            text_lower = student_text.lower()
 
-            # Whole-phrase match (so "wait" cannot match inside "circular wait") or high semantic embedding match
-            if re.search(r'\b' + re.escape(it_lower) + r'\b', text_lower) or best_sim >= 0.65:
+            # Whole-phrase match or high semantic embedding match
+            if cls._mentions_item(it, student_text) or best_sim >= 0.65:
                 matched.append(it)
             else:
                 missing.append(it)
