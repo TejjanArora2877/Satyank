@@ -248,11 +248,23 @@ def test_sideways_line_without_space_characters_past_the_page_edge_is_read_whole
     assert "".join(letters) == LONG_LINE.replace(" ", "")
 
 
-def test_text_below_or_sideways_beside_the_page_is_dropped():
+def test_sideways_words_with_positions_far_off_the_page_are_read():
+    """macOS stores such positions for many words when it recognises the text of a page scanned sideways."""
+    lines = [["A", "collision", "occurs", "when"], ["two", "different", "keys", "give"], ["the", "same", "table", "index"]]
+
+    def draw(page, write):
+        for i, words in enumerate(lines):
+            for k, word in enumerate(words):
+                away = {1: 9_000_000, 2: -9_000_000}.get(k, 0)
+                page.insert_text((500 - 20 * i + (300 if k == 3 else 0), 60 + 80 * k + away), word, fontsize=12, rotate=270)
+    text = _text(_pdf(draw))
+    assert sorted(text.split()) == sorted(w for words in lines for w in words)
+
+
+def test_text_below_the_page_is_dropped():
     def draw(page, write):
         page.insert_text((150, 200), "Hashing maps data to fixed-size values.", fontsize=11)
         page.insert_text((150, 820), "PRINTERSLUG below", fontsize=9)
-        page.insert_text((60, 400), "PRINTERSLUG sideways", fontsize=9, rotate=90)
     doc = fitz.open(stream=_pdf(draw), filetype="pdf")
     doc[0].set_mediabox(fitz.Rect(100, 62, 595, 842))
     assert _text(doc.tobytes()) == "Hashing maps data to fixed-size values."
@@ -309,6 +321,21 @@ def test_letter_spaced_page_is_not_split_into_letters(before):
     assert _text(_spaced(EXCEPTIONS, 1.6, before)).split() == (before + " " + EXCEPTIONS).split()
 
 
+def test_page_with_letter_gaps_close_to_the_tighter_word_gap_is_not_re_read():
+    """Some gaps are just over 1.5 pt and some just under, so words would be cut into pieces of several letters."""
+    font = fitz.Font("helv")
+
+    def draw(page, write):
+        x, y = 50, 100
+        for i, c in enumerate(EXCEPTIONS):
+            if c == " " and x > 450:
+                x, y = 50, y + 18
+                continue
+            write(x, y, c, 12)
+            x += font.text_length(c, 12) + (1.6 if i % 5 < 3 else 1.4)
+    assert _text(_pdf(draw)).split() == EXCEPTIONS.split()
+
+
 def test_run_together_page_with_many_one_letter_words_is_still_fixed():
     lines = ["let x be a node of a tree and let y be a child of x", "then a path from x to y has a length of one step",
              "and a tree with n nodes has a height of at most n"]
@@ -320,6 +347,57 @@ def test_run_together_page_with_many_one_letter_words_is_still_fixed():
                 write(x, 100 + 16 * i, word, 10)
                 x += fitz.Font("helv").text_length(word, 10) + 2.0
     assert _text(_pdf(draw)).split() == " ".join(lines).split()
+
+
+def _write_spaced(write, x, y, text, letter_gap, word_gap, size=10):
+    """Writes text without space characters, as LaTeX does."""
+    font = fitz.Font("helv")
+    for word in text.split():
+        for c in word:
+            write(x, y, c, size)
+            x += font.text_length(c, size) + letter_gap
+        x += word_gap - letter_gap
+
+
+CODE_LINES = ["def selection(items):", "for i in range ( 10 ) :", "result = [] ;", "return items"]
+
+
+def test_letter_spaced_code_below_run_together_prose_keeps_its_words():
+    """LaTeX's listings package sets code letter by letter; the prose around it needs the tighter gap."""
+    def draw(page, write):
+        for i, line in enumerate(TIGHT_LINES * 3):
+            _write_spaced(write, 50, 100 + 16 * i, line, 0, 2.0)
+        for i, line in enumerate(CODE_LINES):
+            _write_spaced(write, 50, 260 + 16 * i, line, 2.0, 8.0)
+    assert _text(_pdf(draw)).split() == " ".join(TIGHT_LINES * 3 + CODE_LINES).split()
+
+
+@pytest.mark.parametrize("formula", ["L = { a | n > 0 } and p ( x , 10 )", "S > S S , A > B C", "7 0 1 2 0 3 0 4", "Q 2. Queues (4 M)"])
+def test_single_characters_on_a_run_together_page_keep_their_spaces(formula):
+    """Variables, digits and marks stand alone in these lines; no word was cut up."""
+    def draw(page, write):
+        for i, line in enumerate(TIGHT_LINES + [formula]):
+            _write_spaced(write, 50, 100 + 16 * i, line, 0, 2.0)
+    assert _text(_pdf(draw)).split() == " ".join(TIGHT_LINES + [formula]).split()
+
+
+def test_lines_that_differ_only_in_their_spaces_keep_them():
+    rows = "0 0 1 0\n00 1 0\nno where\nnowhere"
+    assert TableLinearizer._rejoin_cut_words(rows, rows) == rows
+
+
+@pytest.mark.parametrize("marks, letter_gap", [(("6", "4"), 0), (("3.5", "10"), 2.0)])
+def test_letter_spaced_mark_table_is_read_on_a_run_together_page(marks, letter_gap):
+    def draw(page, write):
+        write(60, 60, "Question 1: Explain how a hash table handles collisions.")
+        for i, line in enumerate(TIGHT_LINES * 3):
+            _write_spaced(write, 60, 80 + 16 * i, line, 0, 2.0)
+        _grid(page, write, 60, 250, (120, 220, 80), [[""] * 3] + [row[:2] + [""] for row in RUBRIC[1:]])
+        for x, title in zip((65, 185, 405), RUBRIC[0]):
+            _write_spaced(write, x, 266, title, 2.0, 8.0)
+        for i, mark in enumerate(marks):
+            _write_spaced(write, 405, 290 + 24 * i, mark, letter_gap, 8.0)
+    assert _marks(_pdf(draw)) == [("Collision", float(marks[0])), ("Chaining", float(marks[1]))]
 
 
 @pytest.mark.parametrize("header, rows", [

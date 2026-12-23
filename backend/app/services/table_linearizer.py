@@ -67,6 +67,8 @@ class TableLinearizer:
     # Stands for a table cell that holds nothing but such glyphs (a tick, a cross)
     UNMAPPED_SYMBOL = "\u2022"
     _WORD_PATTERN = re.compile(r'[A-Za-z]+')
+    _WORD_OR_NUMBER_PATTERN = re.compile(r'[^\W_]+')
+    _NUMBER_PATTERN = re.compile(r'\d+(?:[.,]\d+)?')
     # An alphabetic run this long is almost always several words read without the spaces
     _RUN_TOGETHER_PATTERN = re.compile(r'[A-Za-z]{20,}')
     RUN_TOGETHER_MIN = 3
@@ -670,6 +672,87 @@ class TableLinearizer:
         return added_letters > 0 and added_letters * 2 >= len(after) - len(before)
 
     @classmethod
+    def _letters_cut_off(cls, word: str, pieces: str) -> int:
+        """
+        How many more letters of a word's split parts stand alone than in longer pieces: above 0
+        for "stack" read as "s t a c k", below 0 for "ofthe" read as "of the". One or two letters
+        alone, or digits, may be symbols that belong apart ("S S", "5 M", "7 0 1").
+        """
+        runs = iter(cls._WORD_OR_NUMBER_PATTERN.findall(pieces))
+        cut_off = 0
+        for run in cls._WORD_OR_NUMBER_PATTERN.findall(word):
+            parts = [next(runs)]
+            while sum(map(len, parts)) < len(run):
+                parts.append(next(runs))
+            if len(parts) > 1:
+                balance = sum(1 if len(p) == 1 else -len(p) for p in parts)
+                letters_alone = sum(len(p) == 1 and p.isalpha() for p in parts)
+                cut_off += balance if letters_alone >= 3 else min(balance, 0)
+        return cut_off
+
+    @classmethod
+    def _rejoin_cut_words(cls, default_text: str, tight_text: str) -> str:
+        """
+        The text read with the tighter word gap, but with the default reading where that gap
+        mostly cuts words into single letters, by line and then by word: letter-spaced headings
+        or program code can share a page with words that run together.
+        """
+        def squashed(line: str) -> str:
+            return "".join(line.split())
+
+        default_lines: Dict[str, List[str]] = {}
+        for line in default_text.split("\n"):
+            default_lines.setdefault(squashed(line), []).append(line)
+        lines = []
+        for line in tight_text.split("\n"):
+            same_line = default_lines.get(squashed(line))
+            default_line = same_line.pop(0) if same_line else line
+            words, start = [], 0  # (default reading, tight reading, letters cut off) of each word
+            for word in default_line.split():
+                # The same characters in the tight reading
+                end, n = start, 0
+                while n < len(word):
+                    n += not line[end].isspace()
+                    end += 1
+                pieces = line[start:end].strip()
+                words.append((word, pieces, cls._letters_cut_off(word, pieces)))
+                start = end
+            if sum(cut_off for _, _, cut_off in words) > 0:
+                lines.append(default_line)
+            else:
+                lines.append(" ".join(word if cut_off > 0 else pieces for word, pieces, cut_off in words))
+        return "\n".join(lines)
+
+    @classmethod
+    def _read_text(cls, region, text_kw: Dict[str, float]) -> str:
+        """Text of a page or a part of it, read with the settings chosen for the page."""
+        text = region.extract_text(**text_kw) or ""
+        return cls._rejoin_cut_words(region.extract_text() or "", text) if text_kw else text
+
+    @classmethod
+    def _read_cells(cls, table, table_settings: Optional[Dict[str, Any]], text_kw: Dict[str, float]) -> List[List[Optional[str]]]:
+        """Cells of a table, read with the text settings chosen for its page."""
+        def read(kw):
+            if table_settings:
+                try:
+                    cells = table.extract(table_settings=table_settings, **kw)
+                    if cells:
+                        return cells
+                except Exception:
+                    pass
+            return table.extract(**kw)
+
+        def choose(default: Optional[str], tight: Optional[str]) -> Optional[str]:
+            if not default or not tight or cls._NUMBER_PATTERN.fullmatch(default):
+                return default  # marks: "3.5" must not become "3 . 5"
+            return cls._rejoin_cut_words(default, tight)
+
+        cells = read(text_kw)
+        if not text_kw:
+            return cells
+        return [[choose(*pair) for pair in zip(*rows)] for rows in zip(read({}), cells)]
+
+    @classmethod
     def _page_text_settings(cls, page) -> Tuple[Dict[str, float], str]:
         """
         Text settings for one page and the page's text read with them. Pages read normally
@@ -683,7 +766,7 @@ class TableLinearizer:
             tight_text = page.extract_text(**tight) or ""
             if (cls._count_run_together(tight_text) <= default_count // 2
                     and not cls._splits_words_into_letters(default_text, tight_text)):
-                return tight, tight_text
+                return tight, cls._rejoin_cut_words(default_text, tight_text)
         return {}, default_text
 
     @classmethod
@@ -700,55 +783,59 @@ class TableLinearizer:
             return True
         return x1 > page_x0 and x0 < page_x1 and bottom > page_top and top < page_bottom
 
+    @staticmethod
+    def _is_sideways(char: Dict[str, Any]) -> bool:
+        """
+        Text set at a right angle to the page's lines. Where it seems to lie says little: macOS
+        stores positions far off the page for many words of a page that was scanned sideways.
+        """
+        a, b = char["matrix"][:2]
+        return abs(b) > abs(a)
+
     @classmethod
     def _without_text_off_page(cls, page):
         """
-        The page without lines of text printed wholly above or below it, such as a printer's slug
-        (for sideways text: wholly beside it). A line that runs past the end of the page is kept
-        whole, and so are ruled lines: a table wider than the page needs its outer border to
-        keep its last column.
+        The page without lines of text printed wholly above or below it, such as a printer's slug.
+        A line that runs past the end of the page is kept whole, and so are ruled lines (a table
+        wider than the page needs its outer border to keep its last column) and sideways text.
         """
-        x0, top, x1, bottom = page.bbox
+        x0, _, x1, _ = page.bbox
 
         def is_kept(obj) -> bool:
-            if obj["object_type"] != "char":
-                return True
-            if obj["upright"]:
-                return cls._touches_page(page, x0, obj["top"], x1, obj["bottom"])
-            return cls._touches_page(page, obj["x0"], top, obj["x1"], bottom)
+            return (obj["object_type"] != "char" or cls._is_sideways(obj)
+                    or cls._touches_page(page, x0, obj["top"], x1, obj["bottom"]))
 
         return page if all(map(is_kept, page.chars)) else page.filter(is_kept)
 
-    @staticmethod
-    def _without_text_beside_page(page):
+    @classmethod
+    def _without_text_beside_page(cls, page):
         """
-        For reading a page's lines: the page without the text past an end of its lines, if an
-        empty strip lies between that text and the page, like the gutter of a two-page spread.
-        A line that runs past the edge fills the strip, and then all text on that side stays.
-        Tables are read from the whole page, as their cells keep the columns apart.
+        For reading a page's lines: the page without the text left or right of it, if an empty
+        strip lies between that text and the page, like the gutter of a two-page spread. A line
+        that runs past the edge fills the strip, and then all text on that side stays, as does
+        sideways text. Tables are read from the whole page, as their cells keep the columns apart.
         """
         x0, top, x1, bottom = page.bbox
         if x1 <= x0 or bottom <= top:  # malformed page box
             return page
 
         def side_and_gap(char) -> Tuple[Optional[str], float]:
-            """The page edge that the character lies wholly past, and how far past it."""
-            start, end, low, high = ((char["x0"], char["x1"], x0, x1) if char["upright"]
-                                     else (char["top"], char["bottom"], top, bottom))
-            if end <= low:
-                return f"before {char['upright']}", low - end
-            if start >= high:
-                return f"after {char['upright']}", start - high
+            """The side of the page on which the character lies wholly, and how far away."""
+            if not cls._is_sideways(char):
+                if char["x1"] <= x0:
+                    return "left", x0 - char["x1"]
+                if char["x0"] >= x1:
+                    return "right", char["x0"] - x1
             return None, 0
 
-        past, reached = set(), set()
+        beside, reached = set(), set()
         for char in page.chars:
             side, gap = side_and_gap(char)
             if side:
-                past.add(side)
+                beside.add(side)
                 if gap <= 2 * char["size"]:  # wider than any space between two words
                     reached.add(side)
-        dropped = past - reached
+        dropped = beside - reached
         if not dropped:
             return page
         return page.filter(lambda obj: obj["object_type"] != "char" or side_and_gap(obj)[0] not in dropped)
@@ -813,22 +900,13 @@ class TableLinearizer:
             if t_top > last_bottom:
                 try:
                     crop = page.crop((box_x0, last_bottom, box_x1, t_top))
-                    txt = crop.extract_text(**text_kw) or ""
-                    txt = cls.normalize_pdf_text(txt)
+                    txt = cls.normalize_pdf_text(cls._read_text(crop, text_kw))
                     if txt.strip():
                         blocks.extend([{**b, "page": page_idx + 1} for b in cls._parse_text_blocks(txt.strip())])
                 except Exception:
                     pass
 
-            t_data = None
-            if active_settings:
-                try:
-                    t_data = t.extract(table_settings=active_settings, **text_kw)
-                except Exception:
-                    t_data = None
-            if not t_data:
-                t_data = t.extract(**text_kw)
-
+            t_data = cls._read_cells(t, active_settings, text_kw)
             if t_data and len(t_data) >= 1:
                 headers = [cls.clean_cell_text(c) for c in t_data[0]]
                 data_rows = [
@@ -847,8 +925,7 @@ class TableLinearizer:
         if last_bottom < box_bottom:
             try:
                 crop = page.crop((box_x0, last_bottom, box_x1, box_bottom))
-                txt = crop.extract_text(**text_kw) or ""
-                txt = cls.normalize_pdf_text(txt)
+                txt = cls.normalize_pdf_text(cls._read_text(crop, text_kw))
                 if txt.strip():
                     blocks.extend([{**b, "page": page_idx + 1} for b in cls._parse_text_blocks(txt.strip())])
             except Exception:

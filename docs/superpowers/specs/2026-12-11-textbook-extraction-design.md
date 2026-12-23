@@ -75,7 +75,8 @@ Other problems:
 
 ### A. Shared PDF extractor (`services/table_linearizer.py`). Applies to every PDF, but only takes effect where a problem is found.
 
-1. **No text from above or below the page.** Lines of text printed wholly above or below the page box are dropped (for sideways text: wholly beside it).
+1. **No text from above or below the page.** Lines of text printed wholly above or below the page box are dropped.
+   - Sideways text always stays, here and in the next points, as on `main`. Its stored position says little: when macOS recognises the text of a page that was scanned sideways, it stores positions far off the page for many words. *(Changed after review.)*
    - On normal PDFs nothing lies outside, so the output is identical.
    - A line that starts on the page and runs past its edge is kept whole, as on `main`. Ruled lines are kept too: a table wider than the page needs its outer border to keep its last column. *(Changed after review: the first version cropped the page to its box, which cut both.)*
    - Text past the left or right edge (the other half of a two-page spread) is dropped if an empty strip, two characters wide, separates it from the page. A line that runs past the edge fills that strip, and then all text on that side is kept. Ruled tables are read from the whole page, as their cells keep the columns apart. So a column without ruled lines that lies wholly past the page edge may not be read.
@@ -87,6 +88,7 @@ Other problems:
    - Keep the second version only if it has at most half as many such tokens.
    - Discard it if at least half of the words it adds are single letters: the page is letter-spaced and the tighter gap cuts its words up. On the textbook's 762 re-read pages the share is at most 0.23; on letter-spaced pages it is 0.44 or more. At a letter gap of exactly 1.5 pt only some letters split, the share can be lower and the page can still be cut up.
    - If kept, that page's table cells also use `x_tolerance=1.5` (`t.extract(x_tolerance=1.5, …)`).
+   - In a kept page or cell, a line whose split words are mostly cut into single letters ("stack" read as "s t a c k") keeps its default reading, and so does such a word in any other line. At least three letters of the word must stand alone, as fewer may be symbols ("S S", "5 M"). A table cell that holds only a number always keeps it ("3.5"). A row of three or more single letters less than 3 pt apart ("D B E A F C") can't be told from a cut word and is joined, as on `main`. Letter-spaced table headings or program code (LaTeX's `listings`) can share a page with prose that needs the tighter gap. *(Added after review.)*
    - Pages that pass the first check are untouched.
 3. **Font codes.** Replace `(cid:N)` with a space in `normalize_pdf_text` and `clean_cell_text`.
    - This affects only text that contains them. The code often stands for the font's space, so removing it would join the words around it.
@@ -140,7 +142,8 @@ Other problems:
 
 - Unit tests on small generated PDFs (with reportlab or pdfplumber test fixtures, whichever the suite already uses):
   - text drawn above or below the page is dropped; lines and tables running past its edge are kept;
-  - reversed page boxes, letter-spaced pages, unmapped spaces and unmapped symbols in tables;
+  - sideways words with positions off the page are kept;
+  - reversed page boxes, letter-spaced pages, letter-spaced words among run-together prose, unmapped spaces and unmapped symbols in tables;
   - tightly spaced text is spaced correctly;
   - a normal PDF's text is byte-identical before and after.
 - Preprocessor tests:
