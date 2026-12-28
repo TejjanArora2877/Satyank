@@ -1,5 +1,8 @@
 """Ollama calls for generation: answer paragraph, criterion JSON, LLM question splitting."""
 import json
+import time
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from threading import Thread
 from unittest.mock import patch
 
 import httpx
@@ -175,6 +178,47 @@ def test_llm_split_drops_lines_not_in_question():
     assert [p.lower().strip(" .") for p in parts] == ["explain how hashing works", "why collisions occur",
                                                        "describe chaining"]
     assert not any("heap" in p.lower() for p in parts)
+
+
+@pytest.fixture
+def slow_ollama(monkeypatch):
+    """A local server that answers a generation call after 0.4 s."""
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            self.rfile.read(int(self.headers["Content-Length"]))
+            time.sleep(0.4)
+            body = b'{"response": "A slow answer."}'
+            try:
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+            except OSError:
+                pass  # the caller gave up first
+
+        def log_message(self, *args):
+            pass
+
+    server = HTTPServer(("127.0.0.1", 0), Handler)
+    Thread(target=server.serve_forever, daemon=True).start()
+    monkeypatch.setattr(llm, "httpx", httpx)  # instead of the offline stand-in from conftest
+    monkeypatch.setattr(settings, "OLLAMA_BASE_URL", f"http://127.0.0.1:{server.server_port}")
+    yield
+    server.shutdown()
+    server.server_close()
+
+
+def test_a_short_feedback_limit_does_not_cut_generation_off(slow_ollama, monkeypatch):
+    # A .env copied from an older .env.example holds OLLAMA_TIMEOUT_SECONDS=15, too short for
+    # a slow machine to write an answer paragraph.
+    monkeypatch.setattr(settings, "OLLAMA_TIMEOUT_SECONDS", 0.05)
+    assert llm._generate("Explain hashing") == "A slow answer."
+
+
+def test_generation_stops_at_its_own_limit(slow_ollama, monkeypatch):
+    monkeypatch.setattr(settings, "OLLAMA_GENERATION_TIMEOUT_SECONDS", 0.05)
+    with pytest.raises(llm.GenerationTimeout):
+        llm._generate("Explain hashing")
 
 
 def test_timeout_raises_generation_timeout():

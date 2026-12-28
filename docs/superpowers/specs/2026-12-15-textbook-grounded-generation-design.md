@@ -138,7 +138,7 @@ Input: question text, question total marks, doc scope, and optionally the teache
   - 400 when `max_marks` is missing or ≤ 0.
   - 400 when no ready document is in scope ("Upload a textbook first").
   - 422 when every part is uncovered ("The selected textbooks don't cover this question").
-- Requests run in the worker threadpool (plain `def`). Each Ollama call uses `OLLAMA_TIMEOUT_SECONDS`; a timeout returns 504 for that question only.
+- Requests run in the worker threadpool (plain `def`). Each Ollama call uses `OLLAMA_GENERATION_TIMEOUT_SECONDS`; a timeout returns 504 for that question only.
 
 ### D. Persistence (migration 4)
 - `assessment_questions.generation TEXT NULL` holds JSON:

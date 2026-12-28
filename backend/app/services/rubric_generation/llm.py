@@ -63,7 +63,7 @@ def _generate(prompt: str, json_format: bool = False, max_tokens: Optional[int] 
     if max_tokens is not None:
         body["options"]["num_predict"] = max_tokens
     try:
-        with httpx.Client(timeout=settings.OLLAMA_TIMEOUT_SECONDS) as client:
+        with httpx.Client(timeout=settings.OLLAMA_GENERATION_TIMEOUT_SECONDS) as client:
             resp = client.post(f"{settings.OLLAMA_BASE_URL}/api/generate", json=body)
     except httpx.TimeoutException as e:
         raise GenerationTimeout(str(e) or "Ollama call timed out") from e
