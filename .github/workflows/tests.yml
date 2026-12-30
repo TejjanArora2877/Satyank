@@ -66,7 +66,7 @@ jobs:
     env:
       PIP_DISABLE_PIP_VERSION_CHECK: "1"
       CODE_RUNTIMES_DIR: ${{ github.workspace }}/.runtimes
-      CODE_WORK_DIR: ${{ runner.temp }}/satyank-coding
+      CODE_WORK_DIR: ${{ github.workspace }}/.coding-work
       # A missing sandbox or runtime fails the job instead of skipping the tests
       SATYANK_REQUIRE_SANDBOX: "1"
     steps:
