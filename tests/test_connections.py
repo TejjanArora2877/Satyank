@@ -702,3 +702,25 @@ def _sign_in_start(fake, provider):
     state = fake.remember_auth_url(url)["state"][0]
     fake.code_states["code-2"] = state
     return state
+
+
+def test_when_nothing_can_be_imported_the_reasons_are_shown(google, no_worker):
+    _sign_in(google, "classroom")
+    google.submissions = google.submissions[:2]
+    original = google.__call__
+
+    def drive_disabled(request):
+        if request.url.path.startswith("/drive/v3/"):
+            return _json({"error": {
+                "code": 403, "status": "PERMISSION_DENIED",
+                "message": "Google Drive API has not been used in project 123 before or it is disabled.",
+                "details": [{"reason": "SERVICE_DISABLED"}],
+            }}, 403)
+        return original(request)
+
+    connector_http.set_transport(httpx.MockTransport(drive_disabled))
+    res = _import("classroom", _assessment(), "c1", "w1")
+    assert res.status_code == 400
+    detail = res.json()["detail"]
+    assert detail.startswith("None of the turned-in answers could be imported. Asha Rao:")
+    assert "The Google Drive API is turned off in this app's Google Cloud project" in detail

@@ -53,6 +53,16 @@ def _safe_filename(student_name: str, used: Set[str], ext: str) -> str:
     return name
 
 
+def _nothing_imported(notes: List[ImportNote], shown: int = 3) -> str:
+    """The error when no answer could be imported, with the reasons (they would be lost otherwise)."""
+    message = "None of the turned-in answers could be imported."
+    if notes:
+        reasons = " ".join(f"{n.student}: {n.reason}" for n in notes[:shown])
+        more = f" (and {len(notes) - shown} more)" if len(notes) > shown else ""
+        message += f" {reasons}{more}"
+    return message
+
+
 def _sentence(text: str) -> str:
     text = text.strip() or "no file could be downloaded"
     return text[0].upper() + text[1:] + ("" if text.endswith(".") else ".")
@@ -117,6 +127,7 @@ def _download_submission(
             reasons.append(str(e))
             continue
         except ConnectorAPIError as e:
+            logger.warning(f"{connector.provider}: attachment of submission {sub.submission_id} not downloaded: {e}")
             reasons.append(f"“{f.name}” couldn't be downloaded: {e}")
             continue
         used += os.path.getsize(path)
@@ -199,7 +210,7 @@ def import_submissions(provider: str, req: ImportSubmissionsRequest, assessment:
                 notes.append(ImportNote(student=sub.student_name, reason="Left out: " + "; ".join(reasons) + "."))
 
         if not files:
-            raise UserFacingError("None of the turned-in answers had a PDF, Word or text file to grade.")
+            raise UserFacingError(_nothing_imported(notes))
     except BaseException:
         shutil.rmtree(temp_dir, ignore_errors=True)
         raise

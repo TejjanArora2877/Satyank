@@ -326,6 +326,18 @@ class BaseConnector:
         except ValueError:
             pass
         detail = " ".join(detail.split())[:300]
+        body = res.text
+        if res.status_code == 403 and any(
+            marker in body for marker in ("SERVICE_DISABLED", "accessNotConfigured", "has not been used in project")
+        ):
+            # The app's own cloud project is missing an API: a setup problem, not the school's
+            api = "an API Satyank needs"
+            for name in ("Google Drive API", "Google Classroom API"):
+                if name in body:
+                    api = f"the {name}"
+            return (f"{api[0].upper()}{api[1:]} is turned off in this app's Google Cloud project. "
+                    f"Whoever set up the app ID needs to enable it in the Google Cloud console "
+                    f"(APIs & Services → Library), wait a few minutes and try again.")
         if res.status_code == 403:
             hint = (f"{self.vendor} refused access. Your school may need to allow Satyank, "
                     f"or this account may not teach this class.")
