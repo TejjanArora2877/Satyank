@@ -1,0 +1,154 @@
+{
+  "_comment": "Pinned language runtimes for the code judge. Installed with `python -m backend.manage runtimes install`; every archive is checked against its sha256 before it is unpacked. Platforms: windows|linux|macos - x64|arm64, or 'any'. On Linux and macOS C and C++ use the system compiler (gcc, or Apple clang), which the judge checks and records.",
+  "version": 1,
+  "runtimes": {
+    "gcc": {
+      "title": "GCC (WinLibs, UCRT)",
+      "version": "16.2.0",
+      "platforms": {
+        "windows-x64": {
+          "file": "winlibs-x86_64-posix-seh-gcc-16.2.0-mingw-w64ucrt-14.0.0-r3.zip",
+          "url": "https://github.com/brechtsanders/winlibs_mingw/releases/download/16.2.0posix-23.1.3-14.0.0-ucrt-r3/winlibs-x86_64-posix-seh-gcc-16.2.0-mingw-w64ucrt-14.0.0-r3.zip",
+          "sha256": "3c69305081e4a647144339a936244fcf7d3d9e558319e1ad7be2cd2886d4b6a1",
+          "size": 276414382
+        }
+      }
+    },
+    "jdk": {
+      "title": "Java (Eclipse Temurin JDK 21)",
+      "version": "21.0.13.1+2",
+      "platforms": {
+        "windows-x64": {
+          "file": "OpenJDK21U-jdk_x64_windows_hotspot_21.0.13.1_2.zip",
+          "url": "https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.13.1%2B2/OpenJDK21U-jdk_x64_windows_hotspot_21.0.13.1_2.zip",
+          "sha256": "bbebea1469996b276683c9299c227b294f85c847039c82633218186a4ad4fbf2",
+          "size": 205447663
+        },
+        "windows-arm64": {
+          "version": "21.0.12.1+1",
+          "file": "OpenJDK21U-jdk_aarch64_windows_hotspot_21.0.12.1_1.zip",
+          "url": "https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.12.1%2B1/OpenJDK21U-jdk_aarch64_windows_hotspot_21.0.12.1_1.zip",
+          "sha256": "ccf2e51f527d542a70ba5794a600d3aac04b4e967950e227834c7566cb1bec7b",
+          "size": 192680862
+        },
+        "linux-x64": {
+          "file": "OpenJDK21U-jdk_x64_linux_hotspot_21.0.13.1_2.tar.gz",
+          "url": "https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.13.1%2B2/OpenJDK21U-jdk_x64_linux_hotspot_21.0.13.1_2.tar.gz",
+          "sha256": "bb8a93f9ae6e7a693b2b721e85dbeff26ae1a77447985a8d7afcdd9c7cf6222e",
+          "size": 207869899
+        },
+        "linux-arm64": {
+          "file": "OpenJDK21U-jdk_aarch64_linux_hotspot_21.0.13.1_2.tar.gz",
+          "url": "https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.13.1%2B2/OpenJDK21U-jdk_aarch64_linux_hotspot_21.0.13.1_2.tar.gz",
+          "sha256": "8c72816a6b308842d5ed1f13e5826b69c567da4784f7238d7e800efa71fe54b1",
+          "size": 206031041
+        },
+        "macos-x64": {
+          "file": "OpenJDK21U-jdk_x64_mac_hotspot_21.0.13.1_2.tar.gz",
+          "url": "https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.13.1%2B2/OpenJDK21U-jdk_x64_mac_hotspot_21.0.13.1_2.tar.gz",
+          "sha256": "1b5eff1741bb83d32e2e19aade71452bb42e40f047c01d3e178d438304c9a26d",
+          "size": 193986883,
+          "home": "Contents/Home"
+        },
+        "macos-arm64": {
+          "file": "OpenJDK21U-jdk_aarch64_mac_hotspot_21.0.13.1_2.tar.gz",
+          "url": "https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.13.1%2B2/OpenJDK21U-jdk_aarch64_mac_hotspot_21.0.13.1_2.tar.gz",
+          "sha256": "48067f2b7c958ed104a9d8a5749be7d25220b0a356b4d2d1bcfaab3e16ad0b14",
+          "size": 199772678,
+          "home": "Contents/Home"
+        }
+      }
+    },
+    "python": {
+      "title": "Python 3.13 (python-build-standalone)",
+      "version": "3.13.18",
+      "platforms": {
+        "windows-x64": {
+          "file": "cpython-3.13.18+20261215-x86_64-pc-windows-msvc-install_only_stripped.tar.gz",
+          "url": "https://github.com/astral-sh/python-build-standalone/releases/download/20261215/cpython-3.13.18%2B20261215-x86_64-pc-windows-msvc-install_only_stripped.tar.gz",
+          "sha256": "8eeb270d51cc9cd544cb6c314719f170b251859b61016ec7915494d016ef5932",
+          "size": 22419587
+        },
+        "windows-arm64": {
+          "file": "cpython-3.13.18+20261215-aarch64-pc-windows-msvc-install_only_stripped.tar.gz",
+          "url": "https://github.com/astral-sh/python-build-standalone/releases/download/20261215/cpython-3.13.18%2B20261215-aarch64-pc-windows-msvc-install_only_stripped.tar.gz",
+          "sha256": "5c4f730b340221d5513ca9f6490d85e987b7ea295287534bd03a5b4712e0b6db",
+          "size": 21409127
+        },
+        "linux-x64": {
+          "file": "cpython-3.13.18+20261215-x86_64-unknown-linux-gnu-install_only_stripped.tar.gz",
+          "url": "https://github.com/astral-sh/python-build-standalone/releases/download/20261215/cpython-3.13.18%2B20261215-x86_64-unknown-linux-gnu-install_only_stripped.tar.gz",
+          "sha256": "ff74eb4cbfedf13968cb04545b4626bbcd1c05bf976f7dbaa625cb5143ef44b7",
+          "size": 31647691
+        },
+        "linux-arm64": {
+          "file": "cpython-3.13.18+20261215-aarch64-unknown-linux-gnu-install_only_stripped.tar.gz",
+          "url": "https://github.com/astral-sh/python-build-standalone/releases/download/20261215/cpython-3.13.18%2B20261215-aarch64-unknown-linux-gnu-install_only_stripped.tar.gz",
+          "sha256": "6ba18019c976442543df14609e3c8d32943a85dff417900cea3fc9290a61748d",
+          "size": 27388148
+        },
+        "macos-x64": {
+          "file": "cpython-3.13.18+20261215-x86_64-apple-darwin-install_only_stripped.tar.gz",
+          "url": "https://github.com/astral-sh/python-build-standalone/releases/download/20261215/cpython-3.13.18%2B20261215-x86_64-apple-darwin-install_only_stripped.tar.gz",
+          "sha256": "f42a1c210e73a27dcbecb5bafc0ef6733b5d9f2606c73fc714ecef3e3428cfc0",
+          "size": 22515558
+        },
+        "macos-arm64": {
+          "file": "cpython-3.13.18+20261215-aarch64-apple-darwin-install_only_stripped.tar.gz",
+          "url": "https://github.com/astral-sh/python-build-standalone/releases/download/20261215/cpython-3.13.18%2B20261215-aarch64-apple-darwin-install_only_stripped.tar.gz",
+          "sha256": "d48c41b0e03bb060c3a87e18b00e4b1947671fb0286fa6c9066e1637f40c82c8",
+          "size": 22986874
+        }
+      }
+    },
+    "node": {
+      "title": "Node.js 22 LTS",
+      "version": "22.24.0",
+      "platforms": {
+        "windows-x64": {
+          "file": "node-v22.24.0-win-x64.zip",
+          "url": "https://nodejs.org/dist/v22.24.0/node-v22.24.0-win-x64.zip",
+          "sha256": "4263b6f719b291ceec663d4416100e745429f3981e76eb97d362409e635e3366"
+        },
+        "windows-arm64": {
+          "file": "node-v22.24.0-win-arm64.zip",
+          "url": "https://nodejs.org/dist/v22.24.0/node-v22.24.0-win-arm64.zip",
+          "sha256": "05f458a6f16a9f035b1ee8e007416892b081fc3e3ce89f8f60feba99a8efae61"
+        },
+        "linux-x64": {
+          "file": "node-v22.24.0-linux-x64.tar.xz",
+          "url": "https://nodejs.org/dist/v22.24.0/node-v22.24.0-linux-x64.tar.xz",
+          "sha256": "d97f6cf3dcda8aac8401ffc168b0e6b6debb387a10816752e40e4bc88de33fa2"
+        },
+        "linux-arm64": {
+          "file": "node-v22.24.0-linux-arm64.tar.xz",
+          "url": "https://nodejs.org/dist/v22.24.0/node-v22.24.0-linux-arm64.tar.xz",
+          "sha256": "2c80687029b236cb3db838be270e061391b6cee0bf32ac9aa303a3f15c405152"
+        },
+        "macos-x64": {
+          "file": "node-v22.24.0-darwin-x64.tar.gz",
+          "url": "https://nodejs.org/dist/v22.24.0/node-v22.24.0-darwin-x64.tar.gz",
+          "sha256": "c31d8e8e0312aa534472f9bbc08745cc00df11ec32038a29a52c34a486478741"
+        },
+        "macos-arm64": {
+          "file": "node-v22.24.0-darwin-arm64.tar.gz",
+          "url": "https://nodejs.org/dist/v22.24.0/node-v22.24.0-darwin-arm64.tar.gz",
+          "sha256": "3c50870c74752340f1413be9b5005f1b1d71dbbe8e1a890a9425568614a75b5b"
+        }
+      }
+    },
+    "typescript": {
+      "title": "TypeScript compiler",
+      "version": "5.9.3",
+      "requires": ["node"],
+      "platforms": {
+        "any": {
+          "file": "typescript-5.9.3.tgz",
+          "url": "https://registry.npmjs.org/typescript/-/typescript-5.9.3.tgz",
+          "sha256": "10e108c9cf7d5f2879053dff18515fb405abf2ccef63eaaf017d9c571687a1d3",
+          "size": 4377468
+        }
+      }
+    }
+  }
+}

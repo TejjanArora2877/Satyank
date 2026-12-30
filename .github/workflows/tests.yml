@@ -54,6 +54,55 @@ jobs:
       - name: Tests
         run: pytest -q -p no:cacheprovider --timeout=900
 
+  # The code judge in each OS's real sandbox: AppContainer + Job Objects (Windows),
+  # bubblewrap (Linux), Seatbelt (macOS). Needs only the settings package, not the models.
+  code-judge:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    env:
+      PIP_DISABLE_PIP_VERSION_CHECK: "1"
+      CODE_RUNTIMES_DIR: ${{ github.workspace }}/.runtimes
+      CODE_WORK_DIR: ${{ runner.temp }}/satyank-coding
+      # A missing sandbox or runtime fails the job instead of skipping the tests
+      SATYANK_REQUIRE_SANDBOX: "1"
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+
+      - name: Install test dependencies
+        run: pip install "pydantic>=2.8.0" "pydantic-settings>=2.4.0" "pytest>=8.0.0" "pytest-asyncio>=0.23.0" "pytest-timeout>=2.3.0"
+
+      # bubblewrap for the sandbox, GCC (with static libc) for C and C++. Ubuntu 24.04 blocks
+      # unprivileged user namespaces through AppArmor by default; bubblewrap needs them.
+      - name: Install bubblewrap and GCC (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y bubblewrap build-essential
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+
+      - name: Cache language runtimes
+        uses: actions/cache@v6
+        with:
+          path: .runtimes
+          key: runtimes-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('backend/app/services/coding/runtimes.lock.json') }}
+
+      - name: Install language runtimes
+        run: python -m backend.manage runtimes install
+
+      - name: Sandbox self-test
+        run: python -m backend.manage sandbox-selftest
+
+      - name: Code judge tests
+        run: pytest tests/coding --confcutdir=tests/coding -q -p no:cacheprovider --timeout=900
+
   frontend:
     runs-on: ubuntu-latest
     timeout-minutes: 15

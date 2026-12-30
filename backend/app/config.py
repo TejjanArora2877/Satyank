@@ -1,4 +1,5 @@
 from pathlib import Path
+from typing import List, Literal
 from pydantic import field_validator
 from pydantic_settings import BaseSettings
 
@@ -69,7 +70,54 @@ class Settings(BaseSettings):
     # Seconds to wait for Google / Microsoft before giving up on a request
     CONNECTOR_TIMEOUT_SECONDS: float = 60.0
 
-    @field_validator("DATA_DIR", "SQLITE_DB_PATH", "CHROMA_PERSIST_DIR", "BM25_PERSIST_DIR", "UPLOADS_DIR", mode="after")
+    # ─── Deployment ──────────────────────────────────────────────────────────────
+    # "individual": the teacher's laptop does all the processing (the desktop app; it can
+    # host its own class on the lab network). "enterprise": a school, college or company
+    # server does all the processing, and browsers and desktop apps are only its clients.
+    SATYANK_MODE: Literal["individual", "enterprise"] = "individual"
+    # Enterprise: the address people use to reach the server (sign-in redirects, links)
+    PUBLIC_BASE_URL: str = ""
+    # Host names the server answers to (blocks DNS rebinding); empty = loopback names only
+    ALLOWED_HOSTS: List[str] = []
+    TLS_CERT_FILE: str = ""
+    TLS_KEY_FILE: str = ""
+    BEHIND_PROXY: bool = False
+    ALLOW_INSECURE_HTTP: bool = False
+    # Individual: the lab-network listener that "Host a classroom" opens for students
+    CLASSROOM_PORT: int = 8443
+    CLASSROOM_TLS: bool = True
+
+    # ─── Accounts ────────────────────────────────────────────────────────────────
+    SESSION_IDLE_HOURS: float = 12
+    SESSION_MAX_DAYS: float = 14
+    LOGIN_MAX_FAILURES: int = 8
+    LOGIN_LOCKOUT_MINUTES: float = 15
+    # Organization sign-in (Enterprise only): an OAuth "Web application" client each
+    GOOGLE_SIGNIN_CLIENT_ID: str = ""
+    GOOGLE_SIGNIN_CLIENT_SECRET: str = ""
+    GOOGLE_SIGNIN_DOMAIN: str = ""      # accounts must belong to this Google Workspace domain
+    MICROSOFT_SIGNIN_CLIENT_ID: str = ""
+    MICROSOFT_SIGNIN_CLIENT_SECRET: str = ""
+    MICROSOFT_SIGNIN_TENANT: str = ""   # the organization's tenant ID or domain
+
+    # ─── Code module (judging student programs) ─────────────────────────────────
+    CODING_ENABLED: bool = True
+    # Pinned compilers and runtimes that Satyank manages (python -m backend.manage runtimes)
+    CODE_RUNTIMES_DIR: Path = BASE_DIR / "backend" / "data" / "runtimes"
+    # Problems and their tests, run folders and the compile cache
+    CODE_WORK_DIR: Path = BASE_DIR / "backend" / "data" / "coding"
+    # Judge workers running programs at the same time (0 = about half the CPU cores)
+    CODE_JUDGE_WORKERS: int = 0
+    CODE_PIN_WORKERS_TO_CORES: bool = True
+    CODE_DEFAULT_TIME_LIMIT_MS: int = 2000
+    CODE_DEFAULT_MEMORY_MB: int = 256
+    CODE_MAX_SOURCE_KB: int = 256
+    CODE_MAX_OUTPUT_MB: float = 16
+    CODE_COMPILE_TIMEOUT_S: float = 30
+    CODE_RUNS_PER_MINUTE: int = 12
+
+    @field_validator("DATA_DIR", "SQLITE_DB_PATH", "CHROMA_PERSIST_DIR", "BM25_PERSIST_DIR", "UPLOADS_DIR",
+                     "CODE_RUNTIMES_DIR", "CODE_WORK_DIR", mode="after")
     @classmethod
     def enforce_project_rooted_paths(cls, v: Path) -> Path:
         """Ensures storage paths are always absolute and rooted at the project directory."""
@@ -86,5 +134,6 @@ class Settings(BaseSettings):
 settings = Settings()
 
 # Ensure directories exist
-for path in [settings.DATA_DIR, settings.CHROMA_PERSIST_DIR, settings.BM25_PERSIST_DIR, settings.UPLOADS_DIR]:
+for path in [settings.DATA_DIR, settings.CHROMA_PERSIST_DIR, settings.BM25_PERSIST_DIR, settings.UPLOADS_DIR,
+             settings.CODE_RUNTIMES_DIR, settings.CODE_WORK_DIR]:
     path.mkdir(parents=True, exist_ok=True)

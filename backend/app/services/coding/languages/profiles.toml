@@ -1,0 +1,122 @@
+# How the judge compiles and runs each language.
+#
+# Placeholders, filled in by registry.py:
+#   {bin:R}    the folder holding runtime R's programs (pinned build, or the system compiler
+#              on Linux/macOS for gcc)
+#   {home:R}   runtime R's root folder
+#   {exe}      ".exe" on Windows, "" elsewhere
+#   {src}      the source file name (main.cpp, or Solution.java after class detection)
+#   {class}    Java: the class whose main() runs
+#   {mem}      the problem's memory limit in MB
+#   {stack}    stack size in bytes for native programs (256 MB)
+#   {build}    the folder the source was compiled in (read-only while tests run; each test
+#              runs in a fresh, empty working folder)
+#
+# time_factor multiplies the problem's base time limit (set for C/C++); the measured CPU time
+# of an empty program in that language is added on top (calibration), so start-up time is
+# never charged to the student. memory_extra_mb is added to the sandbox's memory cap for
+# runtimes whose own heap limit ({mem}) catches the student's allocations first (JVM, V8);
+# their own overhead is not charged.
+#
+# Per-OS sections ([languages.X.windows], .linux, .macos) replace the keys they set.
+
+[languages.c]
+name = "C (GCC, C17)"
+family = "c"
+extensions = [".c"]
+source = "main.c"
+runtimes = ["gcc"]
+compile = ["{bin:gcc}/gcc{exe}", "-O2", "-std=gnu17", "-static", "-DONLINE_JUDGE", "-pipe",
+           "-Wl,--stack,{stack}", "-o", "main{exe}", "{src}", "-lm"]
+run = ["{build}/main{exe}"]
+time_factor = 1.0
+editor = "cpp"
+
+[languages.c.macos]
+name = "C (Apple clang, C17)"
+compile = ["{bin:gcc}/clang", "-O2", "-std=gnu17", "-DONLINE_JUDGE", "-Wl,-stack_size,0x10000000",
+           "-o", "main", "{src}", "-lm"]
+
+[languages.c.linux]
+# Linux sets the stack with RLIMIT_STACK instead
+compile = ["{bin:gcc}/gcc", "-O2", "-std=gnu17", "-static", "-DONLINE_JUDGE", "-pipe",
+           "-o", "main", "{src}", "-lm"]
+
+[languages.cpp]
+name = "C++ 20 (GCC)"
+family = "cpp"
+extensions = [".cpp", ".cc", ".cxx", ".c++"]
+source = "main.cpp"
+runtimes = ["gcc"]
+compile = ["{bin:gcc}/g++{exe}", "-O2", "-std=gnu++20", "-static", "-DONLINE_JUDGE", "-pipe",
+           "-Wl,--stack,{stack}", "-o", "main{exe}", "{src}"]
+run = ["{build}/main{exe}"]
+time_factor = 1.0
+editor = "cpp"
+
+[languages.cpp.macos]
+name = "C++ 20 (Apple clang)"
+compile = ["{bin:gcc}/clang++", "-O2", "-std=gnu++20", "-DONLINE_JUDGE", "-I.",
+           "-Wl,-stack_size,0x10000000", "-o", "main", "{src}"]
+
+[languages.cpp.linux]
+compile = ["{bin:gcc}/g++", "-O2", "-std=gnu++20", "-static", "-DONLINE_JUDGE", "-pipe",
+           "-o", "main", "{src}"]
+
+[languages.java]
+name = "Java 21"
+family = "java"
+extensions = [".java"]
+source = "Main.java"
+runtimes = ["jdk"]
+compile = ["{bin:jdk}/javac{exe}", "-J-Xmx512m", "-J-XX:+UseSerialGC", "-J-XX:-UsePerfData",
+           "-encoding", "UTF-8", "-nowarn", "-d", ".", "{src}"]
+run = ["{bin:jdk}/java{exe}", "-Xmx{mem}m", "-Xms32m", "-Xss64m", "-XX:+UseSerialGC", "-XX:ActiveProcessorCount=1",
+       "-XX:TieredStopAtLevel=4", "-XX:-UsePerfData", "-Xshare:auto", "-Dfile.encoding=UTF-8",
+       "-Dstdout.encoding=UTF-8", "-Dstderr.encoding=UTF-8", "-Duser.timezone=UTC", "-cp", "{build}", "{class}"]
+time_factor = 2.0
+memory_extra_mb = 256
+compile_memory_mb = 1536
+editor = "java"
+
+[languages.python]
+name = "Python 3.13"
+family = "python"
+extensions = [".py"]
+source = "main.py"
+runtimes = ["python"]
+# No compile step; this only reports syntax errors as a compile error with the right line
+check = ["{bin:python}/python{pyexe}", "-B", "-s", "-P", "-X", "utf8", "check_syntax.py", "{src}"]
+run = ["{bin:python}/python{pyexe}", "-B", "-s", "-P", "-X", "utf8", "{build}/{src}"]
+env = { PYTHONHASHSEED = "0", PYTHONIOENCODING = "utf-8", PYTHONNOUSERSITE = "1" }
+time_factor = 5.0
+editor = "python"
+
+[languages.javascript]
+name = "JavaScript (Node.js 22)"
+family = "javascript"
+extensions = [".js", ".mjs", ".cjs"]
+source = "main.js"
+runtimes = ["node"]
+check = ["{bin:node}/node{exe}", "--preserve-symlinks", "--preserve-symlinks-main", "--check", "{src}"]
+run = ["{bin:node}/node{exe}", "--preserve-symlinks", "--preserve-symlinks-main",
+       "--max-old-space-size={mem}", "--stack-size=65500", "{build}/{src}"]
+time_factor = 3.0
+memory_extra_mb = 256
+editor = "javascript"
+
+[languages.typescript]
+name = "TypeScript 5.9 (Node.js 22)"
+family = "typescript"
+extensions = [".ts"]
+source = "main.ts"
+runtimes = ["node", "typescript"]
+compile = ["{bin:node}/node{exe}", "--preserve-symlinks", "--preserve-symlinks-main", "--max-old-space-size=1024",
+           "{home:typescript}/lib/tsc.js", "--target", "es2022", "--module", "commonjs", "--lib", "es2022",
+           "--skipLibCheck", "--pretty", "false", "--outDir", "out", "{src}", "node-globals.d.ts"]
+run = ["{bin:node}/node{exe}", "--preserve-symlinks", "--preserve-symlinks-main",
+       "--max-old-space-size={mem}", "--stack-size=65500", "{build}/out/main.js"]
+time_factor = 3.0
+memory_extra_mb = 256
+compile_memory_mb = 1536
+editor = "typescript"

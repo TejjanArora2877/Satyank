@@ -1,0 +1,358 @@
+"""
+Language profiles (profiles.toml) resolved for this computer.
+
+A profile becomes usable when every runtime it needs is installed: the pinned builds from
+toolchains.py, or on Linux/macOS the system C/C++ compiler, whose version is checked here.
+"""
+from __future__ import annotations
+
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tomllib
+from dataclasses import dataclass, field
+from functools import lru_cache
+from pathlib import Path
+from typing import Dict, List, Optional, Tuple
+
+from .. import toolchains
+
+PROFILES_FILE = Path(__file__).with_name("profiles.toml")
+INCLUDE_DIR = Path(__file__).with_name("include")   # headers copied next to C/C++ sources
+NATIVE_STACK_BYTES = 256 * 1024 * 1024
+MIN_SYSTEM_GCC = 12
+MIN_APPLE_CLANG = 15
+
+OS_KEY = {"win32": "windows", "darwin": "macos"}.get(sys.platform, "linux")
+EXE = ".exe" if OS_KEY == "windows" else ""
+
+
+class LanguageUnavailable(Exception):
+    """The language can't be used here; the message says why (shown to teachers and admins)."""
+
+
+@dataclass
+class Language:
+    id: str
+    name: str
+    family: str
+    extensions: List[str]
+    source: str
+    runtimes: List[str]
+    run: List[str]
+    compile: Optional[List[str]] = None
+    check: Optional[List[str]] = None
+    env: Dict[str, str] = field(default_factory=dict)
+    time_factor: float = 1.0
+    memory_extra_mb: int = 0
+    compile_memory_mb: int = 1024
+    editor: str = ""
+
+    @property
+    def compiled(self) -> bool:
+        return self.compile is not None
+
+
+@lru_cache(maxsize=1)
+def _raw_profiles() -> Dict[str, dict]:
+    with open(PROFILES_FILE, "rb") as fh:
+        data = tomllib.load(fh)
+    merged = {}
+    for lang_id, spec in data["languages"].items():
+        base = {k: v for k, v in spec.items() if k not in ("windows", "linux", "macos")}
+        base.update(spec.get(OS_KEY, {}))
+        merged[lang_id] = base
+    return merged
+
+
+def all_languages() -> Dict[str, Language]:
+    return {lang_id: Language(id=lang_id, **spec) for lang_id, spec in _raw_profiles().items()}
+
+
+def get(lang_id: str) -> Language:
+    langs = all_languages()
+    if lang_id not in langs:
+        raise LanguageUnavailable(f"Unknown language {lang_id!r}.")
+    return langs[lang_id]
+
+
+def for_extension(filename: str) -> Optional[Language]:
+    ext = os.path.splitext(filename)[1].lower()
+    for lang in all_languages().values():
+        if ext in lang.extensions:
+            return lang
+    return None
+
+
+# ---------------------------------------------------------------------------
+# Runtimes
+
+def _version_tuple(text: str) -> Tuple[int, ...]:
+    m = re.search(r"(\d+)\.(\d+)(?:\.(\d+))?", text)
+    return tuple(int(x) for x in m.groups() if x) if m else ()
+
+
+@lru_cache(maxsize=None)
+def _system_compiler() -> Tuple[Path, str]:
+    """(bin folder, version) of the system C/C++ compiler on Linux/macOS."""
+    if OS_KEY == "macos":
+        # /usr/bin/clang++ is an xcrun shim that writes caches outside the sandbox: use the
+        # real compiler it points to (SDKROOT, see environment(), tells it where the SDK is)
+        try:
+            clang = subprocess.run(["/usr/bin/xcrun", "--find", "clang++"], capture_output=True, text=True,
+                                   timeout=60).stdout.strip()
+        except (OSError, subprocess.SubprocessError):
+            clang = ""
+        if not clang or not os.path.exists(clang):
+            raise LanguageUnavailable("C and C++ need Apple's command line tools: run `xcode-select --install`.")
+        out = subprocess.run([clang, "--version"], capture_output=True, text=True, timeout=30).stdout
+        if "Apple clang" not in out:
+            raise LanguageUnavailable(f"/usr/bin/clang++ is not Apple clang: {out.splitlines()[:1]}")
+        ver = _version_tuple(out)
+        if not ver or ver[0] < MIN_APPLE_CLANG:
+            raise LanguageUnavailable(f"Apple clang {MIN_APPLE_CLANG} or later is needed (found {out.splitlines()[0]}).")
+        return Path(clang).parent, out.splitlines()[0].strip()
+    gpp = shutil.which("g++", path="/usr/bin:/usr/local/bin")
+    gcc = shutil.which("gcc", path="/usr/bin:/usr/local/bin")
+    if not gpp or not gcc or Path(gpp).parent != Path(gcc).parent:
+        raise LanguageUnavailable("C and C++ need GCC: install build-essential (Debian/Ubuntu) or gcc-c++ and glibc-static.")
+    out = subprocess.run([gpp, "-dumpfullversion"], capture_output=True, text=True, timeout=30).stdout.strip()
+    ver = _version_tuple(out)
+    if not ver or ver[0] < MIN_SYSTEM_GCC:
+        raise LanguageUnavailable(f"GCC {MIN_SYSTEM_GCC} or later is needed (found {out or 'unknown'}).")
+    return Path(gpp).parent, f"gcc {out}"
+
+
+@lru_cache(maxsize=None)
+def _macos_sdk() -> str:
+    try:
+        return subprocess.run(["/usr/bin/xcrun", "--show-sdk-path"], capture_output=True, text=True,
+                              timeout=60).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        return ""
+
+
+def runtime_bin(name: str) -> Path:
+    """Folder holding runtime `name`'s programs."""
+    if name == "gcc" and OS_KEY != "windows":
+        return _system_compiler()[0]
+    home = toolchains.runtime_home(name)
+    if home is None:
+        art = toolchains.artifact(name)
+        if art is None:
+            raise LanguageUnavailable(f"{name} is not available on {toolchains.platform_key()}.")
+        raise LanguageUnavailable(
+            f"{art.title} is not installed. Run `python -m backend.manage runtimes install {name}`."
+        )
+    if name in ("python", "node") and OS_KEY == "windows":
+        return home  # python.exe / node.exe sit at the top of the Windows builds
+    return home / "bin"
+
+
+def runtime_home(name: str) -> Path:
+    if name == "gcc" and OS_KEY != "windows":
+        return _system_compiler()[0].parent
+    runtime_bin(name)  # raises a helpful error when missing
+    return toolchains.runtime_home(name)
+
+
+def runtime_version(name: str) -> str:
+    if name == "gcc" and OS_KEY != "windows":
+        return _system_compiler()[1]
+    art = toolchains.artifact(name)
+    return f"{name} {art.version}" if art else name
+
+
+def readable_dirs(lang: Language) -> List[str]:
+    """Folders the sandbox must let the program read and execute."""
+    dirs = []
+    for name in lang.runtimes:
+        if name == "gcc" and OS_KEY != "windows":
+            continue  # system folders are readable in the Linux/macOS sandboxes already
+        dirs.append(str(runtime_home(name)))
+    return dirs
+
+
+def availability(lang: Language) -> Optional[str]:
+    """None if the language can be used here, otherwise why not."""
+    try:
+        for name in lang.runtimes:
+            runtime_bin(name)
+    except LanguageUnavailable as exc:
+        return str(exc)
+    return None
+
+
+def toolchain_versions(lang: Language) -> Dict[str, str]:
+    return {name: runtime_version(name) for name in lang.runtimes}
+
+
+# ---------------------------------------------------------------------------
+# Source files and commands
+
+JAVA_PACKAGE = re.compile(r"^\s*package\s+[\w.]+\s*;", re.MULTILINE)
+JAVA_PUBLIC_CLASS = re.compile(r"\bpublic\s+(?:final\s+|abstract\s+)*(?:class|interface|enum|record)\s+([A-Za-z_$][\w$]*)")
+JAVA_CLASS = re.compile(r"\b(?:class|interface|enum|record)\s+([A-Za-z_$][\w$]*)")
+JAVA_MAIN = re.compile(r"\bstatic\s+(?:public\s+)?void\s+main\s*\(|\bpublic\s+static\s+void\s+main\s*\(")
+
+
+def _strip_java_comments_and_strings(code: str) -> str:
+    return re.sub(r'//[^\n]*|/\*.*?\*/|"(?:\\.|[^"\\\n])*"|\'(?:\\.|[^\'\\\n])*\'', " ", code, flags=re.DOTALL)
+
+
+class SourceProblem(Exception):
+    """The source can't be judged as given (shown to the student as a compile error)."""
+
+
+def source_layout(lang: Language, code: str) -> Tuple[str, Dict[str, str]]:
+    """(file name to save the source as, extra placeholder values)."""
+    if lang.family != "java":
+        return lang.source, {}
+    plain = _strip_java_comments_and_strings(code)
+    if JAVA_PACKAGE.search(plain):
+        raise SourceProblem("Remove the `package` line at the top of the file: the judge compiles a single file "
+                            "without packages.")
+    public = JAVA_PUBLIC_CLASS.findall(plain)
+    if len(public) > 1:
+        raise SourceProblem(f"Only one public class is allowed in the file (found {', '.join(public)}).")
+    if public:
+        main_class = public[0]
+    else:
+        # No public class: use the class that declares main(), else the first class
+        main_class = None
+        for m in JAVA_CLASS.finditer(plain):
+            rest = plain[m.end():]
+            nxt = JAVA_CLASS.search(rest)
+            body = rest[: nxt.start()] if nxt else rest
+            if JAVA_MAIN.search(body):
+                main_class = m.group(1)
+                break
+        if main_class is None:
+            found = JAVA_CLASS.findall(plain)
+            if not found:
+                raise SourceProblem("No class found in the file.")
+            main_class = found[0]
+    return f"{main_class}.java", {"class": main_class}
+
+
+def _fill(template: List[str], values: Dict[str, str]) -> List[str]:
+    out = []
+    for part in template:
+        def repl(m):
+            key = m.group(1)
+            if key.startswith("bin:"):
+                return str(runtime_bin(key[4:]))
+            if key.startswith("home:"):
+                return str(runtime_home(key[5:]))
+            if key not in values:
+                raise KeyError(f"Unknown placeholder {{{key}}} in a language profile")
+            return values[key]
+        out.append(re.sub(r"\{([a-z:]+)\}", repl, part))
+    return out
+
+
+def placeholder_values(src: str, memory_mb: int, extra: Optional[Dict[str, str]] = None) -> Dict[str, str]:
+    values = {
+        "exe": EXE,
+        "pyexe": ".exe" if OS_KEY == "windows" else "3",
+        "src": src,
+        "mem": str(memory_mb),
+        "stack": str(NATIVE_STACK_BYTES),
+        "class": "Main",
+    }
+    values.update(extra or {})
+    return values
+
+
+def command(lang: Language, which: str, values: Dict[str, str]) -> Optional[List[str]]:
+    template = getattr(lang, which)
+    if template is None:
+        return None
+    return _fill(template, values)
+
+
+def environment(lang: Language) -> Dict[str, str]:
+    """The program's whole environment (Satyank's own is never passed on)."""
+    env = {"TZ": "UTC", "LANG": "C.UTF-8", "LC_ALL": "C.UTF-8"}
+    if OS_KEY != "windows":
+        env["PATH"] = "/usr/bin:/bin"
+        env["HOME"] = "/tmp"
+    if lang.family in ("c", "cpp") and OS_KEY == "windows":
+        # gcc runs cc1/as/ld from its own folders and needs its DLLs on PATH
+        try:
+            env["PATH"] = str(runtime_bin("gcc"))
+        except LanguageUnavailable:
+            pass
+    if lang.family in ("c", "cpp") and OS_KEY == "macos" and _macos_sdk():
+        env["SDKROOT"] = _macos_sdk()
+    env.update(lang.env)
+    return env
+
+
+# TypeScript: Node's globals and modules typed as `any`, so `require("fs")`, `process.stdin`
+# and `import * as readline from "readline"` type-check without @types/node.
+NODE_GLOBALS_DTS = """\
+declare var require: any;
+declare var module: any;
+declare var exports: any;
+declare var process: any;
+declare var Buffer: any;
+declare var __dirname: string;
+declare var __filename: string;
+declare var global: any;
+declare var console: any;
+declare function setTimeout(fn: (...args: any[]) => void, ms?: number, ...args: any[]): any;
+declare function clearTimeout(id: any): void;
+declare function setInterval(fn: (...args: any[]) => void, ms?: number, ...args: any[]): any;
+declare function clearInterval(id: any): void;
+declare function setImmediate(fn: (...args: any[]) => void, ...args: any[]): any;
+declare function queueMicrotask(fn: () => void): void;
+declare class TextEncoder { encode(s?: string): Uint8Array; }
+declare class TextDecoder { constructor(label?: string); decode(b?: ArrayBufferView | ArrayBuffer): string; }
+declare module "fs" { const m: any; export = m; }
+declare module "node:fs" { const m: any; export = m; }
+declare module "readline" { const m: any; export = m; }
+declare module "node:readline" { const m: any; export = m; }
+declare module "os" { const m: any; export = m; }
+declare module "node:os" { const m: any; export = m; }
+declare module "util" { const m: any; export = m; }
+declare module "node:util" { const m: any; export = m; }
+declare module "assert" { const m: any; export = m; }
+declare module "node:assert" { const m: any; export = m; }
+declare module "events" { const m: any; export = m; }
+declare module "node:events" { const m: any; export = m; }
+"""
+
+
+# Python: report a syntax error the way Python shows it, without this checker's own traceback
+CHECK_SYNTAX_PY = """\
+import sys, traceback
+name = sys.argv[1]
+try:
+    compile(open(name, "rb").read(), name, "exec")
+except (SyntaxError, ValueError) as exc:
+    sys.stderr.write("".join(traceback.format_exception_only(exc)))
+    sys.exit(1)
+"""
+
+
+TESTLIB_INCLUDE = re.compile(r'^\s*#\s*include\s*["<]testlib\.h[">]', re.MULTILINE)
+
+
+def support_files(lang: Language, code: str = "") -> Dict[str, str]:
+    """Extra files the judge writes next to the source (name -> text)."""
+    files: Dict[str, str] = {}
+    if lang.family == "typescript":
+        files["node-globals.d.ts"] = NODE_GLOBALS_DTS
+    if lang.family == "python":
+        files["check_syntax.py"] = CHECK_SYNTAX_PY
+    if lang.family == "cpp":
+        # testlib.h for checkers and validators (MIT, include/testlib.LICENSE)
+        if TESTLIB_INCLUDE.search(code):
+            files["testlib.h"] = (INCLUDE_DIR / "testlib.h").read_text(encoding="utf-8")
+        # Apple clang has no <bits/stdc++.h>; the macOS profile adds -I. so this one is found
+        if OS_KEY == "macos":
+            files["bits/stdc++.h"] = (INCLUDE_DIR / "stdc++.h").read_text(encoding="utf-8")
+    return files
