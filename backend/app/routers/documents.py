@@ -9,9 +9,7 @@ from backend.app.errors import UserFacingError, public_error_message
 from backend.app.uploads import save_upload_limited, mb_to_bytes
 from backend.app.database import get_db
 from backend.app.models import DocumentResponse, DocumentListResponse
-from backend.app.services.text_extractor import TextExtractor
-from backend.app.services.preprocessor import Preprocessor
-from backend.app.services.models_loader import ModelsLoader
+from backend.app.services.document_indexer import INDEX_LOCK, build_index, write_new_document
 from backend.app.services.vector_store import VectorStore
 from backend.app.services.bm25_index import BM25Service
 from backend.app.services.retriever import HybridRetriever
@@ -79,58 +77,12 @@ def upload_document(
 
     # Process and index document
     try:
-        # 1. Text extraction
-        extraction = TextExtractor.extract_from_file(file_path)
-        total_pages = extraction.get("total_pages")
-        pages = extraction.get("pages", [])
+        # 1-3. Extraction, chunking and embeddings (shared with re-indexing)
+        built = build_index(file_path)
+        total_pages, chunks = built.total_pages, built.chunks
 
-        # 2. Preprocessing & ELC chunking
-        chunks = Preprocessor.elc_chunk_document(pages)
-        if not chunks:
-            raise UserFacingError("No readable text could be extracted or chunked from the uploaded document.")
-
-        # 3. Store chunks in SQLite
-        with get_db() as conn:
-            conn.executemany("""
-                INSERT INTO document_chunks (
-                    id, document_id, chunk_index, page_number, text, char_count
-                ) VALUES (?, ?, ?, ?, ?, ?)
-            """, [
-                (f"{doc_id}_{c['chunk_index']}", doc_id, c["chunk_index"], c.get("page_number"), c["text"], c["char_count"])
-                for c in chunks
-            ])
-
-        # 4. Dense Embeddings & ChromaDB storage
-        chunk_texts = [c["text"] for c in chunks]
-        # Bulk indexing bypasses the in-memory embedding cache used for grading
-        embeddings = ModelsLoader.encode_texts(chunk_texts, use_cache=False).tolist()
-        VectorStore.add_chunks(
-            document_id=doc_id,
-            document_title=title.strip(),
-            chunks=chunks,
-            embeddings=embeddings
-        )
-
-        # 5. BM25 Lexical Indexing
-        BM25Service.add_document(
-            document_id=doc_id,
-            document_title=title.strip(),
-            chunks=chunks
-        )
-
-        indexed_iso = datetime.now(timezone.utc).isoformat()
-
-        # 6. Update document status to 'ready'
-        HybridRetriever.clear_cache()
-        with get_db() as conn:
-            conn.execute("""
-                UPDATE documents
-                SET status = 'ready',
-                    total_pages = ?,
-                    total_chunks = ?,
-                    indexed_at = ?
-                WHERE id = ?
-            """, (total_pages, len(chunks), indexed_iso, doc_id))
+        # 4-6. SQLite chunks, ChromaDB, BM25, then status 'ready' with the extraction version
+        indexed_iso = write_new_document(doc_id, title.strip(), built)
 
         return DocumentResponse(
             id=doc_id,
@@ -225,6 +177,12 @@ def get_document_status(doc_id: str):
 
 @router.delete("/{doc_id}", status_code=status.HTTP_200_OK)
 def delete_document(doc_id: str):
+    # Held so a re-index of this document cannot write its chunks back after the delete
+    with INDEX_LOCK:
+        return _delete_document(doc_id)
+
+
+def _delete_document(doc_id: str):
     with get_db() as conn:
         cursor = conn.cursor()
         cursor.execute("SELECT * FROM documents WHERE id = ?", (doc_id,))

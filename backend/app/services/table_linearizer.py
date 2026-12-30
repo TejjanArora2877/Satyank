@@ -4,6 +4,7 @@ import re
 import time
 import pickle
 import tempfile
+import threading
 import multiprocessing
 import logging
 from concurrent.futures import ProcessPoolExecutor
@@ -60,6 +61,21 @@ class TableLinearizer:
         r'(?i)\b(mark|marks|point|points|score|weight|weightage|max)\b'
     )
 
+    # pdfplumber prints glyphs that have no Unicode mapping as "(cid:N)". They become a space: the
+    # glyph may be the font's space. A line of codes only goes with its line break, so that it
+    # does not read as a paragraph break.
+    _CID_PATTERN = re.compile(r'^[ \t]*(?:\(cid:\d+\)[ \t]*)+\n|[ \t]*(?:\(cid:\d+\)[ \t]*)+', re.MULTILINE)
+    # Stands for a table cell that holds nothing but such glyphs (a tick, a cross)
+    UNMAPPED_SYMBOL = "\u2022"
+    _WORD_PATTERN = re.compile(r'[A-Za-z]+')
+    _WORD_OR_NUMBER_PATTERN = re.compile(r'[^\W_]+')
+    _NUMBER_PATTERN = re.compile(r'\d+(?:[.,]\d+)?')
+    # An alphabetic run this long is almost always several words read without the spaces
+    _RUN_TOGETHER_PATTERN = re.compile(r'[A-Za-z]{20,}')
+    RUN_TOGETHER_MIN = 3
+    # Word gap for pages whose words run together at pdfplumber's default (x_tolerance=3)
+    TIGHT_X_TOLERANCE = 1.5
+
     PDF_TABLE_SETTINGS = {
         "vertical_strategy": "lines",
         "horizontal_strategy": "lines",
@@ -75,7 +91,10 @@ class TableLinearizer:
         """
         if not cell:
             return ""
-        c = re.sub(r'([A-Za-z]{3,})-\s*\n\s*([a-z]{2,})', r'\1-\2', str(cell))
+        c = cls._CID_PATTERN.sub(' ', str(cell))
+        if not c.strip() and str(cell).strip():
+            return cls.UNMAPPED_SYMBOL  # not an empty cell: _merge_wrapped_rows would join its row to the one above
+        c = re.sub(r'([A-Za-z]{3,})-\s*\n\s*([a-z]{2,})', r'\1-\2', c)
         c = re.sub(r'-\s*\n\s*', '-', c)
         c = re.sub(r'\s*\n\s*', ' ', c)
         return re.sub(r'\s+', ' ', c).strip()
@@ -91,6 +110,7 @@ class TableLinearizer:
         """
         if not raw_text:
             return ""
+        raw_text = cls._CID_PATTERN.sub(' ', raw_text)
 
         # 1. Clean mid-word hyphenated line breaks
         text = re.sub(r'([A-Za-z]{3,})-\s*\n\s*([a-z]{2,})', r'\1-\2', raw_text)
@@ -637,8 +657,214 @@ class TableLinearizer:
         return _extract_pdf_page_range(file_bytes, 0, n_pages)
 
     @classmethod
+    def _count_run_together(cls, text: str) -> int:
+        """Alphabetic runs of 20+ letters: words that were read without the spaces between them."""
+        return len(cls._RUN_TOGETHER_PATTERN.findall(text or ""))
+
+    @classmethod
+    def _splits_words_into_letters(cls, default_text: str, tight_text: str) -> bool:
+        """
+        True if at least half of the words that the tighter gap adds are single letters: the page
+        is letter-spaced and the gap cuts its words up. Separating words that ran together adds
+        some too ("a", variables), but always more longer words.
+        """
+        before, after = cls._WORD_PATTERN.findall(default_text), cls._WORD_PATTERN.findall(tight_text)
+        added_letters = sum(len(w) == 1 for w in after) - sum(len(w) == 1 for w in before)
+        return added_letters > 0 and added_letters * 2 >= len(after) - len(before)
+
+    @classmethod
+    def _letters_cut_off(cls, word: str, pieces: str) -> int:
+        """
+        How many more letters of a word's split parts stand alone than in longer pieces: above 0
+        for "stack" read as "s t a c k", below 0 for "ofthe" read as "of the". One or two letters
+        alone, or digits, may be symbols that belong apart ("S S", "5 M", "7 0 1").
+        """
+        runs = iter(cls._WORD_OR_NUMBER_PATTERN.findall(pieces))
+        cut_off = 0
+        for run in cls._WORD_OR_NUMBER_PATTERN.findall(word):
+            parts = [next(runs)]
+            while sum(map(len, parts)) < len(run):
+                parts.append(next(runs))
+            if len(parts) > 1:
+                balance = sum(1 if len(p) == 1 else -len(p) for p in parts)
+                letters_alone = sum(len(p) == 1 and p.isalpha() for p in parts)
+                cut_off += balance if letters_alone >= 3 else min(balance, 0)
+        return cut_off
+
+    @classmethod
+    def _rejoin_cut_words(cls, default_text: str, tight_text: str) -> str:
+        """
+        The text read with the tighter word gap, but with the default reading where that gap
+        mostly cuts words into single letters, by line and then by word: letter-spaced headings
+        or program code can share a page with words that run together.
+        """
+        def squashed(line: str) -> str:
+            return "".join(line.split())
+
+        default_lines: Dict[str, List[str]] = {}
+        for line in default_text.split("\n"):
+            default_lines.setdefault(squashed(line), []).append(line)
+        lines = []
+        for line in tight_text.split("\n"):
+            same_line = default_lines.get(squashed(line))
+            default_line = same_line.pop(0) if same_line else line
+            words, start = [], 0  # (default reading, tight reading, letters cut off) of each word
+            for word in default_line.split():
+                # The same characters in the tight reading
+                end, n = start, 0
+                while n < len(word):
+                    n += not line[end].isspace()
+                    end += 1
+                pieces = line[start:end].strip()
+                words.append((word, pieces, cls._letters_cut_off(word, pieces)))
+                start = end
+            if sum(cut_off for _, _, cut_off in words) > 0:
+                lines.append(default_line)
+            else:
+                lines.append(" ".join(word if cut_off > 0 else pieces for word, pieces, cut_off in words))
+        return "\n".join(lines)
+
+    @classmethod
+    def _read_text(cls, region, text_kw: Dict[str, float]) -> str:
+        """Text of a page or a part of it, read with the settings chosen for the page."""
+        text = region.extract_text(**text_kw) or ""
+        return cls._rejoin_cut_words(region.extract_text() or "", text) if text_kw else text
+
+    @classmethod
+    def _read_cells(cls, table, table_settings: Optional[Dict[str, Any]], text_kw: Dict[str, float]) -> List[List[Optional[str]]]:
+        """Cells of a table, read with the text settings chosen for its page."""
+        def read(kw):
+            if table_settings:
+                try:
+                    cells = table.extract(table_settings=table_settings, **kw)
+                    if cells:
+                        return cells
+                except Exception:
+                    pass
+            return table.extract(**kw)
+
+        def choose(default: Optional[str], tight: Optional[str]) -> Optional[str]:
+            if not default or not tight or cls._NUMBER_PATTERN.fullmatch(default):
+                return default  # marks: "3.5" must not become "3 . 5"
+            return cls._rejoin_cut_words(default, tight)
+
+        cells = read(text_kw)
+        if not text_kw:
+            return cells
+        return [[choose(*pair) for pair in zip(*rows)] for rows in zip(read({}), cells)]
+
+    @classmethod
+    def _page_text_settings(cls, page) -> Tuple[Dict[str, float], str]:
+        """
+        Text settings for one page and the page's text read with them. Pages read normally
+        keep pdfplumber's defaults; a page whose words run together is read again with a
+        tighter word gap, which is kept only if it clearly fixes the page.
+        """
+        default_text = page.extract_text() or ""
+        default_count = cls._count_run_together(default_text)
+        if default_count >= cls.RUN_TOGETHER_MIN:
+            tight = {"x_tolerance": cls.TIGHT_X_TOLERANCE}
+            tight_text = page.extract_text(**tight) or ""
+            if (cls._count_run_together(tight_text) <= default_count // 2
+                    and not cls._splits_words_into_letters(default_text, tight_text)):
+                return tight, cls._rejoin_cut_words(default_text, tight_text)
+        return {}, default_text
+
+    @classmethod
+    def _page_edge_lines(cls, page_text: str) -> Tuple[str, str]:
+        """The page's raw first and last non-empty lines (where running heads and feet sit)."""
+        lines = [ln.strip() for ln in cls._CID_PATTERN.sub(' ', page_text or "").splitlines() if ln.strip()]
+        return (lines[0], lines[-1]) if lines else ("", "")
+
+    @staticmethod
+    def _touches_page(page, x0: float, top: float, x1: float, bottom: float) -> bool:
+        """False for a box wholly off the page. A malformed (zero-area) page box excludes nothing."""
+        page_x0, page_top, page_x1, page_bottom = page.bbox
+        if page_x1 <= page_x0 or page_bottom <= page_top:
+            return True
+        return x1 > page_x0 and x0 < page_x1 and bottom > page_top and top < page_bottom
+
+    @staticmethod
+    def _is_sideways(char: Dict[str, Any]) -> bool:
+        """
+        Text set at a right angle to the page's lines. Where it seems to lie says little: macOS
+        stores positions far off the page for many words of a page that was scanned sideways.
+        """
+        a, b = char["matrix"][:2]
+        return abs(b) > abs(a)
+
+    @classmethod
+    def _without_text_off_page(cls, page):
+        """
+        The page without lines of text printed wholly above or below it, such as a printer's slug.
+        A line that runs past the end of the page is kept whole, and so are ruled lines (a table
+        wider than the page needs its outer border to keep its last column) and sideways text.
+        """
+        x0, _, x1, _ = page.bbox
+
+        def is_kept(obj) -> bool:
+            return (obj["object_type"] != "char" or cls._is_sideways(obj)
+                    or cls._touches_page(page, x0, obj["top"], x1, obj["bottom"]))
+
+        return page if all(map(is_kept, page.chars)) else page.filter(is_kept)
+
+    @classmethod
+    def _without_text_beside_page(cls, page):
+        """
+        For reading a page's lines: the page without the text left or right of it, if an empty
+        strip lies between that text and the page, like the gutter of a two-page spread. A line
+        that runs past the edge fills the strip, and then all text on that side stays, as does
+        sideways text. Tables are read from the whole page, as their cells keep the columns apart.
+        """
+        x0, top, x1, bottom = page.bbox
+        if x1 <= x0 or bottom <= top:  # malformed page box
+            return page
+
+        def side_and_gap(char) -> Tuple[Optional[str], float]:
+            """The side of the page on which the character lies wholly, and how far away."""
+            if not cls._is_sideways(char):
+                if char["x1"] <= x0:
+                    return "left", x0 - char["x1"]
+                if char["x0"] >= x1:
+                    return "right", char["x0"] - x1
+            return None, 0
+
+        beside, reached = set(), set()
+        for char in page.chars:
+            side, gap = side_and_gap(char)
+            if side:
+                beside.add(side)
+                if gap <= 2 * char["size"]:  # wider than any space between two words
+                    reached.add(side)
+        dropped = beside - reached
+        if not dropped:
+            return page
+        return page.filter(lambda obj: obj["object_type"] != "char" or side_and_gap(obj)[0] not in dropped)
+
+    @classmethod
     def _extract_pdf_page_blocks(cls, page, page_idx: int) -> List[Dict[str, Any]]:
-        """Ordered text and table blocks for one pdfplumber page (tables found with two line-detection settings)."""
+        """
+        Ordered text and table blocks for one pdfplumber page. Every block carries the
+        page's raw first and last lines (head_line, foot_line), so they survive table
+        stitching removing some of the page's blocks.
+        """
+        # A page box may name any two opposite corners. pdfplumber puts them in order, but pdfminer
+        # places the text by them as written: off the page, if they are reversed.
+        x0, y0, x1, y1 = page.page_obj.mediabox
+        page.page_obj.mediabox = (min(x0, x1), min(y0, y1), max(x0, x1), max(y0, y1))
+        page = cls._without_text_off_page(page)
+        text_kw, full_text = cls._page_text_settings(cls._without_text_beside_page(page))
+        head_line, foot_line = cls._page_edge_lines(full_text)
+        blocks = cls._pdf_page_content_blocks(page, page_idx, text_kw, full_text)
+        for b in blocks:
+            b["head_line"], b["foot_line"] = head_line, foot_line
+        return blocks
+
+    @classmethod
+    def _pdf_page_content_blocks(
+        cls, page, page_idx: int, text_kw: Dict[str, float], full_text: str
+    ) -> List[Dict[str, Any]]:
+        """Text and table blocks of one page (tables found with two line-detection settings)."""
         blocks: List[Dict[str, Any]] = []
         try:
             settings_tables = page.find_tables(table_settings=cls.PDF_TABLE_SETTINGS)
@@ -648,6 +874,9 @@ class TableLinearizer:
             default_tables = page.find_tables()
         except Exception:
             default_tables = []
+        # Boxes drawn off the page (a printer's colour bar) are not a table of this page
+        settings_tables = [t for t in settings_tables if cls._touches_page(page, *t.bbox)]
+        default_tables = [t for t in default_tables if cls._touches_page(page, *t.bbox)]
 
         if len(settings_tables) >= len(default_tables) and len(settings_tables) > 0:
             tables = settings_tables
@@ -657,36 +886,28 @@ class TableLinearizer:
             active_settings = None
 
         if not tables:
-            page_text = page.extract_text() or ""
-            page_text = cls.normalize_pdf_text(page_text)
+            page_text = cls.normalize_pdf_text(full_text)
             if page_text.strip():
                 blocks.extend([{**b, "page": page_idx + 1} for b in cls._parse_text_blocks(page_text.strip())])
             return blocks
 
         sorted_tables = sorted(tables, key=lambda t: t.bbox[1])
-        last_bottom = 0.0
+        # Crops use the page's own box: it need not start at (0, 0) (the NLP textbook's starts at y=-72)
+        box_x0, box_top, box_x1, box_bottom = page.bbox
+        last_bottom = box_top
 
         for t in sorted_tables:
             t_top, t_bottom = t.bbox[1], t.bbox[3]
             if t_top > last_bottom:
                 try:
-                    crop = page.crop((0, last_bottom, page.width, t_top))
-                    txt = crop.extract_text() or ""
-                    txt = cls.normalize_pdf_text(txt)
+                    crop = page.crop((box_x0, last_bottom, box_x1, t_top))
+                    txt = cls.normalize_pdf_text(cls._read_text(crop, text_kw))
                     if txt.strip():
                         blocks.extend([{**b, "page": page_idx + 1} for b in cls._parse_text_blocks(txt.strip())])
                 except Exception:
                     pass
 
-            t_data = None
-            if active_settings:
-                try:
-                    t_data = t.extract(table_settings=active_settings)
-                except Exception:
-                    t_data = None
-            if not t_data:
-                t_data = t.extract()
-
+            t_data = cls._read_cells(t, active_settings, text_kw)
             if t_data and len(t_data) >= 1:
                 headers = [cls.clean_cell_text(c) for c in t_data[0]]
                 data_rows = [
@@ -702,11 +923,10 @@ class TableLinearizer:
                 })
             last_bottom = max(last_bottom, t_bottom)
 
-        if last_bottom < page.height:
+        if last_bottom < box_bottom:
             try:
-                crop = page.crop((0, last_bottom, page.width, page.height))
-                txt = crop.extract_text() or ""
-                txt = cls.normalize_pdf_text(txt)
+                crop = page.crop((box_x0, last_bottom, box_x1, box_bottom))
+                txt = cls.normalize_pdf_text(cls._read_text(crop, text_kw))
                 if txt.strip():
                     blocks.extend([{**b, "page": page_idx + 1} for b in cls._parse_text_blocks(txt.strip())])
             except Exception:
@@ -761,7 +981,12 @@ class TableLinearizer:
 
                 total_pages = max(page_map.keys()) if page_map else 1
                 pages = [
-                    {"page_number": p, "text": cls.render_blocks_to_text(p_blocks)}
+                    {
+                        "page_number": p,
+                        "text": cls.render_blocks_to_text(p_blocks),
+                        "head_line": p_blocks[0].get("head_line", ""),
+                        "foot_line": p_blocks[0].get("foot_line", ""),
+                    }
                     for p, p_blocks in sorted(page_map.items())
                 ]
             else:
@@ -805,6 +1030,22 @@ def _extract_pdf_page_range(source, start: int, end: int) -> List[Dict[str, Any]
     return blocks
 
 
+def _exit_with_app(temp_path: str):
+    """
+    Run in every worker process at its start. If the app is killed while it reads a PDF, nobody
+    is left to stop its workers or to remove their copy of the PDF, so they do both themselves.
+    """
+    def wait_for_app():
+        multiprocessing.parent_process().join()
+        try:
+            os.remove(temp_path)
+        except OSError:
+            pass
+        os._exit(1)
+
+    threading.Thread(target=wait_for_app, name="exit-with-app", daemon=True).start()
+
+
 def _extract_pdf_pages_parallel(file_bytes: bytes, n_pages: int, workers: int) -> List[Dict[str, Any]]:
     # Several small ranges per worker balance pages of uneven cost (e.g. table-heavy chapters)
     batch = max(5, -(-n_pages // (workers * 4)))
@@ -819,7 +1060,8 @@ def _extract_pdf_pages_parallel(file_bytes: bytes, n_pages: int, workers: int) -
         # with torch and other threads running, and a forked child can deadlock on locks
         # it inherits from them. (Windows and macOS already spawn.)
         with ProcessPoolExecutor(
-            max_workers=min(workers, len(ranges)), mp_context=multiprocessing.get_context("spawn")
+            max_workers=min(workers, len(ranges)), mp_context=multiprocessing.get_context("spawn"),
+            initializer=_exit_with_app, initargs=(tmp.name,)
         ) as pool:
             futures = [pool.submit(_extract_pdf_page_range, tmp.name, s, e) for s, e in ranges]
             blocks: List[Dict[str, Any]] = []
