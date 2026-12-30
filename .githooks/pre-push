@@ -1,0 +1,30 @@
+#!/bin/sh
+# Installed by scripts/setup-git.sh (git config core.hooksPath .githooks).
+#
+# Every change reaches main through a GitLab merge request, and GitHub is updated only by
+# GitLab's push mirror (see CONTRIBUTING.md). This refuses the two pushes that break that:
+# a push to main, and any push to GitHub. GitLab's branch protection enforces the first
+# on the server as well; this only catches it before it leaves your machine.
+
+remote_name="$1"
+remote_url="$2"
+
+case "$remote_url" in
+  *github.com*)
+    echo "pre-push: not pushing to GitHub ($remote_name). GitHub is a mirror that GitLab updates;" >&2
+    echo "pre-push: push to GitLab instead: git push -u origin <branch>" >&2
+    exit 1
+    ;;
+esac
+
+while read -r local_ref local_sha remote_ref remote_sha; do
+  case "$remote_ref" in
+    refs/heads/main|refs/heads/master)
+      echo "pre-push: not pushing to main. Push a branch and open a merge request on GitLab:" >&2
+      echo "pre-push:   git switch -c feat/<what-it-does> && git push -u origin feat/<what-it-does>" >&2
+      exit 1
+      ;;
+  esac
+done
+
+exit 0

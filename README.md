@@ -239,13 +239,17 @@ The recording depends on the machine (GPU or CPU arithmetic), so it is kept loca
 
 ### Database schema changes
 
-The SQLite schema is versioned. Each change is a numbered migration in `backend/app/migrations.py`, applied once per database at startup in its own transaction and recorded in the `schema_migrations` table. Before applying anything to an existing database, the server writes a backup next to it (`eios.pre-migration-v<N>.<time>.bak`). To change the schema, append a new migration; never edit one that has already been released. The server refuses to start on a database migrated by a newer version of the app.
+The SQLite schema is versioned. Each change is a numbered migration in `backend/app/migrations.py`, applied once per database at startup in its own transaction and recorded in the `schema_migrations` table. Before applying anything to an existing database, the server writes a backup next to it (`eios.pre-migration-v<N>.<time>.bak`). To change the schema, append a new migration; never edit one that has already been released. The server refuses to start on a database migrated by a newer version of the app. It also refuses one that recorded a different migration under one of its numbers (a branch that used the same number); databases from GitLab's main before migrations 3–5 were renumbered are moved to the new numbers automatically, after a `eios.pre-renumbering.<time>.bak` backup.
+
+### Branches and merge requests
+
+Work happens on GitLab: a branch per change and a merge request into `main`; nobody pushes to `main`. GitHub is a read-only mirror that GitLab updates, so both `main` branches are always the same commit. Run `sh scripts/setup-git.sh` once per clone. The steps are in [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ### Continuous integration
 
 GitHub Actions is the project's CI; GitLab CI has the same jobs but runs only on demand:
 
-- **GitHub Actions** (`.github/workflows/tests.yml`): on every push and pull request. Free with no minute limit while the repository is public.
+- **GitHub Actions** (`.github/workflows/tests.yml`): on every push, including the branches GitLab mirrors to GitHub, so every merge request branch is tested. Free with no minute limit while the repository is public.
 - **GitLab CI** (`.gitlab-ci.yml`): only when started with "Run pipeline" in the GitLab web UI. GitLab's free instance runners need credit card validation for this account, and without it every pipeline is rejected at creation, so pushes and merge requests create no pipeline. The file's header says how to turn push pipelines back on.
 
 CI installs CPU-only PyTorch and caches the Hugging Face models between runs.
