@@ -1,0 +1,3 @@
+# The desktop app (python -m backend.desktop): the runtime plus a native window
+-r requirements.txt
+pywebview>=5.0

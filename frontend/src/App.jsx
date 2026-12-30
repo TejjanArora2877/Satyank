@@ -11,10 +11,32 @@ const HEALTH_POLL_MS = 30000;
 const HEALTH_TIMEOUT_MS = 10000;
 const OFFLINE_STATUS = { status: 'offline', ollama_ready: false };
 
+// Below this window width the sidebar starts as an icon rail
+const NARROW_WINDOW = '(max-width: 1199px)';
+
+// The sidebar follows the window width until the user toggles it; crossing the
+// breakpoint again hands control back to the width.
+function useSidebarCollapsed() {
+  const [collapsed, setCollapsed] = useState(() => window.matchMedia(NARROW_WINDOW).matches);
+  useEffect(() => {
+    const query = window.matchMedia(NARROW_WINDOW);
+    const onChange = (e) => setCollapsed(e.matches);
+    query.addEventListener('change', onChange);
+    return () => query.removeEventListener('change', onChange);
+  }, []);
+  const toggle = useCallback(() => setCollapsed((c) => !c), []);
+  return [collapsed, toggle];
+}
+
 export default function App() {
   const [activeSection, setActiveSection] = useState('materials');
-  const [sidebarOpen, setSidebarOpen] = useState(false);
-  const closeSidebar = useCallback(() => setSidebarOpen(false), []);
+  const [sidebarCollapsed, toggleSidebar] = useSidebarCollapsed();
+  const scrollRef = useRef(null);
+
+  // A new section starts at its top, not wherever the last one was scrolled to
+  useEffect(() => {
+    if (scrollRef.current) scrollRef.current.scrollTop = 0;
+  }, [activeSection]);
   const [healthStatus, setHealthStatus] = useState(null);
   const [selectedAssessmentId, setSelectedAssessmentId] = useState('');
   const [gradingResult, setGradingResult] = useState(null);
@@ -118,23 +140,24 @@ export default function App() {
   };
 
   return (
-    <div className="app-shell">
+    <div className={`app-shell${sidebarCollapsed ? ' rail' : ''}`}>
       <Sidebar
         activeSection={activeSection}
         onSelectSection={setActiveSection}
         healthStatus={healthStatus}
-        open={sidebarOpen}
-        onClose={closeSidebar}
+        collapsed={sidebarCollapsed}
       />
 
       <div className="main-col">
       <TopBar
         activeSection={activeSection}
-        sidebarOpen={sidebarOpen}
-        onToggleSidebar={() => setSidebarOpen((o) => !o)}
+        sidebarCollapsed={sidebarCollapsed}
+        onToggleSidebar={toggleSidebar}
       />
 
+      <div className="main-scroll" ref={scrollRef}>
       <main className="main-content">
+        <div key={activeSection} className="section-enter">
         {activeSection === 'materials' && <ReferenceMaterials />}
         {activeSection === 'assessments' && (
           <AssessmentsRubrics
@@ -164,7 +187,9 @@ export default function App() {
           />
         )}
         {activeSection === 'school' && <SchoolConnections />}
+        </div>
       </main>
+      </div>
       </div>
     </div>
   );

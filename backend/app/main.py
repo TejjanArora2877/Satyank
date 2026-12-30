@@ -3,7 +3,8 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
-from backend.app.config import settings
+from fastapi.staticfiles import StaticFiles
+from backend.app.config import settings, BASE_DIR
 from backend.app.database import init_db
 from backend.app.services.storage_reconciler import StorageReconciler
 from backend.app.services.batch_manager import BatchManager
@@ -76,14 +77,20 @@ for _router in (health.router, documents.router, assessments.router, grading.rou
     app.include_router(_router)
     app.include_router(_router, prefix="/api")
 
-@app.get("/")
-def root():
-    return {
-        "name": "Satyank: An Explainable RAG-based Grading System API",
-        "status": "online",
-        "docs_url": "/docs",
-        "health_url": "/health"
-    }
+FRONTEND_DIST = BASE_DIR / "frontend" / "dist"
+
+if settings.SERVE_FRONTEND:
+    # Mounted last, so every API route above still wins. Same origin as /api, so no CORS.
+    app.mount("/", StaticFiles(directory=FRONTEND_DIST, html=True), name="frontend")
+else:
+    @app.get("/")
+    def root():
+        return {
+            "name": "Satyank: An Explainable RAG-based Grading System API",
+            "status": "online",
+            "docs_url": "/docs",
+            "health_url": "/health"
+        }
 
 if __name__ == "__main__":
     import uvicorn

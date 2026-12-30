@@ -1,8 +1,11 @@
 /*
   Satyank interface: light workspace, white cards, one indigo-blue accent.
   Layout follows a sidebar + list/detail pattern for reviewing graded work.
+  Dark mode (html[data-theme='dark'], below) keeps the layout and swaps the tokens.
 */
 :root {
+  color-scheme: light;
+
   /* Surfaces */
   --ground: #f5f6f8;
   --surface: #ffffff;
@@ -10,6 +13,7 @@
   --hover: #f3f4f6;
   --line: #e6e8ec;
   --line-strong: #d1d5db;
+  --line-hover: #b8bec8;
 
   /* Text */
   --ink: #111827;
@@ -21,6 +25,11 @@
   --accent-hover: #2341b8;
   --accent-soft: #eef2fd;
   --accent-ring: rgb(43 80 216 / 0.22);
+  /* Buttons and switches. The same blue as --accent here; dark mode splits them, because
+     the blue that reads as text on dark is too light to carry white text. */
+  --accent-fill: var(--accent);
+  --accent-fill-hover: var(--accent-hover);
+  --on-fill: #ffffff;
 
   /* Status */
   --pass: #15803d;
@@ -29,6 +38,13 @@
   --warn-soft: #fff7e6;
   --fail: #b91c1c;
   --fail-soft: #fef2f2;
+  --fail-fill: var(--fail);
+  --fail-fill-hover: #991b1b;
+  /* Text on the soft status backgrounds (alerts, notes) */
+  --info-ink: #1e3a9c;
+  --pass-ink: #12612f;
+  --warn-ink: #7c3a06;
+  --fail-ink: #8f1717;
 
   /* Names the components already use */
   --primary: var(--accent);
@@ -58,15 +74,86 @@
   --shadow-sm: 0 1px 2px rgb(16 24 40 / 0.04);
   --shadow: 0 1px 3px rgb(16 24 40 / 0.06);
   --shadow-md: 0 20px 48px rgb(16 24 40 / 0.18);
+  --scrim: rgb(17 24 39 / 0.45);
 
   /* Motion (tasteskill motion tokens) */
   --ease: cubic-bezier(0.2, 0.8, 0.2, 1);
   --m-in: 150ms;
   --m-out: 120ms;
   --m-press: 90ms;
+  /* Overshoots a little, for things that pop; and a long settle, for things that travel */
+  --ease-spring: cubic-bezier(0.34, 1.56, 0.64, 1);
+  --ease-glide: cubic-bezier(0.22, 1, 0.36, 1);
+  --m-glide: 280ms;
 
   --font-sans: 'Geist Variable', 'Geist', system-ui, -apple-system, 'Segoe UI', sans-serif;
+  /* Window. The desktop shell should lock its window to at least this size
+     (Tauri/Electron minWidth/minHeight, pywebview min_size). */
+  --app-min-w: 960px;
+  --app-min-h: 600px;
+
   --sidebar-w: 248px;
+  --rail-w: 64px;
+  --topbar-h: 54px;
+  --gutter: clamp(20px, 2vw, 32px);
+
+  /* Spacing. Every panel shares one inner padding and every block one gap, so text in a
+     list header, its rows and the detail beside it starts on the same lines. */
+  --pad: clamp(20px, 1.6vw, 24px);
+  --gap: clamp(16px, 1.4vw, 24px);
+  --row-inset: 8px; /* the list's own padding around its selectable rows */
+}
+
+/*
+  Dark mode: night slate. Every neutral carries the accent's hue (OKLCH 266) at low chroma,
+  so the blue belongs to the dark rather than sitting on neutral black. Cards are lighter
+  than the ground, as in the light theme; text stops short of white for long reading.
+  Contrast on cards: body 13:1, secondary 8.9:1, muted 6:1, accent and status text 6.5:1+.
+*/
+:root[data-theme='dark'] {
+  color-scheme: dark;
+
+  --ground: oklch(0.215 0.02 266);
+  --surface: oklch(0.25 0.022 266);
+  --surface-2: oklch(0.275 0.024 266);
+  --hover: oklch(0.305 0.026 266);
+  --line: oklch(0.34 0.026 266);
+  --line-strong: oklch(0.43 0.028 266);
+  --line-hover: oklch(0.5 0.03 266);
+
+  --ink: oklch(0.94 0.008 266);
+  --ink-2: oklch(0.81 0.016 266);
+  --ink-3: oklch(0.7 0.02 266);
+
+  --accent: oklch(0.77 0.12 266);
+  --accent-hover: oklch(0.83 0.1 266);
+  --accent-soft: oklch(0.32 0.06 266);
+  --accent-ring: oklch(0.77 0.12 266 / 0.35);
+  /* Darkens on hover: a lighter blue would drop white text under 4.5:1 */
+  --accent-fill: oklch(0.56 0.19 266);
+  --accent-fill-hover: oklch(0.51 0.19 266);
+
+  /* Soft status backgrounds mix in OKLab: in OKLCH, amber into blue-slate swings through pink */
+  --pass: oklch(0.79 0.13 152);
+  --pass-soft: color-mix(in oklab, var(--pass) 13%, var(--surface));
+  --warn: oklch(0.82 0.12 75);
+  --warn-soft: color-mix(in oklab, var(--warn) 13%, var(--surface));
+  --fail: oklch(0.74 0.14 25);
+  --fail-soft: color-mix(in oklab, var(--fail) 13%, var(--surface));
+  --fail-fill: oklch(0.57 0.17 25);
+  --fail-fill-hover: oklch(0.52 0.17 25);
+  --info-ink: var(--accent);
+  --pass-ink: var(--pass);
+  --warn-ink: var(--warn);
+  --fail-ink: var(--fail);
+
+  --secondary: oklch(0.76 0.09 240);
+
+  /* Shadows barely read on dark; lightness does the layering, shadows only soften edges */
+  --shadow-sm: 0 1px 2px rgb(0 0 0 / 0.25);
+  --shadow: 0 1px 3px rgb(0 0 0 / 0.3);
+  --shadow-md: 0 24px 56px rgb(0 0 0 / 0.5);
+  --scrim: rgb(6 8 14 / 0.6);
 }
 
 *,
@@ -75,6 +162,12 @@
   box-sizing: border-box;
   margin: 0;
   padding: 0;
+}
+
+html,
+body,
+#root {
+  height: 100%;
 }
 
 body {
@@ -117,26 +210,35 @@ a {
 .app-shell {
   display: grid;
   grid-template-columns: var(--sidebar-w) minmax(0, 1fr);
-  min-height: 100vh;
+  height: 100%;
+  min-width: var(--app-min-w);
+  min-height: var(--app-min-h);
+  overflow: hidden;
+}
+
+.app-shell.rail {
+  grid-template-columns: var(--rail-w) minmax(0, 1fr);
 }
 
 .sidebar {
-  position: sticky;
-  top: 0;
-  height: 100vh;
   display: flex;
   flex-direction: column;
   background: var(--surface);
   border-right: 1px solid var(--line);
-  padding: 18px 12px 14px;
+  padding: 0 12px 14px;
   overflow-y: auto;
 }
 
+/* The same height and divider as the top bar, so one line runs across the window */
 .sidebar-brand {
   display: flex;
+  flex: none;
   align-items: center;
   gap: 10px;
-  padding: 2px 8px 18px;
+  height: var(--topbar-h);
+  margin: 0 -12px 14px;
+  padding: 0 20px;
+  border-bottom: 1px solid var(--line);
 }
 
 .brand-mark {
@@ -169,7 +271,28 @@ a {
   padding: 0 10px 6px;
 }
 
+/* One highlight for the active section, which glides to the item clicked
+   (positioned by Sidebar.jsx); items sit above it. */
+.sidebar nav {
+  position: relative;
+}
+
+.nav-indicator {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  border-radius: 8px;
+  background: var(--accent-soft);
+  pointer-events: none;
+}
+
+.nav-indicator.ready {
+  transition: transform var(--m-glide) var(--ease-glide), height var(--m-glide) var(--ease-glide);
+}
+
 .nav-item {
+  position: relative;
   display: flex;
   align-items: center;
   gap: 10px;
@@ -190,6 +313,7 @@ a {
 .nav-item svg {
   flex: none;
   color: var(--ink-3);
+  transition: transform 240ms var(--ease-spring), color var(--m-out) var(--ease);
 }
 
 .nav-item:hover {
@@ -198,19 +322,60 @@ a {
   transition-duration: var(--m-in);
 }
 
-.nav-item.active {
+/* The icon lifts toward the pointer, then presses in on click */
+.nav-item:hover svg {
+  color: var(--ink-2);
+  transform: translateY(-1px) scale(1.16);
+}
+
+.nav-item:active svg {
+  transform: scale(0.92);
+  transition-duration: var(--m-press);
+}
+
+.nav-item.active,
+.nav-item.active:hover {
   background: var(--accent-soft);
   color: var(--accent);
   font-weight: 600;
 }
 
-.nav-item.active svg {
+/* Once the indicator is placed it is the active background */
+.sidebar nav.has-indicator .nav-item.active {
+  background: transparent;
+}
+
+.nav-item.active svg,
+.nav-item.active:hover svg {
   color: var(--accent);
 }
 
+/* A short pop when a section becomes active */
+.nav-item.active svg {
+  animation: nav-icon-pop 360ms var(--ease-spring);
+}
+
+@keyframes nav-icon-pop {
+  0% { transform: scale(1); }
+  45% { transform: scale(1.24); }
+  100% { transform: scale(1); }
+}
+
+/* The new section rises into place, so a switch reads as moving, not flashing */
+.section-enter {
+  animation: section-enter 240ms var(--ease-glide) backwards;
+}
+
+@keyframes section-enter {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+}
+
 .sidebar-footer {
-  margin-top: auto;
-  padding: 14px 10px 0;
+  margin: auto -12px 0;
+  padding: 14px 22px 0;
   border-top: 1px solid var(--line);
 }
 
@@ -232,32 +397,37 @@ a {
   background: var(--ink-3);
 }
 
-.status-dot.online { background: var(--pass); box-shadow: 0 0 0 3px rgb(21 128 61 / 0.15); }
+.status-dot.online { background: var(--pass); box-shadow: 0 0 0 3px color-mix(in srgb, var(--pass) 18%, transparent); }
 .status-dot.partial { background: var(--warn); }
 .status-dot.offline { background: var(--fail); }
 
 .main-col {
   min-width: 0;
+  min-height: 0;
   display: flex;
   flex-direction: column;
 }
 
+/* Only the page scrolls, below the top bar, so the scrollbar never runs into the title bar */
+.main-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
 .topbar {
-  position: sticky;
-  top: 0;
+  position: relative;
   z-index: 40;
   display: flex;
   align-items: center;
   gap: 12px;
-  height: 54px;
-  padding: 0 28px;
-  background: rgb(245 246 248 / 0.92);
+  flex: none;
+  height: var(--topbar-h);
+  padding: 0 var(--gutter) 0 calc(var(--gutter) - 8px);
+  background: color-mix(in srgb, var(--ground) 92%, transparent);
   backdrop-filter: blur(8px);
   border-bottom: 1px solid var(--line);
-}
-
-.topbar .menu-toggle {
-  display: none;
 }
 
 .breadcrumb {
@@ -289,49 +459,113 @@ a {
   flex: 1;
   min-width: 0;
   width: 100%;
-  max-width: 1480px;
-  padding: 24px 28px 48px;
+  max-width: 1760px;
+  padding: var(--gutter) var(--gutter) calc(var(--gutter) * 1.5);
+  container: main / inline-size;
 }
 
-.sidebar-scrim {
-  display: none;
+/* Desktop app title bar. In the desktop window the top bar and the sidebar's brand are the
+   window's title bar (app-region is ignored in a browser): empty space drags the window,
+   controls inside stay clickable. */
+.topbar,
+.sidebar-brand {
+  app-region: drag;
 }
 
-@media (max-width: 900px) {
-  .app-shell {
-    grid-template-columns: minmax(0, 1fr);
-  }
-  .sidebar {
-    position: fixed;
-    z-index: 90;
-    left: 0;
-    width: min(86vw, 300px);
-    transform: translateX(-100%);
-    visibility: hidden;
-    transition: transform 200ms var(--ease), visibility 0s 200ms;
-  }
-  .sidebar.open {
-    transform: none;
-    visibility: visible;
-    box-shadow: var(--shadow-md);
-    transition: transform 200ms var(--ease);
-  }
-  .sidebar-scrim.open {
-    display: block;
-    position: fixed;
-    inset: 0;
-    z-index: 80;
-    background: rgb(17 24 39 / 0.35);
-  }
-  .topbar {
-    padding: 0 12px;
-  }
-  .topbar .menu-toggle {
-    display: inline-flex;
-  }
-  .main-content {
-    padding: 16px 14px 40px;
-  }
+.topbar button,
+.topbar a,
+.topbar input,
+.topbar select {
+  app-region: no-drag;
+}
+
+.topbar-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: auto;
+}
+
+.window-controls {
+  display: flex;
+  align-self: stretch;
+  margin-left: 8px;
+  margin-right: calc(-1 * var(--gutter));
+}
+
+.window-btn {
+  display: grid;
+  place-items: center;
+  width: 46px;
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+  font: 10px/1 'Segoe Fluent Icons', 'Segoe MDL2 Assets';
+  cursor: default;
+}
+
+.window-btn.minimize { app-region: minimize; }
+.window-btn.maximize { app-region: maximize; }
+.window-btn.close { app-region: close; }
+
+.window-btn:hover { background: color-mix(in srgb, var(--ink) 7%, transparent); }
+.window-btn:active { background: color-mix(in srgb, var(--ink) 11%, transparent); }
+.window-btn.close:hover { background: #c42b1c; color: #fff; }
+.window-btn.close:active { background: #b3261a; color: #fff; }
+.window-btn:focus-visible { outline-offset: -2px; }
+
+/* Icon rail: the sidebar at narrow window widths, or when the user collapses it */
+.app-shell.rail .sidebar {
+  padding: 0 10px 14px;
+}
+
+.app-shell.rail .sidebar-brand {
+  justify-content: center;
+  margin-inline: -10px;
+  padding: 0;
+}
+
+.app-shell.rail .nav-group + .nav-group {
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+}
+
+.app-shell.rail .nav-item {
+  justify-content: center;
+  padding-inline: 0;
+}
+
+.app-shell.rail .sidebar-footer {
+  display: flex;
+  justify-content: center;
+  margin-inline: -10px;
+  padding: 14px 0 0;
+}
+
+.app-shell.rail .system-status .status-dot {
+  margin-top: 0;
+}
+
+/* Kept for screen readers, hidden on screen */
+.app-shell.rail .brand-text,
+.app-shell.rail .nav-group-label,
+.app-shell.rail .nav-label,
+.app-shell.rail .status-text {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+
+/* Short windows: give the height back to the work */
+@media (max-height: 720px) {
+  :root { --topbar-h: 48px; }
+  .nav-group + .nav-group { margin-top: 12px; }
+  .nav-item { min-height: 34px; padding-block: 6px; }
+  .main-content { padding-top: 18px; }
 }
 
 /* ════════ Page header ════════ */
@@ -341,7 +575,7 @@ a {
   justify-content: space-between;
   gap: 16px;
   flex-wrap: wrap;
-  margin-bottom: 20px;
+  margin-bottom: var(--gap);
 }
 
 .page-header-main {
@@ -378,8 +612,8 @@ a {
   background: var(--surface);
   border: 1px solid var(--line);
   border-radius: var(--r-card);
-  padding: 20px 22px;
-  margin-bottom: 20px;
+  padding: var(--pad);
+  margin-bottom: var(--gap);
   box-shadow: var(--shadow-sm);
   width: 100%;
   min-width: 0;
@@ -484,7 +718,7 @@ select.form-control {
 .form-select:hover,
 .form-textarea:hover,
 .form-control:hover {
-  border-color: #b8bec8;
+  border-color: var(--line-hover);
 }
 
 .form-input:focus,
@@ -582,7 +816,7 @@ input[type='radio'] {
   transition: transform var(--m-in) var(--ease);
 }
 
-.switch input:checked + .switch-track { background: var(--accent); }
+.switch input:checked + .switch-track { background: var(--accent-fill); }
 .switch input:checked + .switch-track::after { transform: translateX(16px); }
 .switch input:focus-visible + .switch-track { outline: 2px solid var(--accent); outline-offset: 2px; }
 .switch input:disabled + .switch-track { opacity: 0.5; }
@@ -636,7 +870,7 @@ input[type='radio'] {
 
 .segmented button:disabled { opacity: 0.5; cursor: not-allowed; }
 
-@media (max-width: 560px) {
+@container (max-width: 480px) {
   .segmented {
     display: grid;
     grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -764,12 +998,12 @@ input[type='radio'] {
 .btn:active:not(:disabled) { transform: scale(0.98); }
 
 .btn-primary {
-  background: var(--accent);
-  color: #fff;
-  box-shadow: 0 1px 2px rgb(43 80 216 / 0.25);
+  background: var(--accent-fill);
+  color: var(--on-fill);
+  box-shadow: 0 1px 2px color-mix(in srgb, var(--accent-fill) 25%, transparent);
 }
 
-.btn-primary:hover:not(:disabled) { background: var(--accent-hover); }
+.btn-primary:hover:not(:disabled) { background: var(--accent-fill-hover); }
 
 .btn-secondary {
   background: var(--surface);
@@ -780,27 +1014,27 @@ input[type='radio'] {
 
 .btn-secondary:hover:not(:disabled) {
   background: var(--hover);
-  border-color: #b8bec8;
+  border-color: var(--line-hover);
 }
 
 .btn-danger {
   background: var(--surface);
-  border-color: rgb(185 28 28 / 0.35);
+  border-color: color-mix(in srgb, var(--fail) 35%, transparent);
   color: var(--fail);
 }
 
 .btn-danger:hover:not(:disabled) {
-  background: var(--fail);
-  border-color: var(--fail);
-  color: #fff;
+  background: var(--fail-fill);
+  border-color: var(--fail-fill);
+  color: var(--on-fill);
 }
 
 .btn-danger-solid {
-  background: var(--fail);
-  color: #fff;
+  background: var(--fail-fill);
+  color: var(--on-fill);
 }
 
-.btn-danger-solid:hover:not(:disabled) { background: #991b1b; }
+.btn-danger-solid:hover:not(:disabled) { background: var(--fail-fill-hover); }
 
 .btn-ghost {
   background: none;
@@ -961,10 +1195,10 @@ input[type='radio'] {
 
 .alert-body { min-width: 0; flex: 1; }
 
-.alert-info { background: var(--accent-soft); border-color: rgb(43 80 216 / 0.18); color: #1e3a9c; }
-.alert-warning { background: var(--warn-soft); border-color: rgb(180 83 9 / 0.22); color: #7c3a06; }
-.alert-danger { background: var(--fail-soft); border-color: rgb(185 28 28 / 0.2); color: #8f1717; }
-.alert-success { background: var(--pass-soft); border-color: rgb(21 128 61 / 0.2); color: #12612f; }
+.alert-info { background: var(--accent-soft); border-color: color-mix(in srgb, var(--accent) 22%, transparent); color: var(--info-ink); }
+.alert-warning { background: var(--warn-soft); border-color: color-mix(in srgb, var(--warn) 24%, transparent); color: var(--warn-ink); }
+.alert-danger { background: var(--fail-soft); border-color: color-mix(in srgb, var(--fail) 22%, transparent); color: var(--fail-ink); }
+.alert-success { background: var(--pass-soft); border-color: color-mix(in srgb, var(--pass) 22%, transparent); color: var(--pass-ink); }
 
 /* ════════ Empty and loading ════════ */
 .empty-state {
@@ -1019,8 +1253,8 @@ input[type='radio'] {
   display: inline-block;
   width: 16px;
   height: 16px;
-  border: 2px solid rgb(255 255 255 / 0.35);
-  border-top-color: #fff;
+  border: 2px solid color-mix(in srgb, var(--on-fill) 35%, transparent);
+  border-top-color: var(--on-fill);
   border-radius: 50%;
   animation: spin 0.8s linear infinite;
 }
@@ -1054,15 +1288,17 @@ input[type='radio'] {
 .row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .muted { color: var(--ink-3); }
 
-@media (max-width: 720px) {
+@container (max-width: 600px) {
   .grid-2 { grid-template-columns: minmax(0, 1fr); }
 }
 
 /* ════════ List / detail (results, batches, assessments) ════════ */
+/* List and detail stay side by side at every window size the app allows;
+   the list narrows first, then the detail pane reflows inside itself. */
 .split {
   display: grid;
-  grid-template-columns: minmax(290px, 360px) minmax(0, 1fr);
-  gap: 20px;
+  grid-template-columns: clamp(300px, 30cqi, 420px) minmax(0, 1fr);
+  gap: var(--gap);
   align-items: start;
 }
 
@@ -1070,16 +1306,17 @@ input[type='radio'] {
 
 .list-card {
   position: sticky;
-  top: 74px;
+  top: var(--gap);
+  container: list / inline-size;
   display: flex;
   flex-direction: column;
-  max-height: calc(100vh - 96px);
+  max-height: calc(max(100dvh, var(--app-min-h)) - var(--topbar-h) - 2 * var(--gap));
   padding: 0;
   overflow: hidden;
 }
 
 .list-card-head {
-  padding: 18px 18px 12px;
+  padding: var(--pad) var(--pad) 14px;
   border-bottom: 1px solid var(--line);
 }
 
@@ -1089,7 +1326,7 @@ input[type='radio'] {
   display: flex;
   flex-direction: column;
   gap: 8px;
-  margin-top: 12px;
+  margin-top: 14px;
 }
 
 .list-tools-row {
@@ -1099,11 +1336,17 @@ input[type='radio'] {
 
 .list-tools-row > * { flex: 1; min-width: 0; }
 
+/* Two filters side by side only when each can show its whole label */
+@container list (max-width: 379px) {
+  .list-tools-row { flex-direction: column; }
+  .list-tools-row > * { flex: none; }
+}
+
 .list-scroll {
   flex: 1;
   min-height: 120px;
   overflow-y: auto;
-  padding: 6px;
+  padding: var(--row-inset);
 }
 
 .list-foot {
@@ -1112,7 +1355,7 @@ input[type='radio'] {
   justify-content: space-between;
   gap: 8px;
   flex-wrap: wrap;
-  padding: 10px 14px;
+  padding: 12px var(--pad);
   border-top: 1px solid var(--line);
   font-size: 13px;
   color: var(--ink-3);
@@ -1123,7 +1366,8 @@ input[type='radio'] {
   align-items: center;
   gap: 10px;
   width: 100%;
-  padding: 9px 10px;
+  /* Inset so a row's checkbox lines up with the list header's text */
+  padding: 10px calc(var(--pad) - var(--row-inset));
   border-radius: 10px;
   transition: background-color var(--m-out) var(--ease);
 }
@@ -1188,6 +1432,7 @@ input[type='radio'] {
 .score-fail { color: var(--fail); }
 
 .detail-card {
+  container: detail / inline-size;
   padding: 0;
   overflow: hidden;
 }
@@ -1198,7 +1443,7 @@ input[type='radio'] {
   justify-content: space-between;
   gap: 14px;
   flex-wrap: wrap;
-  padding: 18px 22px;
+  padding: var(--pad);
   border-bottom: 1px solid var(--line);
 }
 
@@ -1216,7 +1461,7 @@ input[type='radio'] {
 }
 
 .detail-body {
-  padding: 20px 22px 24px;
+  padding: var(--pad) var(--pad) calc(var(--pad) + 4px);
 }
 
 .pager {
@@ -1271,11 +1516,11 @@ input[type='radio'] {
 .answer-pane {
   border-right: 1px solid var(--line);
   background: var(--surface-2);
-  padding: 20px 22px;
-  max-height: calc(100vh - 140px);
+  padding: var(--pad);
+  max-height: calc(max(100dvh, var(--app-min-h)) - var(--topbar-h) - 86px);
   overflow-y: auto;
   position: sticky;
-  top: 74px;
+  top: var(--gap);
 }
 
 .answer-pane h3 {
@@ -1292,11 +1537,10 @@ input[type='radio'] {
   max-width: 72ch;
 }
 
-@media (max-width: 1100px) {
-  .split { grid-template-columns: minmax(0, 1fr); }
-  .list-card { position: static; max-height: 420px; }
+/* The student's answer sits beside the grade only when the detail pane is wide enough */
+@container detail (max-width: 760px) {
   .with-answer { grid-template-columns: minmax(0, 1fr); }
-  .answer-pane { position: static; border-right: 0; border-bottom: 1px solid var(--line); max-height: 360px; }
+  .answer-pane { position: static; border-right: 0; border-bottom: 1px solid var(--line); max-height: 320px; }
 }
 
 /* Section within the detail panel */
@@ -1367,8 +1611,8 @@ input[type='radio'] {
 
 .note svg { flex: none; margin-top: 2px; }
 .note ul { padding-left: 16px; margin-top: 2px; }
-.note-warn { background: var(--warn-soft); color: #7c3a06; }
-.note-fail { background: var(--fail-soft); color: #8f1717; }
+.note-warn { background: var(--warn-soft); color: var(--warn-ink); }
+.note-fail { background: var(--fail-soft); color: var(--fail-ink); }
 
 /* How each expected equation or number was matched */
 .math-checks {
@@ -1649,7 +1893,7 @@ details.disclosure[open] > summary svg { transform: rotate(90deg); }
   align-items: center;
   justify-content: center;
   padding: 16px;
-  background: rgb(17 24 39 / 0.45);
+  background: var(--scrim);
 }
 
 .confirm-modal-dialog {
@@ -1803,6 +2047,10 @@ details.disclosure[open] > summary svg { transform: rotate(90deg); }
   *::after {
     transition: none !important;
     scroll-behavior: auto !important;
+  }
+  .nav-item.active svg,
+  .section-enter {
+    animation: none;
   }
   .spin,
   .spinner {

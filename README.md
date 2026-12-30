@@ -179,6 +179,20 @@ npm run dev
 
 The frontend calls the backend at `/api` on its own address, and the Vite server (`npm run dev` and `npm run preview`) forwards those requests to `http://127.0.0.1:8000`. To use a backend somewhere else, set `VITE_API_BASE` before building, for example `VITE_API_BASE=http://127.0.0.1:8000/api`. Every backend route is available both with and without the `/api` prefix.
 
+### 4. Desktop App
+Satyank can also run as a desktop window instead of two servers and a browser tab. The window runs the backend in the same process and shows the built frontend in the system web view (Edge WebView2 on Windows).
+
+```bash
+pip install -r requirements-desktop.txt
+
+# Build the interface once, and again after every frontend change
+npm --prefix frontend run build
+
+python -m backend.desktop
+```
+
+The window opens at 1280 × 800 and can't be made smaller than 960 × 600 of page space; the layout adapts to any size above that. On Windows, Satyank's top bar is the window's title bar, with its own minimize, maximize and close buttons; drag its empty space to move the window. Closing the window stops the backend. It uses port 8000 like the development server, so stop `uvicorn` first; if the port is taken, the window says so instead of starting a second backend on the same data.
+
 ---
 
 ## Core API Endpoints

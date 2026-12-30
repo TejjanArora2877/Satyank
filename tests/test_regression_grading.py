@@ -756,12 +756,14 @@ def test_results_layout_full_width_and_two_column_grid():
     jsx_content = jsx_path.read_text(encoding="utf-8")
 
     # Results are a list beside a detail card. The detail column takes the remaining width and may
-    # shrink below its content (minmax(0, 1fr)), so long feedback never pushes the page sideways;
-    # a narrow window stacks the two.
+    # shrink below its content (minmax(0, 1fr)), so long feedback never pushes the page sideways.
+    # The desktop window never gets narrow enough to stack them; instead a narrow detail card
+    # (its own width, a container query) moves the student's answer above the grade.
     assert ".split {" in css_content
-    assert "grid-template-columns: minmax(290px, 360px) minmax(0, 1fr)" in css_content
-    assert ".split { grid-template-columns: minmax(0, 1fr); }" in css_content
+    assert "grid-template-columns: clamp(300px, 30cqi, 420px) minmax(0, 1fr)" in css_content
     assert ".detail-card {" in css_content
+    assert "container: detail / inline-size" in css_content
+    assert "@container detail (max-width: 760px)" in css_content
 
     # The student's answer and the criterion names wrap instead of overflowing.
     assert ".answer-text {" in css_content

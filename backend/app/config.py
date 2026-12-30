@@ -8,6 +8,8 @@ class Settings(BaseSettings):
     HOST: str = "127.0.0.1"
     PORT: int = 8000
     DEBUG: bool = False
+    # The desktop app turns this on so the built frontend (frontend/dist) is served at /
+    SERVE_FRONTEND: bool = False
     LOG_LEVEL: str = "INFO"
 
     # Storage paths
