@@ -1,4 +1,4 @@
-from typing import List, Optional, Dict, Any
+from typing import List, Literal, Optional, Dict, Any
 from pydantic import BaseModel, Field
 
 # -------------------------------------------------------------
@@ -28,6 +28,10 @@ class RubricCriterionCreate(BaseModel):
     name: str = Field(..., min_length=1, description="Criterion name")
     description: str = Field(..., min_length=1, description="Detailed concept explanation")
     max_marks: float = Field(..., gt=0, description="Max marks for this criterion")
+    answer_type: Literal["auto", "prose", "math"] = Field(
+        "auto",
+        description="'math' grades by mathematical equivalence, 'prose' by meaning, 'auto' decides from the rubric",
+    )
 
 class RubricCriterionResponse(BaseModel):
     id: str
@@ -36,6 +40,7 @@ class RubricCriterionResponse(BaseModel):
     description: str
     max_marks: float
     question_id: Optional[str] = None
+    answer_type: Literal["auto", "prose", "math"] = "auto"
 
 class AssessmentQuestionCreate(BaseModel):
     question_order: Optional[int] = Field(None, description="1-indexed question order")
@@ -107,6 +112,18 @@ class UCEScores(BaseModel):
     clarity: float = Field(..., description="Coherence, structural lucidity [0.0 - 1.0]")
     expression: float = Field(..., description="Technical vocabulary precision, absence of noise [0.0 - 1.0]")
 
+class MathCheckResult(BaseModel):
+    """How one expected mathematical answer was matched against the student's work."""
+    status: str = Field(..., description="equivalent, equivalent_value_unit_issue or not_equivalent")
+    method: str = ""
+    reference_text: str = ""
+    student_text: str = ""
+    mapping: Dict[str, str] = Field(default_factory=dict, description="Student symbol -> reference symbol")
+    note: str = ""
+    conflicting_answers: List[str] = Field(
+        default_factory=list, description="Other answers given to the same unknown elsewhere in the work",
+    )
+
 class CriterionGradingResult(BaseModel):
     criterion_name: str
     max_marks: float
@@ -119,6 +136,7 @@ class CriterionGradingResult(BaseModel):
     present_concepts: List[str] = Field(default_factory=list)
     uce_signals: Optional[UCEScores] = None
     supporting_citations: List[EvidenceCitation] = Field(default_factory=list)
+    math_checks: List[MathCheckResult] = Field(default_factory=list)
 
 class QuestionGradingResult(BaseModel):
     question_id: str
@@ -223,6 +241,82 @@ class BatchJobResponse(BaseModel):
     # Batches run one at a time: 0 = running (or finished), n = n batches ahead in the queue
     queue_position: int = 0
     results: List[BatchItemResult] = []
+    # Set for a batch imported from Google Classroom or Microsoft Teams
+    source: Optional[str] = None  # "classroom" | "teams"
+    external_assignment: Optional[Dict[str, Any]] = None
+    grades_sent_at: Optional[str] = None
 
 class BatchJobListResponse(BaseModel):
     batches: List[BatchJobResponse]
+
+# ─── Connect your school (Google Classroom, Microsoft Teams) ─────────────────────
+
+class ConnectorStatus(BaseModel):
+    provider: str                     # "classroom" | "teams"
+    name: str                         # "Google Classroom"
+    configured: bool                  # an app ID is available (Satyank's or the school's)
+    connected: bool
+    account_label: Optional[str] = None
+    connected_at: Optional[str] = None
+    client_id: Optional[str] = None   # the app ID in use (not secret: admins allow-list it)
+    uses_school_app: bool = False
+    school_client_id: Optional[str] = None
+    school_tenant: Optional[str] = None
+    redirect_uri: str
+    admin_consent_url: Optional[str] = None
+
+class ConnectorStatusList(BaseModel):
+    connectors: List[ConnectorStatus]
+
+class StartSignInResponse(BaseModel):
+    auth_url: str
+
+class SchoolAppRequest(BaseModel):
+    client_id: str = Field(..., min_length=1, max_length=200)
+    client_secret: Optional[str] = Field(None, max_length=500)  # Google only
+    tenant: Optional[str] = Field(None, max_length=100)         # Microsoft only
+
+class ExternalClass(BaseModel):
+    id: str
+    name: str
+    section: Optional[str] = None
+
+class ExternalClassList(BaseModel):
+    classes: List[ExternalClass]
+
+class ExternalAssignment(BaseModel):
+    id: str
+    title: str
+    max_points: Optional[float] = None
+    due: Optional[str] = None
+    can_send_grades: bool = True
+    send_grades_note: Optional[str] = None
+
+class ExternalAssignmentList(BaseModel):
+    assignments: List[ExternalAssignment]
+
+class ImportSubmissionsRequest(BaseModel):
+    assessment_id: str
+    class_id: str
+    class_name: Optional[str] = None
+    assignment_id: str
+    feedback_mode: Optional[str] = None
+    regrade_all: bool = False
+
+class ImportNote(BaseModel):
+    student: str
+    reason: str
+
+class ImportSubmissionsResponse(BaseModel):
+    batch: BatchJobResponse
+    imported: int
+    already_graded: int = 0
+    not_imported: List[ImportNote] = []
+
+class SendGradesRequest(BaseModel):
+    include_needs_review: bool = False
+
+class SendGradesResponse(BaseModel):
+    sent: int
+    not_sent: List[ImportNote] = []
+    grades_sent_at: Optional[str] = None

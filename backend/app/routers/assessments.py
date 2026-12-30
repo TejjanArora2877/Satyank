@@ -33,7 +33,8 @@ def _build_assessment(a_row, c_rows, q_rows) -> AssessmentResponse:
             name=c["name"],
             description=c["description"],
             max_marks=float(c["max_marks"]),
-            question_id=c["question_id"] if "question_id" in c.keys() else None
+            question_id=c["question_id"] if "question_id" in c.keys() else None,
+            answer_type=c["answer_type"] if "answer_type" in c.keys() and c["answer_type"] else "auto",
         )
         for c in c_rows
     ]
@@ -175,8 +176,8 @@ def create_assessment(data: AssessmentCreate):
                     crit_id = str(uuid.uuid4())
                     conn.execute("""
                         INSERT INTO rubric_criteria (
-                            id, assessment_id, question_id, order_index, name, description, max_marks
-                        ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                            id, assessment_id, question_id, order_index, name, description, max_marks, answer_type
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                     """, (
                         crit_id,
                         assessment_id,
@@ -184,7 +185,8 @@ def create_assessment(data: AssessmentCreate):
                         global_order,
                         crit.name.strip(),
                         crit.description.strip(),
-                        crit.max_marks
+                        crit.max_marks,
+                        crit.answer_type
                     ))
                     global_order += 1
     else:
@@ -237,8 +239,8 @@ def create_assessment(data: AssessmentCreate):
                 crit_id = str(uuid.uuid4())
                 conn.execute("""
                     INSERT INTO rubric_criteria (
-                        id, assessment_id, question_id, order_index, name, description, max_marks
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                        id, assessment_id, question_id, order_index, name, description, max_marks, answer_type
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                 """, (
                     crit_id,
                     assessment_id,
@@ -246,7 +248,8 @@ def create_assessment(data: AssessmentCreate):
                     idx + 1,
                     crit.name.strip(),
                     crit.description.strip(),
-                    crit.max_marks
+                    crit.max_marks,
+                    crit.answer_type
                 ))
 
     return _fetch_assessment_by_id(assessment_id)
@@ -361,8 +364,8 @@ def update_assessment(assessment_id: str, data: AssessmentUpdate):
                     crit_id = str(uuid.uuid4())
                     conn.execute("""
                         INSERT INTO rubric_criteria (
-                            id, assessment_id, question_id, order_index, name, description, max_marks
-                        ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                            id, assessment_id, question_id, order_index, name, description, max_marks, answer_type
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                     """, (
                         crit_id,
                         assessment_id,
@@ -370,7 +373,8 @@ def update_assessment(assessment_id: str, data: AssessmentUpdate):
                         global_order,
                         crit.name.strip(),
                         crit.description.strip(),
-                        crit.max_marks
+                        crit.max_marks,
+                        crit.answer_type
                     ))
                     global_order += 1
         else:
@@ -428,8 +432,8 @@ def update_assessment(assessment_id: str, data: AssessmentUpdate):
                 crit_id = str(uuid.uuid4())
                 conn.execute("""
                     INSERT INTO rubric_criteria (
-                        id, assessment_id, question_id, order_index, name, description, max_marks
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                        id, assessment_id, question_id, order_index, name, description, max_marks, answer_type
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                 """, (
                     crit_id,
                     assessment_id,
@@ -437,7 +441,8 @@ def update_assessment(assessment_id: str, data: AssessmentUpdate):
                     idx + 1,
                     crit.name.strip(),
                     crit.description.strip(),
-                    crit.max_marks
+                    crit.max_marks,
+                    crit.answer_type
                 ))
 
     return _fetch_assessment_by_id(assessment_id)

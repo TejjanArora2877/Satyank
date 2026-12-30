@@ -27,7 +27,15 @@ import {
 let nextRowKey = 0;
 const rowKey = () => `row-${++nextRowKey}`;
 
-const newCriterion = (fields = {}) => ({ _key: rowKey(), name: '', description: '', max_marks: 5, ...fields });
+const newCriterion = (fields = {}) => ({ _key: rowKey(), name: '', description: '', max_marks: 5, answer_type: 'auto', ...fields });
+
+// How a criterion is marked: 'auto' grades equations and numbers by mathematical
+// equivalence and everything else by meaning
+const ANSWER_TYPES = [
+  { value: 'auto', label: 'Auto' },
+  { value: 'prose', label: 'Text' },
+  { value: 'math', label: 'Math' },
+];
 
 const newQuestion = (questionOrder, criteria) => ({
   _key: rowKey(),
@@ -132,7 +140,8 @@ export default function AssessmentsRubrics({
           ]).map(c => newCriterion({
             name: c.name || '',
             description: c.description || '',
-            max_marks: parseFloat(c.max_marks) || 5
+            max_marks: parseFloat(c.max_marks) || 5,
+            answer_type: c.answer_type || 'auto'
           }))
         })));
       }
@@ -165,7 +174,8 @@ export default function AssessmentsRubrics({
         criteria: (q.criteria && q.criteria.length > 0 ? q.criteria : []).map(c => newCriterion({
           name: c.name,
           description: c.description,
-          max_marks: c.max_marks
+          max_marks: c.max_marks,
+          answer_type: c.answer_type || 'auto'
         }))
       })));
     } else {
@@ -174,7 +184,8 @@ export default function AssessmentsRubrics({
           ...newQuestion(1, (assessment.criteria || []).map(c => newCriterion({
             name: c.name,
             description: c.description,
-            max_marks: c.max_marks
+            max_marks: c.max_marks,
+            answer_type: c.answer_type || 'auto'
           }))),
           question_text: assessment.question || '',
           model_answer: assessment.model_answer || '',
@@ -301,7 +312,8 @@ export default function AssessmentsRubrics({
       criteria: questions.flatMap(q => q.criteria.map(c => ({
         name: c.name.trim(),
         description: c.description.trim(),
-        max_marks: parseFloat(c.max_marks)
+        max_marks: parseFloat(c.max_marks),
+        answer_type: c.answer_type || 'auto'
       }))),
       questions: questions.map((q, idx) => ({
         question_order: idx + 1,
@@ -311,7 +323,8 @@ export default function AssessmentsRubrics({
         criteria: q.criteria.map(c => ({
           name: c.name.trim(),
           description: c.description.trim(),
-          max_marks: parseFloat(c.max_marks)
+          max_marks: parseFloat(c.max_marks),
+          answer_type: c.answer_type || 'auto'
         }))
       }))
     };
@@ -553,6 +566,20 @@ export default function AssessmentsRubrics({
                         />
                       </div>
                       <div className="form-group" style={{ marginBottom: 10 }}>
+                        <label className="form-label" htmlFor={`c-${crit._key}-type`}>Marked as</label>
+                        <select
+                          id={`c-${crit._key}-type`}
+                          className="form-select"
+                          value={crit.answer_type || 'auto'}
+                          onChange={(e) => handleCriterionChange(qIdx, cIdx, 'answer_type', e.target.value)}
+                          title="Auto checks equations and numbers for mathematical equivalence and marks the rest by meaning"
+                        >
+                          {ANSWER_TYPES.map((t) => (
+                            <option key={t.value} value={t.value}>{t.label}</option>
+                          ))}
+                        </select>
+                      </div>
+                      <div className="form-group" style={{ marginBottom: 10 }}>
                         <label className="form-label" htmlFor={`c-${crit._key}-marks`}>Marks</label>
                         <input
                           id={`c-${crit._key}-marks`}
@@ -655,6 +682,8 @@ export default function AssessmentsRubrics({
                   <li key={c.id || c.name}>
                     <div>
                       <strong>{c.name}</strong>
+                      {c.answer_type === 'math' && <span className="badge badge-neutral rubric-type">Math</span>}
+                      {c.answer_type === 'prose' && <span className="badge badge-neutral rubric-type">Text</span>}
                       <div className="rubric-desc">{c.description}</div>
                     </div>
                     <span className="rubric-marks">{formatMark(c.max_marks)} marks</span>

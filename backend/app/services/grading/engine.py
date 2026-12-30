@@ -13,6 +13,8 @@ each other through cls, so all of them behave as methods of GradingEngine:
     proposition_check.py  checking one expected proposition: entailment, citations
     contradictions.py     whether the answer contradicts a proposition
     scoring.py            marks, reason, cognitive (UCE) metrics, excerpt, feedback
+    math_check.py         propositions graded by mathematical equivalence instead of NLI
+                          (the sympy logic itself is in math_equivalence.py)
 """
 import logging
 import time
@@ -43,6 +45,8 @@ from backend.app.services.grading.nli_batch import NLIBatchMixin
 from backend.app.services.grading.proposition_check import PropositionCheckMixin
 from backend.app.services.grading.contradictions import ContradictionsMixin
 from backend.app.services.grading.scoring import ScoringMixin
+from backend.app.services.grading.math_check import MathCheckMixin
+from backend.app.services.grading.math_equivalence import sympy_version
 
 logger = logging.getLogger(__name__)
 
@@ -55,6 +59,7 @@ class GradingEngine(
     PropositionCheckMixin,
     ContradictionsMixin,
     ScoringMixin,
+    MathCheckMixin,
 ):
     """Grades answers against rubric criteria; see the module docstring for the layout."""
 
@@ -77,7 +82,9 @@ class GradingEngine(
         feedback_mode: Optional[str] = None,
         feedback_stats: Optional[Dict[str, Any]] = None,
         citations: Optional[List[EvidenceCitation]] = None,
-        defer_llm_feedback: bool = False
+        defer_llm_feedback: bool = False,
+        answer_type: str = "auto",
+        criteria: Optional[List[Tuple[str, str, str]]] = None,
     ) -> Tuple[CriterionGradingResult, List[EvidenceCitation]]:
         """
         Evaluates a single rubric criterion deterministically.
@@ -111,12 +118,52 @@ class GradingEngine(
             cand_embs = ModelsLoader.encode_texts(candidate_windows)
 
         # Extract authoritative substantive propositions (administrative instructions filtered)
-        target_propositions = cls._extract_propositions(criterion_description, model_answer)
+        target_propositions = cls._extract_propositions(
+            criterion_description, model_answer, keep_math_only=answer_type != "prose"
+        )
+        # This criterion's own statements, before math routing: isolation must not treat
+        # them as another criterion's, whichever grader ends up deciding them
+        own_propositions = list(target_propositions)
+
+        # Propositions holding equations, expressions or numbers are graded by mathematical
+        # equivalence, grounded in the question, rubric and retrieved passages; NLI grades the rest
+        math_outcome = cls._route_math_propositions(
+            question=question,
+            criterion_name=criterion_name,
+            criterion_description=criterion_description,
+            model_answer=model_answer,
+            student_text=student_text,
+            target_propositions=target_propositions,
+            citations=citations,
+            answer_type=answer_type,
+            all_criteria_descriptions=all_criteria_descriptions,
+            criteria=criteria,
+        )
+        if math_outcome is not None:
+            target_propositions = math_outcome.target_propositions
+        math_decided = math_outcome.decided if math_outcome is not None else {}
+        # A statement that is only math ("States y = mx + c") was kept for the math checker.
+        # If math decided nothing for this criterion, NLI has no words to match: drop it, as
+        # the grader did before math checking, so a formula written in words is not marked
+        # down. When math decided some statements, the rest stay for NLI: "States x = 2.
+        # States y = 3." answered with only x = 2 must not count as complete.
+        math_only_left = [] if math_decided else [
+            p for p in target_propositions if not cls._extract_content_tokens(p)
+        ]
+        if math_only_left:
+            target_propositions = [p for p in target_propositions if p not in math_only_left] or [
+                p for p in cls._extract_propositions(criterion_description, model_answer, keep_math_only=False)
+            ]
+        nli_propositions = [p for p in target_propositions if p not in math_decided]
 
         # Extract model answer auxiliary propositions and key terminology
         model_propositions = cls._extract_model_answer_propositions(model_answer)
         # Check for enumeration list (e.g. applications, examples)
         enum_items, is_proportional = cls._extract_enumeration_items(criterion_description)
+        if math_decided:
+            # Proportional enumeration scoring would replace coverage outright and drop the
+            # math credit; the listed items are still graded as propositions
+            enum_items, is_proportional = [], False
 
         proposition_multipliers = []
         contradictions_found = []
@@ -139,12 +186,13 @@ class GradingEngine(
 
         # Precompute embeddings of other criteria and all assessment propositions for isolation
         isolation_texts = cls._isolation_texts(
-            criterion_name, target_propositions, all_criteria_descriptions, all_assessment_props
+            criterion_name, own_propositions + [p for p in target_propositions if p not in own_propositions],
+            all_criteria_descriptions, all_assessment_props
         )
         isolation_embs = ModelsLoader.encode_texts(isolation_texts) if isolation_texts else None
 
         # Precompute embeddings for all target propositions of this criterion
-        target_prop_embs = ModelsLoader.encode_texts(target_propositions) if target_propositions else None
+        target_prop_embs = ModelsLoader.encode_texts(nli_propositions) if nli_propositions else None
 
         # Precompute embeddings for all model answer auxiliary propositions in a single batch
         model_prop_embs = ModelsLoader.encode_texts(model_propositions) if model_propositions else None
@@ -153,10 +201,10 @@ class GradingEngine(
         # Vectorized Batch NLI Optimization:
         # Pre-collect all forward pairs (cand, prop) and (cand, aligned_model_prop) across all target propositions
         num_sentences = len(student_sentences)
-        known_table_headers = cls._known_table_headers(target_propositions, all_assessment_props, student_sentences)
+        known_table_headers = cls._known_table_headers(nli_propositions, all_assessment_props, student_sentences)
 
         prop_precomputed, fwd_pairs_to_batch = cls._collect_forward_nli_pairs(
-            target_propositions=target_propositions,
+            target_propositions=nli_propositions,
             target_prop_embs=target_prop_embs,
             model_propositions=model_propositions,
             model_prop_emb_map=model_prop_emb_map,
@@ -235,6 +283,16 @@ class GradingEngine(
             missing_concepts=missing_concepts,
             contradictions_found=contradictions_found,
         )
+        math_trace = []
+        if math_outcome is not None:
+            math_trace = cls._apply_math_outcome(
+                outcome=math_outcome,
+                prop_mult_map=prop_mult_map,
+                proposition_multipliers=proposition_multipliers,
+                present_concepts=present_concepts,
+                missing_concepts=missing_concepts,
+                matched_excerpt_windows=matched_excerpt_windows,
+            )
         score = cls._score_criterion(
             criterion_name=criterion_name,
             criterion_description=criterion_description,
@@ -324,7 +382,8 @@ class GradingEngine(
             missing_concepts=missing_concepts[:3],
             present_concepts=present_concepts[:3],
             uce_signals=uce,
-            supporting_citations=citations
+            supporting_citations=citations,
+            math_checks=math_trace,
         )
         if crit_fb_stats.get("needs_llm_feedback", False):
             setattr(result, "_needs_llm_feedback", True)
@@ -377,9 +436,15 @@ class GradingEngine(
         t_prep0 = time.perf_counter()
         all_assessment_props = [
             p for c in assessment.criteria
-            for p in cls._extract_propositions(c.description, assessment.model_answer)
+            for p in cls._extract_propositions(
+                c.description, assessment.model_answer,
+                keep_math_only=(getattr(c, "answer_type", "auto") or "auto") != "prose",
+            )
         ]
         all_criteria_descriptions = {c.name: c.description for c in assessment.criteria}
+        criteria_specs = [
+            (c.name, c.description, getattr(c, "answer_type", "auto") or "auto") for c in assessment.criteria
+        ]
         criterion_excerpts = cls._extract_criterion_excerpts(student_text, assessment.criteria)
 
         candidate_windows = []
@@ -413,7 +478,9 @@ class GradingEngine(
                 precomputed_cand_embs=cand_embs,
                 stage_timings=crit_timings,
                 feedback_mode=effective_feedback_mode,
-                defer_llm_feedback=True
+                defer_llm_feedback=True,
+                answer_type=getattr(crit, "answer_type", "auto") or "auto",
+                criteria=criteria_specs,
             )
             total_retrieval_ms += crit_timings.get("retrieval_ms", 0.0)
             total_scoring_ms += crit_timings.get("scoring_ms", 0.0)
@@ -427,6 +494,11 @@ class GradingEngine(
 
             if crit_res.contradictions_detected:
                 review_reasons.append(f"Contradiction detected in {crit.name}")
+            conflicting = [t for mc in crit_res.math_checks for t in mc.conflicting_answers]
+            if conflicting:
+                review_reasons.append(
+                    f"Several different answers given in {crit.name}: {', '.join(dict.fromkeys(conflicting))}"
+                )
 
             if getattr(crit_res, "_needs_llm_feedback", False):
                 criteria_to_batch.append({
@@ -492,6 +564,8 @@ class GradingEngine(
             review_reasons.append("No supporting institutional evidence was retrieved from the knowledge base.")
         if has_contra:
             requires_teacher_review = True
+        if any(mc.conflicting_answers for c in criterion_breakdowns for mc in c.math_checks):
+            requires_teacher_review = True
 
         # Guard C: Zero-Grounding Off-Topic Submission Guard
         if total_score == 0.0 and (not has_contra or (all_present_empty and max_cand_sim < 0.45)):
@@ -550,6 +624,7 @@ class GradingEngine(
             "embedding_model": settings.EMBEDDING_MODEL_NAME,
             "reranker_model": settings.RERANKER_MODEL_NAME,
             "nli_model": settings.NLI_MODEL_NAME,
+            "math_engine": f"sympy {sympy_version()}" if settings.MATH_EQUIVALENCE_ENABLED else "disabled",
             "total_citations_analyzed": len(unique_citations),
             "shannon_entropy": overall_entropy,
             "five_lens_cognitive_evaluation": five_lenses
@@ -892,6 +967,7 @@ class GradingEngine(
             "embedding_model": settings.EMBEDDING_MODEL_NAME,
             "reranker_model": settings.RERANKER_MODEL_NAME,
             "nli_model": settings.NLI_MODEL_NAME,
+            "math_engine": f"sympy {sympy_version()}" if settings.MATH_EQUIVALENCE_ENABLED else "disabled",
             "total_citations_analyzed": len(unique_citations),
             "shannon_entropy": overall_entropy,
             "five_lens_cognitive_evaluation": five_lenses,

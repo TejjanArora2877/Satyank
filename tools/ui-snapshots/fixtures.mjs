@@ -280,6 +280,19 @@ const HEALTH = {
  * Answers one /api request. Returns { status, body } or null when nothing matches,
  * in which case the caller answers 404 so a missing fixture shows up in the screenshot.
  */
+const CONNECTORS = [
+  {
+    provider: 'classroom', name: 'Google Classroom', configured: true, connected: false,
+    client_id: 'satyank-desktop.apps.googleusercontent.com', uses_school_app: false,
+    redirect_uri: 'http://127.0.0.1:8000/connections/classroom/callback', admin_consent_url: null,
+  },
+  {
+    provider: 'teams', name: 'Microsoft Teams', configured: false, connected: false,
+    client_id: null, uses_school_app: false,
+    redirect_uri: 'http://localhost:8000/connections/teams/callback', admin_consent_url: null,
+  },
+];
+
 export function answer(method, url) {
   const { pathname, searchParams } = new URL(url);
   const path = pathname.replace(/^.*?\/api/, '').replace(/\/+$/, '') || '/';
@@ -296,6 +309,9 @@ export function answer(method, url) {
   }
 
   if (path === '/grading/batches') return { status: 200, body: { batches: [] } };
+
+  // Connect your school: neither platform connected, Google set up, Teams not yet
+  if (path === '/connections') return { status: 200, body: { connectors: CONNECTORS } };
 
   if (path === '/grading/records/summary') {
     const assessmentId = searchParams.get('assessment_id');

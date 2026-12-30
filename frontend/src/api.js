@@ -212,6 +212,72 @@ export const api = {
     return handleResponse(res);
   },
 
+  // Connect your school (Google Classroom, Microsoft Teams)
+  async getConnections(signal) {
+    const res = await fetch(`${API_BASE}/connections`, { signal });
+    return handleResponse(res);
+  },
+
+  async getConnection(provider, signal) {
+    const res = await fetch(`${API_BASE}/connections/${provider}`, { signal });
+    return handleResponse(res);
+  },
+
+  async startSignIn(provider) {
+    const res = await fetch(`${API_BASE}/connections/${provider}/start`, { method: 'POST' });
+    return handleResponse(res);
+  },
+
+  async disconnect(provider) {
+    const res = await fetch(`${API_BASE}/connections/${provider}`, { method: 'DELETE' });
+    return handleResponse(res);
+  },
+
+  async setSchoolApp(provider, app) {
+    const res = await fetch(`${API_BASE}/connections/${provider}/school-app`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(app),
+    });
+    return handleResponse(res);
+  },
+
+  async clearSchoolApp(provider) {
+    const res = await fetch(`${API_BASE}/connections/${provider}/school-app`, { method: 'DELETE' });
+    return handleResponse(res);
+  },
+
+  async getSchoolClasses(provider, signal) {
+    const res = await fetch(`${API_BASE}/connections/${provider}/classes`, { signal });
+    return handleResponse(res);
+  },
+
+  async getSchoolAssignments(provider, classId, signal) {
+    const res = await fetch(
+      `${API_BASE}/connections/${provider}/classes/${encodeURIComponent(classId)}/assignments`,
+      { signal }
+    );
+    return handleResponse(res);
+  },
+
+  async importSchoolSubmissions(provider, payload) {
+    const res = await fetch(`${API_BASE}/connections/${provider}/import`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    return handleResponse(res);
+  },
+
+  async sendGradesToSchool(batchId, includeNeedsReview = false) {
+    const res = await fetch(`${API_BASE}/connections/batches/${encodeURIComponent(batchId)}/send-grades`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ include_needs_review: includeNeedsReview }),
+    });
+    return handleResponse(res);
+  },
+
   async deleteSelectedGradingRecords(recordIds) {
     const res = await fetch(`${API_BASE}/grading/records/delete-batch`, {
       method: 'POST',

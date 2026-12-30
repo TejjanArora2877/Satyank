@@ -1,6 +1,7 @@
 import os
 import io
 import csv
+import json
 import time
 import uuid
 import shutil
@@ -10,7 +11,7 @@ import queue
 import threading
 from contextlib import nullcontext
 from datetime import datetime, timezone
-from typing import List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 from backend.app.config import settings
 from backend.app.errors import UserFacingError, public_error_message
@@ -146,21 +147,37 @@ class BatchManager:
         assessment: AssessmentResponse,
         extracted_files: List[Tuple[str, str]],
         temp_dir: str,
-        feedback_mode: Optional[str] = None
+        feedback_mode: Optional[str] = None,
+        source: Optional[str] = None,
+        external_assignment: Optional[Dict[str, Any]] = None,
+        external_refs: Optional[List[Dict[str, Any]]] = None
     ) -> BatchJobResponse:
-        """Stores the job with one pending item per file and queues it for the worker."""
+        """
+        Stores the job with one pending item per file and queues it for the worker.
+        A batch imported from Google Classroom or Teams also records where it came from
+        (`source`, `external_assignment`) and, per file, the submission it belongs to
+        (`external_refs`, aligned with `extracted_files`), so its grades can be sent back.
+        """
+        if external_refs is not None and len(external_refs) != len(extracted_files):
+            raise ValueError("external_refs must have one entry per file.")
         batch_id = str(uuid.uuid4())
         now_iso = datetime.now(timezone.utc).isoformat()
         with get_db() as conn:
             conn.execute("""
                 INSERT INTO batch_jobs (
-                    batch_id, assessment_id, assessment_title, feedback_mode, temp_dir, status, created_at
-                ) VALUES (?, ?, ?, ?, ?, 'processing', ?)
-            """, (batch_id, assessment.id, assessment.title, feedback_mode, temp_dir, now_iso))
+                    batch_id, assessment_id, assessment_title, feedback_mode, temp_dir, status, created_at,
+                    source, external_assignment
+                ) VALUES (?, ?, ?, ?, ?, 'processing', ?, ?, ?)
+            """, (batch_id, assessment.id, assessment.title, feedback_mode, temp_dir, now_iso,
+                  source, json.dumps(external_assignment) if external_assignment is not None else None))
             conn.executemany("""
-                INSERT INTO batch_items (batch_id, seq, filename, file_path, status)
-                VALUES (?, ?, ?, ?, 'pending')
-            """, [(batch_id, i, name, path) for i, (name, path) in enumerate(extracted_files)])
+                INSERT INTO batch_items (batch_id, seq, filename, file_path, status, external_ref)
+                VALUES (?, ?, ?, ?, 'pending', ?)
+            """, [
+                (batch_id, i, name, path,
+                 json.dumps(external_refs[i]) if external_refs is not None else None)
+                for i, (name, path) in enumerate(extracted_files)
+            ])
         cls._enqueue(batch_id)
         return cls.get_batch(batch_id)
 
@@ -238,7 +255,10 @@ class BatchManager:
             completed_at=job["completed_at"],
             total_duration_s=total_duration_s,
             queue_position=queue_position,
-            results=results
+            results=results,
+            source=job["source"],
+            external_assignment=json.loads(job["external_assignment"]) if job["external_assignment"] else None,
+            grades_sent_at=job["grades_sent_at"]
         )
 
     @classmethod

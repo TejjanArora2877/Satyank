@@ -7,8 +7,8 @@ marks the changed pixels in red.
 
 What it captures, at desktop (1440 × 900) and mobile (390 × 844) sizes:
 
-- the four app sections: Reference materials, Assessments & rubrics, Grade answers,
-  Results & review (with a graded answer open). The `/api` calls are answered with fixed
+- the five app sections: Reference materials, Assessments & rubrics, Grade answers,
+  Results & review (with a graded answer open), Connect your school. The `/api` calls are answered with fixed
   sample data from `fixtures.mjs`, so no backend, models or Ollama are needed.
 - the landing page, one image per section, so a change in one section doesn't flag the
   whole page.

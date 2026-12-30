@@ -100,6 +100,26 @@ class _OfflineHttpx(types.ModuleType):
         return httpx.AsyncClient(*args, **kwargs)
 
 
+# ---------------------------------------------------------------------------
+# School connectors: no real Google / Microsoft traffic and no real credential store
+# ---------------------------------------------------------------------------
+
+def _refuse_connector(request: httpx.Request):
+    raise httpx.ConnectError("School connectors have no network in tests (use a MockTransport)", request=request)
+
+
+@pytest.fixture(autouse=True)
+def connectors_offline():
+    from backend.app.services.connectors import base as connector_base, http as connector_http, oauth, token_store
+    connector_http.set_transport(httpx.MockTransport(_refuse_connector))
+    token_store.set_backend(token_store.MemoryKeyring())
+    yield
+    connector_http.set_transport(None)
+    token_store.set_backend(None)
+    oauth.clear_pending()
+    connector_base._access_tokens.clear()
+
+
 @pytest.fixture(autouse=True)
 def ollama_offline(request, monkeypatch):
     if _run_ollama(request.config):
@@ -172,6 +192,8 @@ def clean_database():
         conn.execute("DELETE FROM bm25_terms")
         conn.execute("DELETE FROM batch_items")
         conn.execute("DELETE FROM batch_jobs")
+        conn.execute("DELETE FROM connector_accounts")
+        conn.execute("DELETE FROM connector_apps")
         conn.execute("DELETE FROM rubric_criteria")
         conn.execute("DELETE FROM grading_records")
         conn.execute("DELETE FROM assessment_questions")
