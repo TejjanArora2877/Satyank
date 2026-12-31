@@ -140,7 +140,7 @@ Input: question text, question total marks, doc scope, and optionally the teache
   - 422 when every part is uncovered ("The selected textbooks don't cover this question").
 - Requests run in the worker threadpool (plain `def`). Each Ollama call uses `OLLAMA_GENERATION_TIMEOUT_SECONDS`; a timeout returns 504 for that question only.
 
-### D. Persistence (migration 4)
+### D. Persistence (migration 6)
 - `assessment_questions.generation TEXT NULL` holds JSON:
   `{"model_answer": "generated" | "teacher", "rubric": "generated", "edited": bool, "model": "...", "generated_at": "...", "sources": [...], "warnings": [...], "uncovered_parts": [...], "criterion_warnings": {"<criterion name>": [...]}}`.
   `criterion_warnings` keeps each criterion's warnings, so they are shown again after saving; it is empty for records saved before it was added.

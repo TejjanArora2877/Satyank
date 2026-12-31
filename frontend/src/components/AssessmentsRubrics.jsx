@@ -67,10 +67,19 @@ const CREATE_TABS = {
 
 const DEFAULT_CRITERION_MARKS = 5;
 const newCriterion = (fields = {}) => ({
-  _key: rowKey(), name: '', description: '', max_marks: DEFAULT_CRITERION_MARKS, ...fields,
+  _key: rowKey(), name: '', description: '', max_marks: DEFAULT_CRITERION_MARKS, answer_type: 'auto', ...fields,
 });
 // A criterion row as the form added it, which nobody has filled in
-const isUntouchedCriterion = (c) => isBlankCriterion(c) && Number(c.max_marks) === DEFAULT_CRITERION_MARKS;
+const isUntouchedCriterion = (c) => (
+  isBlankCriterion(c) && Number(c.max_marks) === DEFAULT_CRITERION_MARKS && c.answer_type === 'auto');
+
+// How a criterion is marked: 'auto' grades equations and numbers by mathematical
+// equivalence and everything else by meaning
+const ANSWER_TYPES = [
+  { value: 'auto', label: 'Auto' },
+  { value: 'prose', label: 'Text' },
+  { value: 'math', label: 'Math' },
+];
 
 const newQuestion = (questionOrder, criteria) => ({
   _key: rowKey(),
@@ -220,7 +229,8 @@ export default function AssessmentsRubrics({
         criteria: (q.criteria || []).map(c => newCriterion({
           name: c.name || '',
           description: c.description || '',
-          max_marks: parseFloat(c.max_marks) || 5
+          max_marks: parseFloat(c.max_marks) || 5,
+          answer_type: c.answer_type || 'auto'
         }))
       })));
       setGenState({});
@@ -265,6 +275,7 @@ export default function AssessmentsRubrics({
           name: c.name,
           description: c.description,
           max_marks: c.max_marks,
+          answer_type: c.answer_type || 'auto',
           warnings: q.generation?.criterion_warnings?.[c.name] || [],
         }))
       })));
@@ -274,7 +285,8 @@ export default function AssessmentsRubrics({
           ...newQuestion(1, (assessment.criteria || []).map(c => newCriterion({
             name: c.name,
             description: c.description,
-            max_marks: c.max_marks
+            max_marks: c.max_marks,
+            answer_type: c.answer_type || 'auto'
           }))),
           question_text: assessment.question || '',
           model_answer: assessment.model_answer || '',
@@ -582,7 +594,8 @@ export default function AssessmentsRubrics({
       criteria: questions.flatMap(q => q.criteria.map(c => ({
         name: c.name.trim(),
         description: c.description.trim(),
-        max_marks: parseFloat(c.max_marks)
+        max_marks: parseFloat(c.max_marks),
+        answer_type: c.answer_type || 'auto'
       }))),
       questions: questions.map((q, idx) => ({
         question_order: idx + 1,
@@ -593,7 +606,8 @@ export default function AssessmentsRubrics({
         criteria: q.criteria.map(c => ({
           name: c.name.trim(),
           description: c.description.trim(),
-          max_marks: parseFloat(c.max_marks)
+          max_marks: parseFloat(c.max_marks),
+          answer_type: c.answer_type || 'auto'
         }))
       }))
     };
@@ -899,6 +913,21 @@ export default function AssessmentsRubrics({
                         />
                       </div>
                       <div className="form-group" style={{ marginBottom: 10 }}>
+                        <label className="form-label" htmlFor={`c-${crit._key}-type`}>Marked as</label>
+                        <select
+                          id={`c-${crit._key}-type`}
+                          className="form-select"
+                          value={crit.answer_type || 'auto'}
+                          disabled={genBusy}
+                          onChange={(e) => handleCriterionChange(qIdx, cIdx, 'answer_type', e.target.value)}
+                          title="Auto checks equations and numbers for mathematical equivalence and marks the rest by meaning"
+                        >
+                          {ANSWER_TYPES.map((t) => (
+                            <option key={t.value} value={t.value}>{t.label}</option>
+                          ))}
+                        </select>
+                      </div>
+                      <div className="form-group" style={{ marginBottom: 10 }}>
                         <label className="form-label" htmlFor={`c-${crit._key}-marks`}>Marks</label>
                         <input
                           id={`c-${crit._key}-marks`}
@@ -1014,6 +1043,8 @@ export default function AssessmentsRubrics({
                   <li key={c.id || c.name}>
                     <div>
                       <strong>{c.name}</strong>
+                      {c.answer_type === 'math' && <span className="badge badge-neutral rubric-type">Math</span>}
+                      {c.answer_type === 'prose' && <span className="badge badge-neutral rubric-type">Text</span>}
                       <div className="rubric-desc">{c.description}</div>
                       {(question.generation?.criterion_warnings?.[c.name] || []).map((w) => (
                         <p key={w} style={{ margin: '4px 0 0', fontSize: 13, color: 'var(--warn)' }}>

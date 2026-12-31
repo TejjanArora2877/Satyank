@@ -4,10 +4,12 @@ Numbered SQLite schema migrations.
 Each migration runs once per database, inside its own transaction, and is recorded in
 the `schema_migrations` table only if it commits. On start, `migrate()` applies the
 ones the database has not had yet, after writing one backup of an existing database.
-A routine start with nothing pending is a single query.
+A routine start with nothing pending only reads `schema_migrations`.
 
 Adding a schema change:
-  1. Write `_m000N_short_name(conn)` below. It may assume every earlier migration ran.
+  1. Write `_m000N_short_name(conn)` below. It may assume every earlier migration ran
+     (except that 3, 4 and 5 can run after a later one on a database from before the
+     renumbering in _RENUMBERED, so 3 to 6 must stay independent of each other).
   2. Append `Migration(N, "what it does", _m000N_short_name)` to MIGRATIONS.
   3. Never edit, rename or renumber a migration that has been released: databases already
      recorded its number and name as applied and will not run it again.
@@ -290,13 +292,65 @@ def _m0002_bm25_tables(conn: sqlite3.Connection):
     conn.execute("CREATE INDEX idx_bm25_postings_doc ON bm25_postings(doc_key);")
 
 
+# ---------------------------------------------------------------------------
+# Migration 3: which text extraction produced a document's chunks
+# ---------------------------------------------------------------------------
+
 def _m0003_extraction_version(conn: sqlite3.Connection):
     # Which text extraction produced a document's chunks (see services/document_indexer.py).
     # Documents indexed before this column existed are version 1 and are re-indexed on start.
     conn.execute("ALTER TABLE documents ADD COLUMN extraction_version INTEGER NOT NULL DEFAULT 1;")
 
 
-def _m0004_question_generation(conn: sqlite3.Connection):
+# ---------------------------------------------------------------------------
+# Migration 4: how each criterion is graded (auto, prose or math)
+# ---------------------------------------------------------------------------
+
+def _m0004_criterion_answer_type(conn: sqlite3.Connection):
+    conn.execute(
+        "ALTER TABLE rubric_criteria ADD COLUMN answer_type TEXT NOT NULL DEFAULT 'auto' "
+        "CHECK (answer_type IN ('auto', 'prose', 'math'));"
+    )
+
+
+# ---------------------------------------------------------------------------
+# Migration 5: school connections (Google Classroom, Microsoft Teams)
+# ---------------------------------------------------------------------------
+
+def _m0005_school_connections(conn: sqlite3.Connection):
+    # The signed-in account per provider. Tokens are never stored here: they are kept
+    # in the operating system's credential store (connectors/token_store.py).
+    conn.execute("""
+        CREATE TABLE connector_accounts (
+            provider TEXT PRIMARY KEY,
+            account_label TEXT NOT NULL,
+            connected_at TEXT NOT NULL,
+            scopes TEXT
+        );
+    """)
+    # A school's own app ID, used instead of Satyank's (its secret, if any, is in the
+    # credential store too)
+    conn.execute("""
+        CREATE TABLE connector_apps (
+            provider TEXT PRIMARY KEY,
+            client_id TEXT NOT NULL,
+            tenant TEXT,
+            updated_at TEXT NOT NULL
+        );
+    """)
+    # Where an imported batch came from, so its grades can be sent back
+    conn.execute("ALTER TABLE batch_jobs ADD COLUMN source TEXT;")
+    conn.execute("ALTER TABLE batch_jobs ADD COLUMN external_assignment TEXT;")
+    conn.execute("ALTER TABLE batch_jobs ADD COLUMN grades_sent_at TEXT;")
+    conn.execute("ALTER TABLE batch_items ADD COLUMN external_ref TEXT;")
+    conn.execute("CREATE INDEX idx_batch_jobs_source ON batch_jobs(source);")
+
+
+# ---------------------------------------------------------------------------
+# Migration 6: which question parts were generated from the textbook
+# ---------------------------------------------------------------------------
+
+def _m0006_question_generation(conn: sqlite3.Connection):
     # JSON provenance of generated model answers / rubrics (models.QuestionGeneration); NULL when none.
     conn.execute("ALTER TABLE assessment_questions ADD COLUMN generation TEXT;")
 
@@ -305,7 +359,9 @@ MIGRATIONS: List[Migration] = [
     Migration(1, "baseline schema", _m0001_baseline),
     Migration(2, "BM25 index tables", _m0002_bm25_tables),
     Migration(3, "document extraction version", _m0003_extraction_version),
-    Migration(4, "question generation provenance", _m0004_question_generation),
+    Migration(4, "criterion answer_type", _m0004_criterion_answer_type),
+    Migration(5, "school connections", _m0005_school_connections),
+    Migration(6, "question generation provenance", _m0006_question_generation),
 ]
 
 
@@ -352,6 +408,43 @@ def latest_version() -> int:
     return MIGRATIONS[-1].version
 
 
+# Migrations that were released under another number, as (name, old number, new number).
+# GitLab's main numbered "criterion answer_type" 3 and "school connections" 4 while GitHub's
+# main used 3 for "document extraction version"; the merged history keeps GitHub's 3.
+# The rubric generation branch numbered "question generation provenance" 4 before main had a 4;
+# databases were used with it, so they are moved too.
+# A database still holding the old numbers is moved to the new ones (largest first, so the
+# numbers never collide), and the migrations it never had then run as missing ones.
+_RENUMBERED = (
+    ("question generation provenance", 4, 6),
+    ("school connections", 4, 5),
+    ("criterion answer_type", 3, 4),
+)
+
+
+def _renumber_moved_migrations(conn: sqlite3.Connection):
+    recorded = dict(conn.execute("SELECT version, name FROM schema_migrations").fetchall())
+    moves = [(name, old, new) for name, old, new in _RENUMBERED if recorded.get(old) == name]
+    if not moves:
+        return
+    # The copy keeps the old numbers, so the branch that wrote them can still open it
+    backup_database("pre-renumbering")
+    conn.execute("BEGIN IMMEDIATE;")
+    try:
+        for name, old, new in moves:
+            conn.execute("UPDATE schema_migrations SET version = ? WHERE version = ? AND name = ?", (new, old, name))
+        conn.execute("COMMIT;")
+    except Exception:
+        conn.execute("ROLLBACK;")
+        raise
+    for name, old, new in moves:
+        logger.warning(f"Schema migration '{name}' was recorded as version {old}; it is version {new} now.")
+
+
+def _applied_versions(conn: sqlite3.Connection) -> set:
+    return {r[0] for r in conn.execute("SELECT version FROM schema_migrations")}
+
+
 def _check_recorded_names(conn: sqlite3.Connection):
     """
     Refuses a database on which another change ran under one of our numbers (it was opened by a
@@ -380,6 +473,7 @@ def migrate() -> List[int]:
                 applied_at TEXT NOT NULL
             );
         """)
+        _renumber_moved_migrations(conn)
         _check_recorded_names(conn)
         version = _current_version(conn)
         if version > latest_version():
@@ -387,7 +481,10 @@ def migrate() -> List[int]:
                 f"The database is at schema version {version}, but this version of the app only "
                 f"knows up to {latest_version()}. Update the app, or restore an older database backup."
             )
-        pending = [m for m in MIGRATIONS if m.version > version]
+        # Every migration not recorded, not only those above the highest: a renumbered
+        # database can be missing one below it (see _RENUMBERED)
+        applied_before = _applied_versions(conn)
+        pending = [m for m in MIGRATIONS if m.version not in applied_before]
         if not pending:
             return []
 
@@ -400,7 +497,7 @@ def migrate() -> List[int]:
             # cannot both apply the same migration
             conn.execute("BEGIN IMMEDIATE;")
             try:
-                if _current_version(conn) >= m.version:
+                if m.version in _applied_versions(conn):
                     conn.execute("ROLLBACK;")
                     continue
                 m.apply(conn)

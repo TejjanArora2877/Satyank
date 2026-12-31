@@ -1,4 +1,4 @@
-"""Generation provenance (migration 4): stored per question, round-trips on create and update."""
+"""Generation provenance (migration 6): stored per question, round-trips on create and update."""
 import pytest
 from fastapi.testclient import TestClient
 

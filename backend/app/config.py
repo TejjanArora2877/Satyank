@@ -54,6 +54,22 @@ class Settings(BaseSettings):
     # Feedback Generation Strategy: "hybrid" (deterministic for full/zero marks, LLM for partial/contradictions) or "llm" (all LLM)
     FEEDBACK_MODE: str = "hybrid"
 
+    # Mathematical answers: rubric statements holding equations, expressions or numbers are
+    # graded by symbolic equivalence (sympy) instead of NLI. The relative tolerance applies
+    # to numbers when neither the reference's precision nor the question sets one.
+    MATH_EQUIVALENCE_ENABLED: bool = True
+    MATH_REL_TOLERANCE: float = 1e-3
+
+    # "Connect your school": import answers from Google Classroom and Microsoft Teams.
+    # Optional; nothing happens until a teacher signs in. These are Satyank's own app IDs;
+    # a school can enter its own on the connector page instead. A Google "Desktop app"
+    # client secret is not confidential (Google documents this for installed apps).
+    GOOGLE_CLIENT_ID: str = ""
+    GOOGLE_CLIENT_SECRET: str = ""
+    MICROSOFT_CLIENT_ID: str = ""
+    # Seconds to wait for Google / Microsoft before giving up on a request
+    CONNECTOR_TIMEOUT_SECONDS: float = 60.0
+
     @field_validator("DATA_DIR", "SQLITE_DB_PATH", "CHROMA_PERSIST_DIR", "BM25_PERSIST_DIR", "UPLOADS_DIR", mode="after")
     @classmethod
     def enforce_project_rooted_paths(cls, v: Path) -> Path:

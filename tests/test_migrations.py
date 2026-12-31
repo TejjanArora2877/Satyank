@@ -154,15 +154,63 @@ def test_database_from_newer_app_is_refused(db_path):
         migrations.migrate()
 
 
+def test_answer_type_migration_defaults_existing_criteria_to_auto(db_path, monkeypatch):
+    # A database at version 2, with a criterion written before answer_type existed
+    monkeypatch.setattr(migrations, "MIGRATIONS", [m for m in migrations.MIGRATIONS if m.version <= 2])
+    migrations.migrate()
+    conn = sqlite3.connect(str(db_path))
+    conn.executescript("""
+        INSERT INTO assessments (id, title, question, model_answer, total_marks, doc_scope, created_at, updated_at)
+        VALUES ('a1', 'Lines', 'Equation of a line?', 'y = mx + c', 2, 'ALL', '2026-01-01', '2026-01-01');
+        INSERT INTO rubric_criteria (id, assessment_id, order_index, name, description, max_marks)
+        VALUES ('c1', 'a1', 1, 'Equation', 'States y = mx + c.', 2);
+    """)
+    conn.commit()
+    conn.close()
+    monkeypatch.undo()
+    monkeypatch.setattr(settings, "SQLITE_DB_PATH", db_path)
+
+    assert migrations.migrate() == [m.version for m in migrations.MIGRATIONS if m.version > 2]
+    assert _query(db_path, "SELECT answer_type FROM rubric_criteria WHERE id = 'c1'")[0]["answer_type"] == "auto"
+    conn = sqlite3.connect(str(db_path))
+    try:
+        with pytest.raises(sqlite3.IntegrityError):
+            conn.execute("UPDATE rubric_criteria SET answer_type = 'algebra' WHERE id = 'c1'")
+    finally:
+        conn.close()
+
+
+def test_school_connections_migration_keeps_existing_batches(db_path, monkeypatch):
+    # A database at version 4 with a ZIP batch
+    monkeypatch.setattr(migrations, "MIGRATIONS", [m for m in migrations.MIGRATIONS if m.version <= 4])
+    migrations.migrate()
+    conn = sqlite3.connect(str(db_path))
+    conn.executescript("""
+        INSERT INTO batch_jobs (batch_id, assessment_title, status, created_at)
+        VALUES ('b1', 'Quiz', 'completed', '2026-01-01');
+        INSERT INTO batch_items (batch_id, seq, filename, file_path, status) VALUES ('b1', 0, 'a.txt', 'a.txt', 'completed');
+    """)
+    conn.commit()
+    conn.close()
+    monkeypatch.undo()
+    monkeypatch.setattr(settings, "SQLITE_DB_PATH", db_path)
+
+    assert 5 in migrations.migrate()
+    job = _query(db_path, "SELECT source, external_assignment, grades_sent_at FROM batch_jobs WHERE batch_id = 'b1'")[0]
+    assert (job["source"], job["external_assignment"], job["grades_sent_at"]) == (None, None, None)
+    assert _query(db_path, "SELECT external_ref FROM batch_items")[0]["external_ref"] is None
+    assert _query(db_path, "SELECT COUNT(*) AS n FROM connector_accounts")[0]["n"] == 0
+
+
 def test_database_with_another_change_under_the_same_number_is_refused(db_path):
     """A branch that also numbered its migration 3 ran on this database: ours must not be skipped silently."""
     migrations.migrate()
     conn = sqlite3.connect(str(db_path))
-    conn.execute("UPDATE schema_migrations SET name = 'criterion answer_type' WHERE version = 3")
+    conn.execute("UPDATE schema_migrations SET name = 'documents.language' WHERE version = 3")
     conn.commit()
     conn.close()
 
-    with pytest.raises(migrations.SchemaMismatchError, match="criterion answer_type.*document extraction version"):
+    with pytest.raises(migrations.SchemaMismatchError, match="documents.language.*document extraction version"):
         migrations.migrate()
 
 
@@ -181,10 +229,98 @@ def test_migration_3_adds_extraction_version_defaulting_to_1(db_path):
     assert cols["extraction_version"]["notnull"] == 1
     assert cols["extraction_version"]["dflt_value"] == "1"
 
-
-def test_migration_4_adds_question_generation_column(db_path):
+def _old_gitlab_numbering(db_path):
+    """A database migrated by GitLab's main before the merge: 3 = answer_type, 4 = school connections."""
     migrations.migrate()
-    assert migrations.latest_version() >= 4
+    conn = sqlite3.connect(str(db_path))
+    conn.executescript("""
+        ALTER TABLE documents DROP COLUMN extraction_version;
+        ALTER TABLE assessment_questions DROP COLUMN generation;
+        DELETE FROM schema_migrations WHERE version IN (3, 6);
+        UPDATE schema_migrations SET version = 3 WHERE name = 'criterion answer_type';
+        UPDATE schema_migrations SET version = 4 WHERE name = 'school connections';
+    """)
+    conn.commit()
+    conn.close()
+
+
+def test_database_with_the_old_gitlab_numbering_is_renumbered_and_gets_the_missing_ones(db_path):
+    _old_gitlab_numbering(db_path)
+    assert "extraction_version" not in {r["name"] for r in _query(db_path, "PRAGMA table_info(documents)")}
+
+    assert migrations.migrate() == [3, 6]
+
+    recorded = {r["version"]: r["name"] for r in _query(db_path, "SELECT version, name FROM schema_migrations")}
+    assert recorded == {m.version: m.name for m in migrations.MIGRATIONS}
+    assert "extraction_version" in {r["name"] for r in _query(db_path, "PRAGMA table_info(documents)")}
+    assert "answer_type" in {r["name"] for r in _query(db_path, "PRAGMA table_info(rubric_criteria)")}
+    # The backup taken before renumbering still has the old numbers
+    renumbering = [b for b in _backups(db_path) if ".pre-renumbering." in b.name]
+    assert len(renumbering) == 1
+    old = {r["version"]: r["name"] for r in _query(renumbering[0], "SELECT version, name FROM schema_migrations")}
+    assert old[3] == "criterion answer_type" and old[4] == "school connections"
+    # Nothing left to do on the next start
+    assert migrations.migrate() == []
+
+
+def test_database_from_before_school_connections_with_old_numbering_gets_all_missing(db_path):
+    """GitLab's main before school connections: only 3 = answer_type."""
+    _old_gitlab_numbering(db_path)
+    conn = sqlite3.connect(str(db_path))
+    conn.executescript("""
+        DROP INDEX idx_batch_jobs_source;
+        DROP TABLE connector_accounts;
+        DROP TABLE connector_apps;
+        ALTER TABLE batch_jobs DROP COLUMN source;
+        ALTER TABLE batch_jobs DROP COLUMN external_assignment;
+        ALTER TABLE batch_jobs DROP COLUMN grades_sent_at;
+        ALTER TABLE batch_items DROP COLUMN external_ref;
+        DELETE FROM schema_migrations WHERE name = 'school connections';
+    """)
+    conn.commit()
+    conn.close()
+
+    assert migrations.migrate() == [3, 5, 6]
+    recorded = {r["version"]: r["name"] for r in _query(db_path, "SELECT version, name FROM schema_migrations")}
+    assert recorded == {m.version: m.name for m in migrations.MIGRATIONS}
+    assert "connector_accounts" in _tables(db_path)
+
+
+def test_migration_6_adds_question_generation_column(db_path):
+    migrations.migrate()
+    assert migrations.latest_version() >= 6
     cols = {r["name"]: r for r in _query(db_path, "PRAGMA table_info(assessment_questions)")}
     assert "generation" in cols
     assert cols["generation"]["notnull"] == 0
+
+
+def test_database_from_the_rubric_generation_branch_is_renumbered_and_gets_the_missing_ones(db_path, monkeypatch):
+    """The branch had 4 = question generation, before main's 4 (answer_type) and 5 (school connections)."""
+    everything = migrations.MIGRATIONS
+    generation = next(m for m in everything if m.name == "question generation provenance")
+    monkeypatch.setattr(migrations, "MIGRATIONS", everything[:3] + [
+        migrations.Migration(4, generation.name, generation.apply)])
+    migrations.migrate()
+    conn = sqlite3.connect(str(db_path))
+    conn.executescript("""
+        INSERT INTO assessments (id, title, question, model_answer, total_marks, doc_scope, created_at, updated_at)
+        VALUES ('a1', 'Hashes', 'What is a hash?', 'A digest.', 4, 'ALL', '2026-01-01', '2026-01-01');
+        INSERT INTO assessment_questions (id, assessment_id, question_order, question_text, model_answer, max_marks, generation)
+        VALUES ('q1', 'a1', 1, 'What is a hash?', 'A digest.', 4, '{"model": "llama3.2"}');
+    """)
+    conn.commit()
+    conn.close()
+    monkeypatch.setattr(migrations, "MIGRATIONS", everything)
+
+    assert migrations.migrate() == [4, 5]
+
+    recorded = {r["version"]: r["name"] for r in _query(db_path, "SELECT version, name FROM schema_migrations")}
+    assert recorded == {m.version: m.name for m in everything}
+    assert _query(db_path, "SELECT generation FROM assessment_questions")[0]["generation"] == '{"model": "llama3.2"}'
+    assert "answer_type" in {r["name"] for r in _query(db_path, "PRAGMA table_info(rubric_criteria)")}
+    assert "connector_accounts" in _tables(db_path)
+    # The backup taken before renumbering can still be opened by the branch
+    (backup,) = [b for b in _backups(db_path) if ".pre-renumbering." in b.name]
+    old = {r["version"]: r["name"] for r in _query(backup, "SELECT version, name FROM schema_migrations")}
+    assert old[4] == "question generation provenance" and max(old) == 4
+    assert migrations.migrate() == []

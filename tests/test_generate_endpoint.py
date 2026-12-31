@@ -119,7 +119,8 @@ def test_success_returns_criteria_sources_and_model():
         "sources": [{"document_title": "Algorithms", "page_number": 12}], "warnings": ["w"]}
     assert data["sources"] == [{"document_title": "Algorithms", "page_number": 12}]
     assert data["uncovered_parts"] == []
-    assert gen.call_args.kwargs["criteria"] == [{"name": "n", "description": "d", "max_marks": 2.0}]
+    assert gen.call_args.kwargs["criteria"] == [
+        {"name": "n", "description": "d", "max_marks": 2.0, "answer_type": "auto"}]
 
 
 def test_generate_route_not_shadowed_by_assessment_id():

@@ -1,5 +1,5 @@
 import React from 'react';
-import { BookCopy, ChartColumn, ClipboardList, Menu, PenLine, ChevronRight } from 'lucide-react';
+import { BookCopy, ChartColumn, ClipboardList, Menu, PenLine, ChevronRight, School } from 'lucide-react';
 
 // Grouped in the order a teacher works: set up once, then grade and review.
 export const NAV_GROUPS = [
@@ -15,6 +15,12 @@ export const NAV_GROUPS = [
     items: [
       { id: 'grade', label: 'Grade answers', icon: PenLine },
       { id: 'results', label: 'Results & review', icon: ChartColumn },
+    ],
+  },
+  {
+    label: 'Connections',
+    items: [
+      { id: 'school', label: 'Connect your school', icon: School },
     ],
   },
 ];

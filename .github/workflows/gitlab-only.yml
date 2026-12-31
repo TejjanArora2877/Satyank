@@ -1,0 +1,37 @@
+# GitHub is a read-only mirror of GitLab (https://gitlab.com/3cs3/Satyank): changes are
+# made on a GitLab branch and merged with a GitLab merge request, and GitLab's push
+# mirror copies every branch here. A pull request opened on GitHub would be merged into
+# GitHub's main only, and the two mains would drift apart again, so it is closed with a
+# pointer to GitLab. See CONTRIBUTING.md.
+name: gitlab-only
+
+on:
+  # pull_request_target: also runs, with a token that may comment and close, for pull
+  # requests from forks. Safe here because the pull request's code is never checked out.
+  pull_request_target:
+    types: [opened, reopened]
+
+permissions:
+  pull-requests: write
+
+jobs:
+  close:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Close the pull request and point to GitLab
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+          BRANCH: ${{ github.event.pull_request.head.ref }}
+        run: |
+          gh pr close "$PR" --repo "$GITHUB_REPOSITORY" --comment "$(cat <<EOF
+          Thanks! This repository is a read-only mirror of GitLab, so pull requests are not merged here.
+
+          Please push your branch to GitLab and open a merge request there:
+
+              git push -u origin $BRANCH
+
+          then open https://gitlab.com/3cs3/Satyank/-/merge_requests/new. Once it is merged on GitLab, the change appears here automatically. The steps are in CONTRIBUTING.md.
+          EOF
+          )"

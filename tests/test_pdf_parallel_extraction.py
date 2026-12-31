@@ -98,8 +98,10 @@ def _is_running(pid: int) -> bool:
 
 
 @pytest.mark.skipif(os.name == "nt", reason="uses POSIX signals")
-@pytest.mark.parametrize("stop", [signal.SIGTERM, signal.SIGKILL])
-def test_workers_and_temporary_file_go_when_the_app_is_stopped(pdf_bytes, tmp_path, stop):
+# By name: signal.SIGKILL does not exist on Windows, and the list is built even when skipped
+@pytest.mark.parametrize("stop_name", ["SIGTERM", "SIGKILL"])
+def test_workers_and_temporary_file_go_when_the_app_is_stopped(pdf_bytes, tmp_path, stop_name):
+    stop = getattr(signal, stop_name)
     (tmp_path / "book.pdf").write_bytes(pdf_bytes)
     (tmp_path / "app.py").write_text(_APP)
     temp = tmp_path / "temp"

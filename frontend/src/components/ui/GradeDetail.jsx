@@ -6,8 +6,43 @@ import {
   CircleAlert,
   Copy,
   TriangleAlert,
+  X,
 } from 'lucide-react';
 import { Alert, ProgressBar, StatusBadge, formatMark, percentOf, scoreBand } from './index';
+
+const MATH_STATUS = {
+  equivalent: { Icon: Check, sign: '≡', tone: 'pass' },
+  equivalent_value_unit_issue: { Icon: TriangleAlert, sign: '≈', tone: 'warn' },
+  not_equivalent: { Icon: X, sign: '≠', tone: 'fail' },
+};
+
+/** How each expected equation or number was matched: "y = ax + b ≡ y = mx + c · a→m, b→c". */
+function MathChecks({ checks }) {
+  if (!checks || checks.length === 0) return null;
+  return (
+    <ul className="math-checks" aria-label="Checked as maths">
+      {checks.map((c, i) => {
+        const s = MATH_STATUS[c.status] || MATH_STATUS.not_equivalent;
+        const mapping = Object.entries(c.mapping || {}).map(([k, v]) => `${k}→${v}`).join(', ');
+        const conflicting = (c.conflicting_answers || []).length
+          ? `also wrote ${c.conflicting_answers.join(', ')} (flagged for review)`
+          : '';
+        const detail = [mapping, c.status === 'equivalent' && !mapping ? c.note : '', c.status !== 'equivalent' ? c.note : '', conflicting]
+          .filter(Boolean)
+          .join(' · ');
+        return (
+          <li key={i} className={`math-check math-${s.tone}`}>
+            <s.Icon size={14} aria-hidden="true" />
+            <span>
+              <code>{c.student_text || '—'}</code> {s.sign} <code>{c.reference_text}</code>
+              {detail && <span className="math-detail"> · {detail}</span>}
+            </span>
+          </li>
+        );
+      })}
+    </ul>
+  );
+}
 
 /** One rubric criterion: "Name: 4.5/5", why, what was missing or contradicted, feedback. */
 export function CriterionFeedback({ crit }) {
@@ -26,6 +61,7 @@ export function CriterionFeedback({ crit }) {
         </h4>
       </div>
       {crit.reason && <p className="criterion-reason">{crit.reason}</p>}
+      <MathChecks checks={crit.math_checks} />
 
       {(contradictions.length > 0 || missing.length > 0) && (
         <div className="criterion-notes">
