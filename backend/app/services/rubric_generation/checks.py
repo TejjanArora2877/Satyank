@@ -14,6 +14,9 @@ from backend.app.services.models_loader import ModelsLoader
 # entailment at least this probability.
 ENTAIL_MIN = 0.5
 OVERLAP_MAX = 0.85
+# How a generated criterion is marked: by meaning, since it is made of facts in words. The grader's maths
+# check reads names in them such as "3NF" or "TCP/IP" as expressions and would mark a fact on those alone.
+ANSWER_TYPE = "prose"
 
 _UNIT = 0.5
 
@@ -47,7 +50,7 @@ def earned_by(answer: str, fact: str, question: str, model_answer: str) -> bool:
     """True if the grader would give `answer` at least half the marks of a criterion with this one fact."""
     result, _ = GradingEngine.evaluate_criterion(
         question=question, criterion_name="", criterion_description=fact, max_marks=1.0,
-        model_answer=model_answer, student_text=answer, citations=[], feedback_mode="none")
+        model_answer=model_answer, student_text=answer, citations=[], feedback_mode="none", answer_type=ANSWER_TYPE)
     return result.awarded_marks >= 0.5
 
 
@@ -70,7 +73,7 @@ def joined(facts: List[str]) -> str:
     # Rarely the joined text reads as something else: two colons look like a list inside one fact, and
     # "such as DNA" runs on into the next fact. Full stops keep the facts apart then.
     if (has_item_counting_wording(description)
-            or len(GradingEngine._extract_propositions(description)) < len(facts)):
+            or len(GradingEngine._extract_propositions(description, keep_math_only=False)) < len(facts)):
         return ". ".join(facts)
     return description
 

@@ -50,6 +50,7 @@ class GeneratedCriterionResponse(BaseModel):
     max_marks: Optional[float] = None
     sources: List[GenerationSource] = []
     warnings: List[str] = []
+    answer_type: Literal["auto", "prose", "math"] = "auto"
 
 class GenerateResponse(BaseModel):
     model_answer: str

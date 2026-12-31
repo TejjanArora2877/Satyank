@@ -92,6 +92,15 @@ def test_earned_by_finds_a_fact_the_question_gives_away():
     assert earned_by(question, "A stack is a last in first out data structure", question, answer) is True
 
 
+@pytest.mark.parametrize("question, fact", [
+    ("What is 3NF?", "3NF removes transitive dependencies"),
+    ("Explain the TCP/IP model.", "TCP/IP has four layers"),
+])
+def test_a_name_in_the_question_does_not_give_its_fact_away(question, fact):
+    # The maths check reads "3NF" and "TCP/IP" as expressions, which the question holds too
+    assert earned_by(question, fact, question, fact + ".") is False
+
+
 def test_item_counting_wording_detected():
     assert has_item_counting_wording("Identifies uses such as caching, indexing") is True
     assert has_item_counting_wording("Hash tables give O(1) average lookup") is False

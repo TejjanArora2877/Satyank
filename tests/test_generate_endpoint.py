@@ -116,7 +116,7 @@ def test_success_returns_criteria_sources_and_model():
     assert data["model_answer_generated"] is True
     assert data["criteria"][0] == {
         "name": "Hash function", "description": "maps keys; spreads evenly", "max_marks": 6.0,
-        "sources": [{"document_title": "Algorithms", "page_number": 12}], "warnings": ["w"]}
+        "sources": [{"document_title": "Algorithms", "page_number": 12}], "warnings": ["w"], "answer_type": "prose"}
     assert data["sources"] == [{"document_title": "Algorithms", "page_number": 12}]
     assert data["uncovered_parts"] == []
     assert gen.call_args.kwargs["criteria"] == [
@@ -126,3 +126,11 @@ def test_success_returns_criteria_sources_and_model():
 def test_generate_route_not_shadowed_by_assessment_id():
     r = client.post("/assessments/generate", json={})
     assert r.status_code == 422  # request validation, not 405 from /{assessment_id}
+
+
+def test_given_criteria_keep_how_they_are_marked():
+    given = [{"name": "Law", "description": "F = ma", "max_marks": 6, "answer_type": "math"}]
+    with patch.object(llm, "ollama_ready", return_value=True):
+        r = client.post("/api/assessments/generate", json=_body(model_answer="F = ma", criteria=given))
+    assert r.status_code == 200, r.text
+    assert r.json()["criteria"][0]["answer_type"] == "math"

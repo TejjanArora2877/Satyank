@@ -75,6 +75,7 @@ class GeneratedCriterion:
     max_marks: float
     sources: List[Dict[str, Any]] = field(default_factory=list)
     warnings: List[str] = field(default_factory=list)
+    answer_type: str = checks.ANSWER_TYPE
 
 
 @dataclass
@@ -394,7 +395,8 @@ def _teacher_answer(question_text: str, max_marks: float, doc_ids: List[str],
 
 
 def _given_criteria(c: Dict[str, Any]) -> GeneratedCriterion:
-    return GeneratedCriterion(c.get("name", ""), c.get("description", ""), c.get("max_marks"), [], [])
+    return GeneratedCriterion(c.get("name", ""), c.get("description", ""), c.get("max_marks"), [], [],
+                              c.get("answer_type", "auto"))
 
 
 def _criteria_only(question_text: str, max_marks: float, doc_ids: List[str],

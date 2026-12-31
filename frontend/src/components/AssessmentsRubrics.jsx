@@ -473,6 +473,7 @@ export default function AssessmentsRubrics({
             name: c.name,
             description: c.description,
             max_marks: c.max_marks,
+            answer_type: c.answer_type || 'auto',
             warnings: c.warnings || [],
           }));
         } else if (hadRubric && res.criteria?.length === givenCriteria(cur).length) {

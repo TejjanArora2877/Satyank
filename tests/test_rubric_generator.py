@@ -157,6 +157,7 @@ def test_neither_case_builds_one_criterion_per_part_from_its_facts(monkeypatch):
     assert result.model_answer == HASH_TEXT + "\n\n" + BIN_TEXT
     assert result.model_answer_generated is True
     assert all(isinstance(c, GeneratedCriterion) for c in result.criteria)
+    assert {c.answer_type for c in result.criteria} == {"prose"}  # as the facts were checked
     # the grader marks a criterion fact by fact, and cuts it at "; "
     assert [c.description for c in result.criteria] == [_joined(HASH_SENTENCES), _joined(BIN_SENTENCES)]
     assert [c.warnings for c in result.criteria] == [[], []]
