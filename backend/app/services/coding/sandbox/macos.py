@@ -151,6 +151,9 @@ class MacSandbox(Sandbox):
             '(literal "/dev/null") (literal "/dev/zero") (literal "/dev/random") (literal "/dev/urandom") '
             '(literal "/private/etc/localtime"))',
             "(allow file-read-metadata)",
+            # dyld maps the runtimes' own libraries (libpython, extension modules, the JDK's
+            # .dylibs) as executable; system.sb only allows that for system paths
+            f"(allow file-map-executable {sub(sorted(set(exec_paths)))})",
             f'(allow file-write* (subpath {_sb_string(work)}) (literal "/dev/null"))',
             "(allow sysctl-read)",
             "(allow signal (target self))",

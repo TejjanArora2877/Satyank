@@ -22,6 +22,7 @@ import ctypes
 import logging
 import msvcrt
 import os
+import re
 import subprocess
 import threading
 import time
@@ -105,6 +106,17 @@ NTSTATUS_REASONS = {
 
 SIZE_T = ctypes.c_size_t
 ULONG_PTR = ctypes.c_size_t
+
+
+# CPython resolves its own executable with GetFinalPathNameByHandle at startup. Inside an
+# AppContainer that can fail on some volumes (it did on GitHub's Windows runners), and Python
+# then prints one harmless warning to stderr. Left in, it would show in students' error output
+# and be read as a custom checker's message, so it is removed here.
+_STARTUP_NOISE = re.compile(rb"\AFailed to find real location of [^\r\n]*\r?\n")
+
+
+def strip_startup_noise(stderr: bytes) -> bytes:
+    return _STARTUP_NOISE.sub(b"", stderr, count=1)
 
 
 class IO_COUNTERS(ctypes.Structure):
@@ -650,7 +662,7 @@ class WindowsSandbox(Sandbox):
             peak_memory_kb=peak_kb,
             stdout=out_reader.data(),
             stdout_truncated=out_reader.overflowed,
-            stderr=err_reader.data(),
+            stderr=strip_startup_noise(err_reader.data()),
             crash_reason=NTSTATUS_REASONS.get(exit_code, ""),
         )
 

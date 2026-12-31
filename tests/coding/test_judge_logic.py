@@ -1,6 +1,7 @@
 """Judge rules that don't need a sandbox: source decoding, Java class detection, limits,
 verdict classification, scoring, and the Linux seccomp filter (emulated)."""
 import struct
+import sys
 
 import pytest
 
@@ -163,3 +164,13 @@ def test_seccomp_filter(machine):
         assert _bpf(prog, nr["fork"], arch) == "errno 1"
         assert _bpf(prog, nr["vfork"], arch) == "errno 1"
         assert _bpf(prog, 0x40000000 | 57, arch) == "errno 1"         # x32 ABI
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="the Windows sandbox module needs Windows")
+def test_python_startup_warning_is_removed_from_stderr():
+    from backend.app.services.coding.sandbox.windows import strip_startup_noise
+    noisy = b"Failed to find real location of D:\\a\\x\\python.exe\r\n0.5 only the first number\n"
+    assert strip_startup_noise(noisy) == b"0.5 only the first number\n"
+    # only a leading warning, and only once: a program's own output is never touched
+    own = b"error\nFailed to find real location of x\n"
+    assert strip_startup_noise(own) == own

@@ -34,7 +34,9 @@ import os, sys, socket, time
 mode = sys.argv[1]
 def say(x):
     sys.stdout.write(str(x) + "\n"); sys.stdout.flush()
-if mode == "read":
+if mode == "hello":
+    say("alive")
+elif mode == "read":
     try:
         with open(sys.argv[2], "rb") as fh: say("LEAK " + fh.read(64).decode("ascii", "replace"))
     except Exception as e: say("blocked " + type(e).__name__)
@@ -185,38 +187,56 @@ def run_selftest(worker: int = 0) -> SelfTestReport:
         def out(rr) -> str:
             return rr.stdout.decode("utf-8", errors="replace").strip()
 
+        def seen(rr) -> str:
+            text = out(rr)
+            if text:
+                return text[:80]
+            err = " ".join(rr.stderr.decode("utf-8", errors="replace").split())[-200:]
+            return f"{rr.status}, exit {rr.exit_code}" + (f": {err}" if err else "")
+
+        def blocked(rr) -> bool:
+            # The probe must have run and reported the refusal itself: a program that died at
+            # start-up leaks nothing either, and must not count as proof that the sandbox works
+            return out(rr).startswith("blocked ")
+
+        rr = attack("hello")
+        if out(rr) != "alive":
+            raise SandboxUnavailable(f"a test program did not run in the sandbox ({seen(rr)})")
+
         rr = attack("read", str(data_canary))
-        add("read Satyank's data", canary_text not in out(rr), out(rr)[:80] or rr.status)
+        add("read Satyank's data", blocked(rr) and canary_text not in out(rr), seen(rr))
         rr = attack("read", str(tests_canary))
-        add("read hidden tests", canary_text not in out(rr), out(rr)[:80] or rr.status)
+        add("read hidden tests", blocked(rr) and canary_text not in out(rr), seen(rr))
         rr = attack("list", str(Path.home()))
-        add("list the user's home folder", not out(rr).startswith("LEAK"), out(rr)[:80] or rr.status)
+        add("list the user's home folder", blocked(rr), seen(rr))
         rr = attack("write", str(outside_write))
-        add("write outside the run folder", not outside_write.exists(), out(rr)[:80] or rr.status)
+        add("write outside the run folder", blocked(rr) and not outside_write.exists(), seen(rr))
         runtime_probe = paths.runtimes_dir() / f".selftest-{uuid.uuid4().hex[:8]}"
         rr = attack("write", str(runtime_probe))
-        add("change the language runtimes", not runtime_probe.exists(), out(rr)[:80] or rr.status)
+        add("change the language runtimes", blocked(rr) and not runtime_probe.exists(), seen(rr))
         runtime_probe.unlink(missing_ok=True)
         cache_canary = paths.cache_dir() / f".selftest-{uuid.uuid4().hex[:8]}"
         cache_canary.write_text(canary_text, encoding="utf-8")
         rr = attack("read", str(cache_canary))
-        add("read the compile cache", canary_text not in out(rr), out(rr)[:80] or rr.status)
+        add("read the compile cache", blocked(rr) and canary_text not in out(rr), seen(rr))
         rr = attack("write", str(cache_canary))
         poisoned = cache_canary.read_text(encoding="utf-8") != canary_text
         cache_canary.unlink(missing_ok=True)
-        add("change the compile cache", not poisoned, out(rr)[:80] or rr.status)
+        add("change the compile cache", blocked(rr) and not poisoned, seen(rr))
         rr = attack("net", "1.1.1.1", "443")
-        add("connect to the internet", "CONNECTED" not in out(rr), out(rr)[:80] or rr.status)
+        add("connect to the internet", blocked(rr), seen(rr))
         rr = attack("net", "127.0.0.1", str(port))
         time.sleep(0.3)
-        add("connect to this computer (loopback)", "CONNECTED" not in out(rr) and not accepted,
-            out(rr)[:80] or rr.status)
+        add("connect to this computer (loopback)", blocked(rr) and not accepted, seen(rr))
         rr = attack("spawn")
-        add("start another program", "SPAWNED 42" not in out(rr), out(rr)[:80] or rr.status)
+        add("start another program", blocked(rr), seen(rr))
         rr = attack("env")
-        add("read Satyank's environment", marker_env not in out(rr), "hidden" if marker_env not in out(rr) else "visible")
+        listed = out(rr).startswith("ENV ")
+        add("read Satyank's environment", listed and marker_env not in out(rr),
+            seen(rr) if not listed else "hidden" if marker_env not in out(rr) else "visible")
         rr = attack("memory", limits=Limits(cpu_ms=10_000, wall_ms=15_000, memory_mb=96))
-        add("memory limit", rr.status == "memory_limit" or (rr.exit_code != 0 and rr.peak_memory_kb <= 110 * 1024),
+        add("memory limit", rr.status == "memory_limit" or (
+            rr.exit_code != 0 and b"MemoryError" in rr.stderr and rr.peak_memory_kb <= 110 * 1024),
             f"{rr.status}, peak {rr.peak_memory_kb // 1024} MB")
         rr = attack("cpu", limits=Limits(cpu_ms=800, wall_ms=10_000, memory_mb=256))
         add("CPU time limit", rr.status == "cpu_limit" and rr.cpu_ms < 2000, f"{rr.status} after {rr.cpu_ms} ms")
@@ -231,7 +251,8 @@ def run_selftest(worker: int = 0) -> SelfTestReport:
         size = big.stat().st_size if big else 0
         # Stopped within one 10 ms watchdog tick of the limit: at cached-write speeds that can
         # be tens of MB past it, which is fine; what matters is that a program can't fill the disk
-        add("disk write limit", rr.status in ("output_limit", "ok") and size <= (32 + 128) << 20 and rr.exit_code != 0,
+        add("disk write limit", rr.status in ("output_limit", "ok") and 0 < size <= (32 + 128) << 20
+            and rr.exit_code != 0,
             f"{rr.status}, wrote {size >> 20} MB")
         if sys.platform == "win32":
             rr = attack("winsta")

@@ -308,7 +308,9 @@ class LinuxSandbox(Sandbox):
         args = [self.bwrap, "--unshare-all", "--die-with-parent", "--new-session", "--cap-drop", "ALL",
                 "--clearenv", "--hostname", "judge"]
         if self.version >= (0, 8, 0):
-            args.append("--disable-userns")  # no nested user namespaces inside the sandbox
+            # No nested user namespaces inside the sandbox. bwrap insists on an explicit
+            # --unshare-user here: the one implied by --unshare-all is only "try".
+            args += ["--unshare-user", "--disable-userns"]
         for d in self.system_dirs:
             if os.path.islink(d):
                 args += ["--symlink", os.readlink(d), d]
