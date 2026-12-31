@@ -4,6 +4,7 @@ import { api, isAbortError } from '../api';
 import ConfirmModal from '../components/ConfirmModal';
 import { Alert, EmptyState, LoadingRow, PageHeader, SegmentedControl, formatDateTime } from '../components/ui';
 import Tabs from '../coding/Tabs';
+import SimilarityTab from '../coding/SimilarityTab';
 import JudgmentView, { VerdictChip } from '../coding/JudgmentView';
 import { codingApi } from '../coding/codingApi';
 import { useJudgment } from '../coding/useJudgment';
@@ -675,6 +676,7 @@ function AssignmentDetail({ id, onChanged, onDeleted }) {
   const [error, setError] = useState(null);
   const [busy, setBusy] = useState(false);
   const [confirm, setConfirm] = useState(false);
+  const similarityScope = useMemo(() => ({ assignment_id: id }), [id]);
 
   useEffect(() => {
     const c = new AbortController();
@@ -748,9 +750,12 @@ function AssignmentDetail({ id, onChanged, onDeleted }) {
         <Tabs label="Assignment" value={tab} onChange={setTab}
               tabs={[{ id: 'settings', label: 'Settings' },
                 ...(a.mode === 'timed' && a.status !== 'draft' ? [{ id: 'live', label: 'Live' }] : []),
-                { id: 'grades', label: 'Grades', badge: a.submitted || null }]} />
+                { id: 'grades', label: 'Grades', badge: a.submitted || null },
+                ...(a.kind === 'coding' && a.status !== 'draft' ? [{ id: 'similarity', label: 'Similarity' }] : [])]} />
         {tab === 'settings' ? <Settings key={a.id} a={a} onSaved={show} />
-          : tab === 'live' ? <LiveMonitor a={a} /> : <Gradebook a={a} />}
+          : tab === 'live' ? <LiveMonitor a={a} />
+            : tab === 'similarity' ? <SimilarityTab scope={similarityScope} problems={a.columns || []} />
+              : <Gradebook a={a} />}
       </div>
       {confirm && (
         <ConfirmModal title={`Delete “${a.title}”?`} confirmLabel="Delete assignment" icon={TriangleAlert} busy={busy}

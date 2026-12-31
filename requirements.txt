@@ -17,3 +17,4 @@ argon2-cffi>=23.1.0
 PyJWT[crypto]>=2.10.0
 # Classroom hosting's self-signed certificate (also needed by PyJWT[crypto])
 cryptography>=42.0.0
+pygments>=2.18.0

@@ -193,7 +193,8 @@ def clean_database():
         conn.execute("DELETE FROM bm25_postings")
         conn.execute("DELETE FROM bm25_docs")
         conn.execute("DELETE FROM bm25_terms")
-        for table in ("attempt_events", "assignment_attempts", "assignment_adjustments", "written_submissions",
+        for table in ("code_similarity_pairs", "code_similarity_reports",
+                      "attempt_events", "assignment_attempts", "assignment_adjustments", "written_submissions",
                       "code_drafts"):
             conn.execute(f"DELETE FROM {table}")
         conn.execute("DELETE FROM code_submissions WHERE assignment_id IS NOT NULL")

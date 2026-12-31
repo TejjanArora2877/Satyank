@@ -840,6 +840,52 @@ def _m0012_desktop_signin(conn: sqlite3.Connection) -> None:
     """)
 
 
+
+# ---------------------------------------------------------------------------
+# Migration 13: similarity reports (M8)
+# ---------------------------------------------------------------------------
+
+def _m0013_similarity(conn: sqlite3.Connection) -> None:
+    """Similarity checks of code handed in for one problem of an assignment or of a code
+    assessment: the report, with its settings so it can be explained and repeated, and the
+    pairs it flags for a teacher to review. Flags never change marks."""
+    conn.execute("""
+        CREATE TABLE code_similarity_reports (
+            id TEXT PRIMARY KEY,
+            assignment_id TEXT REFERENCES assignments(id) ON DELETE CASCADE,
+            assessment_id TEXT REFERENCES code_assessments(id) ON DELETE CASCADE,
+            problem_id TEXT NOT NULL,
+            created_by TEXT,
+            created_at TEXT NOT NULL,
+            settings TEXT NOT NULL,
+            summary TEXT NOT NULL,
+            excluded TEXT NOT NULL DEFAULT '[]',
+            CHECK ((assignment_id IS NULL) <> (assessment_id IS NULL))
+        );
+    """)
+    conn.execute("CREATE INDEX idx_similarity_reports_assignment ON code_similarity_reports(assignment_id, problem_id, created_at);")
+    conn.execute("CREATE INDEX idx_similarity_reports_assessment ON code_similarity_reports(assessment_id, problem_id, created_at);")
+    conn.execute("""
+        CREATE TABLE code_similarity_pairs (
+            id TEXT PRIMARY KEY,
+            report_id TEXT NOT NULL REFERENCES code_similarity_reports(id) ON DELETE CASCADE,
+            position INTEGER NOT NULL,
+            a_submission TEXT NOT NULL REFERENCES code_submissions(id) ON DELETE CASCADE,
+            b_submission TEXT NOT NULL REFERENCES code_submissions(id) ON DELETE CASCADE,
+            score REAL NOT NULL,
+            jaccard REAL NOT NULL,
+            containment_a REAL NOT NULL,
+            containment_b REAL NOT NULL,
+            shared INTEGER NOT NULL,
+            review TEXT NOT NULL DEFAULT 'open' CHECK (review IN ('open', 'cleared', 'concern')),
+            note TEXT NOT NULL DEFAULT '',
+            reviewed_by TEXT,
+            reviewed_at TEXT
+        );
+    """)
+    conn.execute("CREATE INDEX idx_similarity_pairs_report ON code_similarity_pairs(report_id, position);")
+
+
 MIGRATIONS: List[Migration] = [
     Migration(1, "baseline schema", _m0001_baseline),
     Migration(2, "BM25 index tables", _m0002_bm25_tables),
@@ -853,6 +899,7 @@ MIGRATIONS: List[Migration] = [
     Migration(10, "assignments", _m0010_assignments),
     Migration(11, "timed tests", _m0011_timed_tests),
     Migration(12, "desktop sign-in", _m0012_desktop_signin),
+    Migration(13, "similarity", _m0013_similarity),
 ]
 
 

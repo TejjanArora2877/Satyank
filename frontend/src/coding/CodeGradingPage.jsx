@@ -7,6 +7,7 @@ import { Alert, EmptyState, LoadingRow, PageHeader, SearchInput, formatDateTime 
 import JudgmentView, { VerdictChip } from './JudgmentView';
 import { codingApi } from './codingApi';
 import Tabs from './Tabs';
+import SimilarityTab from './SimilarityTab';
 import { useJudgment, usePolling } from './useJudgment';
 
 const fmt = (n) => (n == null ? '—' : Number(Number(n).toFixed(2)).toString());
@@ -523,6 +524,7 @@ function AssessmentDetail({ id, isAdmin, onChanged, onDeleted }) {
   const [tab, setTab] = useState('grade');
   const [error, setError] = useState(null);
   const [confirm, setConfirm] = useState(false);
+  const similarityScope = useMemo(() => ({ assessment_id: id }), [id]);
 
   useEffect(() => {
     const c = new AbortController();
@@ -558,12 +560,14 @@ function AssessmentDetail({ id, isAdmin, onChanged, onDeleted }) {
         </button>
       </div>
       <Tabs label="Assessment" value={tab} onChange={setTab}
-            tabs={[{ id: 'setup', label: 'Setup' }, { id: 'grade', label: 'Grade' }, { id: 'results', label: 'Results' }]} />
+            tabs={[{ id: 'setup', label: 'Setup' }, { id: 'grade', label: 'Grade' }, { id: 'results', label: 'Results' },
+              { id: 'similarity', label: 'Similarity' }]} />
       <div className="detail-body" role="tabpanel" aria-labelledby={`tab-${tab}`}>
         {error && <Alert tone="danger">{error}</Alert>}
         {tab === 'setup' && <AssessmentSetup assessment={assessment} onSaved={(a) => { setAssessment(a); onChanged(a); }} />}
         {tab === 'grade' && <GradeTab assessment={assessment} isAdmin={isAdmin} onGraded={() => onChanged(assessment)} />}
         {tab === 'results' && <ResultsTab assessment={assessment} />}
+        {tab === 'similarity' && <SimilarityTab scope={similarityScope} problems={assessment.problems} />}
       </div>
       {confirm && (
         <ConfirmModal title={`Delete “${assessment.title}”?`} confirmLabel="Delete assessment" icon={TriangleAlert}

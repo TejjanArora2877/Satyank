@@ -2703,3 +2703,26 @@ fieldset.form-group > legend { margin-bottom: 8px; }
 .fingerprint { font-size: 12px; word-break: break-all; }
 .classroom-live .card-title { display: flex; align-items: center; gap: 8px; }
 .small { font-size: 13px; }
+
+/* ─── Similarity (M8) ─────────────────────────────────────────────────────── */
+.sim-toolbar { align-items: flex-end; gap: 12px; flex-wrap: wrap; }
+.sim-problem { display: flex; flex-direction: column; gap: 4px; min-width: 220px; max-width: 420px; flex: 1 1 260px; }
+.sim-names { font-weight: 550; }
+.sim-regions { display: flex; flex-wrap: wrap; gap: 6px; }
+.sim-region { border-left: 3px solid var(--sim-edge); font-family: var(--font-mono); font-size: 12px; }
+.sim-region.sim-active { background: var(--sim-bg); }
+.sim-pair { container-type: inline-size; }
+.sim-compare { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+@container (max-width: 680px) { .sim-compare { grid-template-columns: minmax(0, 1fr); } .sim-code { max-height: 300px; } }
+.sim-pane { border: 1px solid var(--line); border-radius: 12px; overflow: hidden; min-width: 0; background: var(--surface); }
+.sim-pane-head { display: flex; flex-direction: column; gap: 2px; padding: 8px 12px; border-bottom: 1px solid var(--line); background: var(--surface-2); }
+.sim-code { margin: 0; max-height: 380px; overflow: auto; font-family: var(--font-mono); font-size: 12.5px; line-height: 1.55; padding: 6px 0; }
+.sim-line { white-space: pre; padding: 0 12px 0 0; border-left: 3px solid transparent; }
+.sim-ln { display: inline-block; width: 3.2em; padding-right: 10px; text-align: right; color: var(--ink-3); user-select: none; }
+.sim-match { background: var(--sim-bg); border-left-color: var(--sim-edge); }
+.sim-match.sim-active { background: color-mix(in srgb, var(--sim-edge) 22%, var(--surface)); }
+.sim-match-0 { --sim-bg: var(--accent-soft); --sim-edge: var(--accent); }
+.sim-match-1 { --sim-bg: var(--warn-soft); --sim-edge: var(--warn); }
+.sim-match-2 { --sim-bg: var(--pass-soft); --sim-edge: var(--pass); }
+.sim-match-3 { --sim-bg: var(--fail-soft); --sim-edge: var(--fail); }
+.sim-review .card-title { margin: 0; }

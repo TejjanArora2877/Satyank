@@ -78,6 +78,12 @@ export const codingApi = {
   resultsCsvUrl: (id) => `${API_BASE}${a(id)}/results.csv`,
   adjust: (id, body) => send(`${a(id)}/adjustments`, 'POST', body),
   rejudgeAssessment: (id, problemId) => send(`${a(id)}/rejudge`, 'POST', { problem_id: problemId || null }),
+
+  // Similarity: query is { problem_id, assignment_id } or { problem_id, assessment_id }
+  similarity: (query, signal) => get(`/coding/similarity?${new URLSearchParams(query)}`, signal),
+  checkSimilarity: (query) => send('/coding/similarity', 'POST', query),
+  similarityPair: (reportId, pairId, signal) => get(`/coding/similarity/${encodeURIComponent(reportId)}/pairs/${encodeURIComponent(pairId)}`, signal),
+  reviewSimilarity: (reportId, pairId, body) => send(`/coding/similarity/${encodeURIComponent(reportId)}/pairs/${encodeURIComponent(pairId)}/review`, 'POST', body),
 };
 
 export const VERDICTS = {
