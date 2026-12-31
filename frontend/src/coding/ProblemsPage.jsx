@@ -65,6 +65,7 @@ function NewProblem({ onCreated, onCancel }) {
                   stdio: 'reads standard input and prints the answer (any language).',
                   function: 'students write one function; Satyank calls it with each test.',
                   sql: 'students write a query against a database you set up.',
+                  web: 'students build a page in HTML, CSS and JavaScript, or in React, with a live preview; tests click and check it in a browser.',
                 }[id]}</span>
               </span>
             </label>

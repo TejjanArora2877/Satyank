@@ -4,12 +4,23 @@ import { Alert, LoadingRow, ProgressBar, Switch, formatFileSize } from '../compo
 import { codingApi } from './codingApi';
 import { problemAfter } from './problemShared';
 import { usePolling } from './useJudgment';
+import WebTestSteps from '../web/WebTestSteps';
 
 const INPUT_HINT = {
   stdio: 'What the program reads from standard input.',
   function: 'One JSON value per parameter, one per line.',
   sql: 'An SQLite script that creates the tables and fills them.',
+  web: 'Steps that act on the page like a person (do: click, fill, press, select, check, hover, wait) and checks (expect: exists, missing, visible, hidden, count, text, value, attribute, style, class, no_errors, console). Or a "script" of test("…", async () => { … }) using expect, $, $$, click, type, text, style and waitFor.',
 };
+const WEB_EXAMPLE = `{
+  "steps": [
+    { "expect": "text", "selector": "h1", "equals": "Hello" },
+    { "do": "click", "selector": "button" },
+    { "expect": "text", "selector": "button", "contains": "1" },
+    { "expect": "style", "selector": "h1", "property": "color", "equals": "rebeccapurple" }
+  ]
+}
+`;
 const ANSWER_HINT = {
   stdio: 'The expected output. Leave it empty to generate it from the main solution.',
   function: 'The expected return value as JSON. Leave it empty to generate it.',
@@ -117,6 +128,14 @@ function TestPreview({ problem, test }) {
       <pre className="io-pre">{d.text}{d.truncated ? '\n…' : ''}</pre>
     </div>
   );
+  if (problem.kind === 'web') {
+    return (
+      <div className="grid-2">
+        <div className="io-block"><div className="io-label">What it does</div><WebTestSteps text={data.input.text} /></div>
+        {block('Test (JSON)', data.input, 'input')}
+      </div>
+    );
+  }
   return (
     <div className="grid-2">
       {block('Input', data.input, 'input')}
@@ -128,7 +147,8 @@ function TestPreview({ problem, test }) {
 function AddTest({ problem, onChanged, onDone }) {
   const [group, setGroup] = useState(problem.groups.find((g) => !g.is_sample)?.id || problem.groups[0]?.id);
   const [name, setName] = useState('');
-  const [input, setInput] = useState('');
+  const web = problem.kind === 'web';
+  const [input, setInput] = useState(web ? WEB_EXAMPLE : '');
   const [answer, setAnswer] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(null);
@@ -160,6 +180,13 @@ function AddTest({ problem, onChanged, onDone }) {
           <input id="at-name" className="form-input" value={name} maxLength={40} onChange={(e) => setName(e.target.value)} placeholder="Numbered if left empty" />
         </div>
       </div>
+      {web ? (
+        <div className="form-group">
+          <label className="form-label" htmlFor="at-in">Test (JSON)</label>
+          <textarea id="at-in" className="form-textarea mono" rows={12} value={input} onChange={(e) => setInput(e.target.value)} spellCheck={false} />
+          <p className="form-hint">{INPUT_HINT.web} Each test starts on a fresh page.</p>
+        </div>
+      ) : (
       <div className="grid-2">
         <div className="form-group">
           <label className="form-label" htmlFor="at-in">Input</label>
@@ -172,6 +199,7 @@ function AddTest({ problem, onChanged, onDone }) {
           <p className="form-hint">{ANSWER_HINT[problem.kind]}</p>
         </div>
       </div>
+      )}
       <div className="submit-row">
         <button type="button" className="btn btn-secondary" onClick={onDone}>Cancel</button>
         <button type="submit" className="btn btn-primary" disabled={busy}>{busy ? 'Adding…' : 'Add test'}</button>
@@ -308,7 +336,7 @@ export default function ProblemTests({ problem, onChanged }) {
         {error && <Alert tone="danger">{error}</Alert>}
         {notice && <Alert tone="success">{notice}</Alert>}
         {adding && <AddTest problem={problem} onChanged={onChanged} onDone={() => setAdding(false)} />}
-        <GenerateAnswers problem={problem} onChanged={onChanged} />
+        {problem.kind !== 'web' && <GenerateAnswers problem={problem} onChanged={onChanged} />}
         {problem.groups.map((g) => (
           <div key={g.id} className="test-group">
             <div className="test-group-head">
@@ -326,8 +354,10 @@ export default function ProblemTests({ problem, onChanged }) {
                         <span className="test-name">{t.name}</span>
                       </button>
                       <span className="test-stat muted">{formatFileSize(t.input_size)} in</span>
-                      <span className="test-stat">{t.has_answer ? <span className="muted">{formatFileSize(t.answer_size)} answer</span>
-                        : <span className="badge badge-warning">No answer</span>}</span>
+                      {problem.kind !== 'web' && (
+                        <span className="test-stat">{t.has_answer ? <span className="muted">{formatFileSize(t.answer_size)} answer</span>
+                          : <span className="badge badge-warning">No answer</span>}</span>
+                      )}
                     </div>
                     {open === t.id && <div className="test-body"><TestPreview problem={problem} test={t} /></div>}
                   </li>

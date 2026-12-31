@@ -22,6 +22,7 @@ from backend.app.services.classroom import CLASSROOM, LISTENER_KEY
 
 LOOPBACK_NAMES = {"localhost", "127.0.0.1", "::1"}
 # Pages that carry their own inline script or style (API docs, the school sign-in callback)
+WEB_FRAME_PATH = "/web/frame.html"
 _NO_CSP = re.compile(r"^(/api)?/(docs|redoc)(/|$)|^(/api)?/connections/[^/]+/callback$")
 
 
@@ -123,7 +124,14 @@ class SecurityHeadersMiddleware:
                     (b"permissions-policy", b"camera=(), microphone=(), geolocation=(), payment=()"),
                 ]
                 content_type = next((v for k, v in headers if k.lower() == b"content-type"), b"")
-                if content_type.startswith(b"text/html") and not _NO_CSP.match(path):
+                if path == WEB_FRAME_PATH:
+                    # The web problems' frame: framed by Satyank's own pages, with its own policy
+                    # (the page's own scripts, no network); see services/coding/web.py
+                    from backend.app.services.coding.web import FRAME_CSP
+                    extra = [(b"x-frame-options", b"SAMEORIGIN") if k == b"x-frame-options" else (k, v)
+                             for k, v in extra]
+                    extra.append((b"content-security-policy", FRAME_CSP.encode()))
+                elif content_type.startswith(b"text/html") and not _NO_CSP.match(path):
                     extra.append((b"content-security-policy",
                                   content_security_policy(self.index_html).encode()))
                 if self.https:

@@ -2,6 +2,7 @@ export const KIND_LABELS = {
   stdio: 'Input and output',
   function: 'Function',
   sql: 'SQL query',
+  web: 'Web page',
 };
 
 export const CHECKERS = [

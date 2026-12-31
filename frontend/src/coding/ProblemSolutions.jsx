@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { CircleCheck, CircleX, Plus, ShieldCheck, Star, Trash2 } from 'lucide-react';
 import { Alert, EmptyState, LoadingRow, ProgressBar, formatDateTime } from '../components/ui';
-import CodeEditor from './CodeEditor';
+import SourceEditor from './SourceEditor';
 import { VerdictChip } from './JudgmentView';
 import { codingApi } from './codingApi';
 import { EXPECTED, problemAfter } from './problemShared';
@@ -10,7 +10,8 @@ import { languageName, preferredLanguage, rememberLanguage, useLanguages } from 
 
 function SolutionForm({ problem, solution, languages, onSaved, onCancel }) {
   const usable = (languages || []).filter((l) => (problem.kind === 'sql' ? l.family === 'sql'
-    : problem.kind === 'function' ? l.functions : l.family !== 'sql'));
+    : problem.kind === 'web' ? l.family === 'web'
+      : problem.kind === 'function' ? l.functions : l.family !== 'sql' && l.family !== 'web'));
   const [form, setForm] = useState(() => solution
     ? { name: solution.name, language: solution.language, source: solution.source, expected: solution.expected, is_main: solution.is_main }
     : { name: '', language: preferredLanguage(usable) || 'python', source: '', expected: 'AC', is_main: false });
@@ -65,8 +66,8 @@ function SolutionForm({ problem, solution, languages, onSaved, onCancel }) {
           </select>
         </div>
       </div>
-      <CodeEditor value={form.source} language={lang?.editor} resetKey={`${solution?.id || 'new'}-${form.language}-${form.source === '' ? 0 : 1}`}
-                  onChange={(source) => setForm((f) => ({ ...f, source }))} minHeight={260} maxHeight={520} />
+      <SourceEditor value={form.source} lang={lang} resetKey={`${solution?.id || 'new'}-${form.language}-${form.source === '' ? 0 : 1}`}
+                    onChange={(source) => setForm((f) => ({ ...f, source }))} minHeight={260} maxHeight={520} />
       {form.expected === 'AC' && (
         <label className="check-row">
           <input type="checkbox" checked={form.is_main} onChange={(e) => setForm({ ...form, is_main: e.target.checked })} />

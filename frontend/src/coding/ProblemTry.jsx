@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Play, Send } from 'lucide-react';
 import { Alert, LoadingRow, Switch, formatDateTime } from '../components/ui';
-import CodeEditor from './CodeEditor';
+import SourceEditor from './SourceEditor';
 import JudgmentView, { VerdictChip } from './JudgmentView';
 import Statement from './Statement';
 import { codingApi } from './codingApi';
@@ -82,11 +82,11 @@ export default function ProblemTry({ problem }) {
         </button>
       </div>
       {sources[language] == null ? <LoadingRow>Loading the starter code…</LoadingRow> : (
-        <CodeEditor value={sources[language]} language={lang?.editor} resetKey={language}
+        <SourceEditor value={sources[language]} lang={lang} resetKey={language}
                     onChange={(text) => setSources((s) => ({ ...s, [language]: text }))}
                     onRun={() => send(false)} onSubmit={() => send(true)} minHeight={280} maxHeight={560} />
       )}
-      {problem.kind !== 'sql' && (
+      {problem.kind !== 'sql' && problem.kind !== 'web' && (
         <Switch id="try-custom" checked={custom} onChange={setCustom} title="Run with my own input"
                 description="Run uses the sample tests unless this is on." />
       )}

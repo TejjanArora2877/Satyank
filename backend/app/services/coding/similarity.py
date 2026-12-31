@@ -28,6 +28,7 @@ import json
 import uuid
 from collections import Counter, defaultdict
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
 from backend.app.database import get_db
@@ -53,7 +54,8 @@ MAX_NOTE = 2000
 FAMILY = {"c": "c", "cpp": "c", "javascript": "js", "typescript": "js"}
 LEXER = {"c": "c", "cpp": "cpp", "java": "java", "python": "python", "javascript": "javascript",
          "typescript": "typescript", "sql": "sql", "csharp": "csharp", "go": "go", "rust": "rust",
-         "kotlin": "kotlin", "php": "php", "ruby": "ruby", "r": "r", "bash": "bash"}
+         "kotlin": "kotlin", "php": "php", "ruby": "ruby", "r": "r", "bash": "bash", "html": "html",
+         "react": "jsx"}
 
 
 class NotFound(LookupError):
@@ -159,12 +161,47 @@ def winnow(hashes: List[int]) -> List[Tuple[int, int]]:
     return out
 
 
+def readable(source: str, language: str) -> str:
+    """The text shown: a web page's files one after another."""
+    from . import web
+    return web.flatten(source, language) if language in web.LANGUAGES else source
+
+
+FILE_LEXER = {".html": "html", ".htm": "html", ".css": "css", ".js": "javascript", ".jsx": "jsx",
+              ".ts": "typescript", ".tsx": "tsx", ".json": "json", ".svg": "xml"}
+
+
+def program_tokens(source: str, language: str) -> List[Tuple[str, int]]:
+    """Tokens of a program. A web page's files are each read with their own lexer, numbered
+    as lines of readable(), so matches point at the right lines of the text shown."""
+    from . import web
+    if language not in web.LANGUAGES:
+        return tokens(source, language)
+    try:
+        files = web.parse_files(source, language)
+    except Exception:  # noqa: BLE001 — not a bundle after all
+        return tokens(source, "html")
+    if len(files) == 1:
+        name, body = next(iter(files.items()))
+        return tokens(body, FILE_LEXER.get(Path(name).suffix.lower(), "html"))
+    out: List[Tuple[str, int]] = []
+    line = 1
+    for name, body in sorted(files.items()):
+        line += 1                                   # the "/* ── name ── */" line
+        for tok, n in tokens(body, FILE_LEXER.get(Path(name).suffix.lower(), "html")):
+            out.append((tok, line + n - 1))
+        line += body.replace("\r\n", "\n").count("\n") + 1
+        if len(out) >= MAX_TOKENS:
+            break
+    return out[:MAX_TOKENS]
+
+
 class Program:
     """One submission's tokens and fingerprints."""
 
     def __init__(self, source: str, language: str):
         self.language = language
-        self.toks = tokens(source, language)
+        self.toks = program_tokens(source, language)
         self.prints = winnow(kgram_hashes(self.toks))
         self.positions: Dict[int, List[int]] = defaultdict(list)
         for h, i in self.prints:
@@ -181,7 +218,7 @@ class Program:
 def all_hashes(source: str, language: str) -> set:
     """Every k-gram hash (not only the winnowed ones): used for starter code, so nothing
     a student got from the starter is ever counted."""
-    return set(kgram_hashes(tokens(source, language)))
+    return set(kgram_hashes(program_tokens(source, language)))
 
 
 def level(score: float) -> str:
@@ -475,7 +512,8 @@ def pair_detail(report_id: str, pair_id: str, user) -> Dict[str, Any]:
     return {"id": p["id"], "score": p["score"], "level": level(p["score"]), "jaccard": p["jaccard"],
             "containment_a": p["containment_a"], "containment_b": p["containment_b"], "shared": p["shared"],
             "review": p["review"], "note": p["note"],
-            "a": {**a_who, "source": a["source"]}, "b": {**b_who, "source": b["source"]}, "regions": ranges}
+            "a": {**a_who, "source": readable(a["source"], a["language"])},
+            "b": {**b_who, "source": readable(b["source"], b["language"])}, "regions": ranges}
 
 
 def review(report_id: str, pair_id: str, user, status: str, note: str = "") -> Dict[str, Any]:

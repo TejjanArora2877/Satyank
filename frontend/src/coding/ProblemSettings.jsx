@@ -163,7 +163,7 @@ function SignatureEditor({ value, onChange }) {
 }
 
 function ProgramField({ id, label, hint, value, onChange, languages, allowSql = false }) {
-  const langs = (languages || []).filter((l) => allowSql || l.family !== 'sql');
+  const langs = (languages || []).filter((l) => l.family !== 'web' && (allowSql || l.family !== 'sql'));
   const current = langs.find((l) => l.id === value.language);
   return (
     <div className="form-group">
@@ -197,14 +197,16 @@ export function ProblemSettings({ problem, onSaved }) {
   const [signature, setSignature] = useState(problem.signature);
   const { busy, error, saved, save } = useSave(problem, onSaved);
 
+  const web = problem.kind === 'web';
   const usable = useMemo(() => (languages || []).filter((l) => (problem.kind === 'sql' ? l.family === 'sql'
-    : problem.kind === 'function' ? l.functions : l.family !== 'sql')), [languages, problem.kind]);
+    : problem.kind === 'web' ? l.family === 'web'
+      : problem.kind === 'function' ? l.functions : l.family !== 'sql' && l.family !== 'web')), [languages, problem.kind]);
   const checkers = CHECKERS.filter((c) => c.kinds.includes(problem.kind));
 
   const fields = {
     ...limits,
     ...(problem.kind === 'stdio' ? { input_file: files.input_file.trim() || null, output_file: files.output_file.trim() || null } : {}),
-    checker, validator, languages: langs,
+    ...(web ? {} : { checker, validator }), languages: langs,
     ...(problem.kind === 'function' ? { signature } : {}),
   };
   const dirty = Object.entries(fields).some(([k, v]) => !sameJson(v, k.endsWith('_file') ? problem[k] || null : problem[k]));
@@ -221,28 +223,32 @@ export function ProblemSettings({ problem, onSaved }) {
   return (
     <div className="stack">
       {error && <Alert tone="danger">{error}</Alert>}
-      <Alert tone="info">Changing limits, the checker, the validator or the signature makes a new version: the problem goes back to draft until it is validated again.</Alert>
+      <Alert tone="info">{web ? 'Changing limits makes a new version: the problem goes back to draft until it is validated again.'
+        : 'Changing limits, the checker, the validator or the signature makes a new version: the problem goes back to draft until it is validated again.'}</Alert>
 
       <fieldset className="form-group">
         <legend className="form-label">Limits</legend>
         <div className="form-row-3">
           <div className="form-group">
-            <label className="form-label" htmlFor="pl-time">Time limit (ms, for C and C++)</label>
+            <label className="form-label" htmlFor="pl-time">{web ? 'Time for each test (ms)' : 'Time limit (ms, for C and C++)'}</label>
             <input id="pl-time" className="form-input" type="number" min="100" max="20000" value={limits.time_limit_ms}
                    onChange={(e) => setLimits({ ...limits, time_limit_ms: Number(e.target.value) })} />
           </div>
           <div className="form-group">
-            <label className="form-label" htmlFor="pl-mem">Memory (MB)</label>
+            <label className="form-label" htmlFor="pl-mem">{web ? 'Page memory (MB)' : 'Memory (MB)'}</label>
             <input id="pl-mem" className="form-input" type="number" min="16" max="2048" value={limits.memory_mb}
                    onChange={(e) => setLimits({ ...limits, memory_mb: Number(e.target.value) })} />
           </div>
-          <div className="form-group">
-            <label className="form-label" htmlFor="pl-out">Output (MB)</label>
-            <input id="pl-out" className="form-input" type="number" min="1" max="256" step="any" value={limits.output_limit_mb}
-                   onChange={(e) => setLimits({ ...limits, output_limit_mb: Number(e.target.value) })} />
-          </div>
+          {!web && (
+            <div className="form-group">
+              <label className="form-label" htmlFor="pl-out">Output (MB)</label>
+              <input id="pl-out" className="form-input" type="number" min="1" max="256" step="any" value={limits.output_limit_mb}
+                     onChange={(e) => setLimits({ ...limits, output_limit_mb: Number(e.target.value) })} />
+            </div>
+          )}
         </div>
-        <p className="form-hint">Other languages get more time: Java 2×, JavaScript and TypeScript 3×, Python 5×, plus each language's measured start-up time.</p>
+        <p className="form-hint">{web ? 'A test that takes longer, such as a page stuck in a loop, gets Time limit exceeded. Each test has the time for all of its steps.'
+          : "Other languages get more time: Java 2×, JavaScript and TypeScript 3×, Python 5×, plus each language's measured start-up time."}</p>
       </fieldset>
 
       {problem.kind === 'stdio' && (
@@ -265,6 +271,7 @@ export function ProblemSettings({ problem, onSaved }) {
 
       {problem.kind === 'function' && <SignatureEditor value={signature} onChange={setSignature} />}
 
+      {!web && (
       <fieldset className="form-group">
         <legend className="form-label">How answers are checked</legend>
         <select className="form-select" aria-label="Checker" value={checker.kind}
@@ -303,8 +310,9 @@ export function ProblemSettings({ problem, onSaved }) {
                         hint="It is run as: checker input output answer. Exit 0 accepts, 1 or 2 is a wrong answer, 7 gives partial credit (start the message with the share, 0 to 1), anything else is a judge error. The message goes to standard error. testlib.h works for C++." />
         )}
       </fieldset>
+      )}
 
-      {problem.kind !== 'sql' && (
+      {problem.kind !== 'sql' && !web && (
         <fieldset className="form-group">
           <legend className="form-label">Input validator (optional)</legend>
           <Switch id="pv-on" checked={Boolean(validator)} title="Check every test input"

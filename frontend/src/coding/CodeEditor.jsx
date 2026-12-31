@@ -16,6 +16,8 @@ import { cpp } from '@codemirror/lang-cpp';
 import { java } from '@codemirror/lang-java';
 import { javascript } from '@codemirror/lang-javascript';
 import { sql } from '@codemirror/lang-sql';
+import { html } from '@codemirror/lang-html';
+import { css } from '@codemirror/lang-css';
 
 // The profile's `editor` name -> CodeMirror language
 const LANGUAGES = {
@@ -25,6 +27,11 @@ const LANGUAGES = {
   javascript: () => javascript(),
   typescript: () => javascript({ typescript: true }),
   sql: () => sql(),
+  html: () => html(),
+  css: () => css(),
+  jsx: () => javascript({ jsx: true }),
+  tsx: () => javascript({ jsx: true, typescript: true }),
+  json: () => javascript(),
 };
 
 // Colours come from the page's tokens, so the editor follows light and dark mode

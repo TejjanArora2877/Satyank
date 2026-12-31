@@ -2726,3 +2726,33 @@ fieldset.form-group > legend { margin-bottom: 8px; }
 .sim-match-2 { --sim-bg: var(--pass-soft); --sim-edge: var(--pass); }
 .sim-match-3 { --sim-bg: var(--fail-soft); --sim-edge: var(--fail); }
 .sim-review .card-title { margin: 0; }
+
+/* ─── Web problems (M9) ───────────────────────────────────────────────────── */
+.web-files { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; border-bottom: 1px solid var(--line); padding-bottom: 6px; }
+.web-file { display: inline-flex; align-items: center; border-radius: 8px; }
+.web-file.active { background: var(--accent-soft); }
+.web-file-tab { border: 0; background: none; padding: 5px 10px; font-size: 12.5px; color: var(--ink-2); cursor: pointer; border-radius: 8px; }
+.web-file.active .web-file-tab { color: var(--accent); font-weight: 600; }
+.web-file-tab:hover { color: var(--ink); }
+.web-file-tab:focus-visible, .web-file-close:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.web-file-close { border: 0; background: none; color: var(--ink-3); padding: 4px 6px 4px 0; cursor: pointer; display: inline-flex; }
+.web-file-close:hover { color: var(--fail); }
+.web-add { display: inline-flex; gap: 4px; align-items: center; }
+.web-add .form-input { width: 160px; padding: 4px 8px; font-size: 12.5px; }
+.web-preview { border: 1px solid var(--line-strong); border-radius: var(--r-ctl); overflow: hidden; background: var(--surface); }
+.web-preview-bar { display: flex; align-items: center; gap: 10px; padding: 6px 8px 6px 12px; border-bottom: 1px solid var(--line); background: var(--surface-2); flex-wrap: wrap; }
+.web-preview-bar .btn { margin-left: auto; }
+.web-preview-title { font-weight: 600; font-size: 13px; }
+.web-frame-box { background: #fff; }
+.web-frame { width: 100%; height: 100%; border: 0; display: block; background: #fff; }
+.web-build-error { margin: 0; padding: 8px 12px; background: var(--fail-soft); color: var(--fail); font-size: 12.5px; white-space: pre-wrap; }
+.web-console { border-top: 1px solid var(--line); }
+.web-console summary { padding: 6px 12px; font-size: 12.5px; cursor: pointer; color: var(--ink-2); }
+.web-console pre { margin: 0; max-height: 140px; overflow: auto; padding: 4px 12px 8px; font-size: 12px; }
+.web-log { white-space: pre-wrap; border-bottom: 1px dashed var(--line); padding: 2px 0; }
+.web-log-error { color: var(--fail); }
+.web-log-warn { color: var(--warn); }
+.web-steps { display: flex; flex-direction: column; gap: 6px; font-size: 13px; min-width: 0; }
+.web-steps p { margin: 0; }
+.web-steps ol { margin: 0; padding-left: 20px; display: flex; flex-direction: column; gap: 3px; }
+.web-steps .io-pre { margin: 0; }

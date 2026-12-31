@@ -44,6 +44,8 @@ def request(kind: str, problem_id: str, user) -> Dict[str, Any]:
     """Queues validation or answer generation for a problem (one at a time per problem)."""
     p = store.get_problem(problem_id, user)
     if kind == "generate":
+        if p["kind"] == "web":
+            raise UserFacingError("Web tests have no answers to generate: their checks are in the tests.")
         if not any(s["is_main"] for s in p["solutions"]):
             raise UserFacingError("Add a correct reference solution first: answers are generated from it.")
         if not store.judge_tests(problem_id):
@@ -110,7 +112,7 @@ def handle_validate_job(job: dict, worker: int, core: Optional[int]) -> None:
 
     check("The problem has tests", bool(tests), f"{len(tests)} test(s)" if tests else "Add at least one test.")
     missing = [t["name"] for t in tests if not t["answer_sha256"]]
-    if p["checker"]["kind"] != "custom":
+    if p["checker"]["kind"] != "custom" and p["kind"] != "web":
         check("Every test has an answer", not missing,
               "Missing: " + ", ".join(missing[:10]) + (" …" if len(missing) > 10 else "") if missing else "")
     if tests and all(t["is_sample"] for t in tests):
@@ -136,7 +138,8 @@ def handle_validate_job(job: dict, worker: int, core: Optional[int]) -> None:
             result = submissions.judge_problem_tests(p, sol["source"].encode("utf-8"), sol["language"], tests,
                                                      worker, core)
             ok = _solution_meets(sol["expected"], result)
-            slowest = max((t.cpu_ms for t in result.tests), default=0)
+            # A browser test has no CPU time of its own: its whole time counts
+            slowest = max((t.wall_ms if p["kind"] == "web" else t.cpu_ms for t in result.tests), default=0)
             entry = {"id": sol["id"], "name": sol["name"], "language": sol["language"], "expected": sol["expected"],
                      "ok": ok, "verdict": result.verdict, "score": result.score, "max_score": result.max_score,
                      "verdicts": _verdict_counts(result), "slowest_ms": slowest,

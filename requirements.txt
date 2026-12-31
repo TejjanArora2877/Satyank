@@ -18,3 +18,5 @@ PyJWT[crypto]>=2.10.0
 # Classroom hosting's self-signed certificate (also needed by PyJWT[crypto])
 cryptography>=42.0.0
 pygments>=2.18.0
+# Grades web problems in headless Chromium; after installing, run: python -m playwright install chromium
+playwright==1.66.0

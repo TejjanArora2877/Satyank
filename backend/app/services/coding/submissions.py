@@ -80,6 +80,8 @@ def check_language(lang_id: str, problem: Optional[Dict[str, Any]]) -> None:
         raise UserFacingError(f"This problem can't be solved in {lang.name}.")
     if problem is None and lang.family == "sql":
         raise UserFacingError("SQL runs only on SQL problems, against their tables.")
+    if problem is None and lang.family == "web":
+        raise UserFacingError("Web pages run in their preview; they are judged only on web problems.")
     reason = registry.availability(lang)
     if reason:
         raise UserFacingError(f"{lang.name} can't run on this server: {reason}")
@@ -99,6 +101,14 @@ def create(kind: str, user, language: str, source: bytes, problem: Optional[Dict
         raise UserFacingError(str(exc)) from exc
     if stdin is not None and len(stdin.encode("utf-8")) > MAX_STDIN_BYTES:
         raise UserFacingError("The input is larger than 1 MB.")
+    if registry.get(language).family == "web":
+        from . import web
+        if stdin is not None:
+            raise UserFacingError("A web page doesn't read input: try it in the preview.")
+        try:
+            text = web.bundle(web.parse_files(text, language))   # one file uploaded becomes a bundle
+        except SourceProblem as exc:
+            raise UserFacingError(str(exc)) from exc
     sid, jid = str(uuid.uuid4()), str(uuid.uuid4())
     ts = _now()
 
@@ -170,7 +180,17 @@ def builder_for(p: Optional[Dict[str, Any]]):
 def judge_problem_tests(p: Dict[str, Any], source: bytes, language: str, tests: List[Dict[str, Any]],
                         worker: int, core: Optional[int], progress_key: Optional[str] = None,
                         keep_outputs: Optional[Path] = None, ignore_answers: bool = False) -> J.Judgment:
-    """Runs J.judge on a problem's stored tests (dicts from store.judge_tests)."""
+    """Runs J.judge on a problem's stored tests (dicts from store.judge_tests); web problems
+    go to the browser grader."""
+    if p["kind"] == "web":
+        from . import web
+        if keep_outputs is not None or ignore_answers:
+            raise J.JudgeError("Web tests have no outputs to generate: their checks are in the tests.")
+        cases = [J.TestCase(name=t["name"], input_path=store.input_path(p["id"], t["id"]), answer_path=None,
+                            group=t["group_name"]) for t in tests]
+        groups = [J.TestGroup(g["name"], g["points"], g["scoring"]) for g in p["groups"]]
+        on_progress = (lambda done, total: queue.set_progress(progress_key, done, total)) if progress_key else None
+        return web.judge(source, language, cases, groups, p["time_limit_ms"], p["memory_mb"], progress=on_progress)
     cases = [J.TestCase(name=t["name"], input_path=store.input_path(p["id"], t["id"]),
                         answer_path=None if ignore_answers or not t["answer_sha256"] else store.answer_path(p["id"], t["id"]),
                         group=t["group_name"]) for t in tests]

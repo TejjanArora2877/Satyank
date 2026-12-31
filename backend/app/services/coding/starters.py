@@ -1,7 +1,9 @@
 """The code a student starts from: the teacher's starter for the language, else the
-function's signature (function problems), else a template that reads standard input."""
+function's signature (function problems), else a template that reads standard input
+(or, for web problems, the files of an empty page)."""
 from __future__ import annotations
 
+import json
 from typing import Any, Dict
 
 from . import functions
@@ -21,9 +23,35 @@ STDIO_TEMPLATES = {
 }
 
 
+# Web problems start from these files; the source is a JSON bundle {"files": {...}}
+WEB_FILES = {
+    "html": {
+        "index.html": "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n  <meta charset=\"utf-8\">\n"
+                      "  <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n"
+                      "  <title>My page</title>\n  <link rel=\"stylesheet\" href=\"style.css\">\n</head>\n<body>\n"
+                      "  <h1>Hello</h1>\n\n  <script src=\"script.js\"></script>\n</body>\n</html>\n",
+        "style.css": "body {\n  font-family: system-ui, sans-serif;\n  margin: 2rem;\n}\n",
+        "script.js": "// Runs after the page has loaded\n",
+    },
+    "react": {
+        "App.jsx": "import { useState } from 'react';\nimport './style.css';\n\nexport default function App() {\n"
+                   "  const [count, setCount] = useState(0);\n  return (\n    <main>\n      <h1>Hello</h1>\n"
+                   "      <button onClick={() => setCount(count + 1)}>Clicked {count} times</button>\n"
+                   "    </main>\n  );\n}\n",
+        "style.css": "body {\n  font-family: system-ui, sans-serif;\n  margin: 2rem;\n}\n",
+    },
+}
+
+
+def web_bundle(language: str) -> str:
+    return json.dumps({"files": WEB_FILES[language]}, ensure_ascii=False)
+
+
 def for_problem(p: Dict[str, Any], language: str) -> str:
     if p["starter"].get(language):
         return p["starter"][language]
     if p["kind"] == "function":
         return functions.starter(functions.parse_signature(p["signature"]), language)
+    if language in WEB_FILES:
+        return web_bundle(language)
     return STDIO_TEMPLATES.get(registry.get(language).family, "")

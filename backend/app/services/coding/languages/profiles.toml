@@ -136,3 +136,24 @@ run = ["{bin:python}/python{pyexe}", "-B", "-s", "-P", "-X", "utf8", "{build}/sq
 env = { PYTHONHASHSEED = "0", PYTHONIOENCODING = "utf-8", PYTHONNOUSERSITE = "1" }
 time_factor = 5.0
 editor = "sql"
+
+[languages.html]
+# Web problems: the files of a page (HTML, CSS, JavaScript), graded in headless Chromium by
+# services/coding/web.py, not run in the OS sandbox. Nothing to compile or run here.
+name = "HTML, CSS and JavaScript"
+family = "web"
+extensions = [".html", ".htm"]
+source = "index.html"
+runtimes = []
+run = []
+editor = "html"
+
+[languages.react]
+# React components (JSX or TSX), transpiled in the browser by the same builder as the preview
+name = "React"
+family = "web"
+extensions = [".jsx", ".tsx"]
+source = "App.jsx"
+runtimes = []
+run = []
+editor = "jsx"

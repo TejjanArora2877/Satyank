@@ -125,6 +125,10 @@ class Settings(BaseSettings):
     CODE_MAX_OUTPUT_MB: float = 16
     CODE_COMPILE_TIMEOUT_S: float = 30
     CODE_RUNS_PER_MINUTE: int = 12
+    # Web problems (HTML/CSS/JS, React) are graded in headless Chromium (Playwright). Its own
+    # sandbox stays on; set this only where the OS can't give it one (it then isn't isolated)
+    CODE_WEB_ALLOW_UNSANDBOXED_CHROMIUM: bool = False
+    CODE_WEB_TEST_TIMEOUT_MS: int = 10_000
 
     @field_validator("DATA_DIR", "SQLITE_DB_PATH", "CHROMA_PERSIST_DIR", "BM25_PERSIST_DIR", "UPLOADS_DIR",
                      "CODE_RUNTIMES_DIR", "CODE_WORK_DIR", mode="after")

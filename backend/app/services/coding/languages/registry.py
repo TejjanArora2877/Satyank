@@ -178,6 +178,9 @@ def readable_dirs(lang: Language) -> List[str]:
 
 def availability(lang: Language) -> Optional[str]:
     """None if the language can be used here, otherwise why not."""
+    if lang.family == "web":
+        from backend.app.services.coding import web
+        return web.availability()
     try:
         for name in lang.runtimes:
             runtime_bin(name)
@@ -187,6 +190,9 @@ def availability(lang: Language) -> Optional[str]:
 
 
 def toolchain_versions(lang: Language) -> Dict[str, str]:
+    if lang.family == "web":
+        from backend.app.services.coding import web
+        return web.versions()
     return {name: runtime_version(name) for name in lang.runtimes}
 
 

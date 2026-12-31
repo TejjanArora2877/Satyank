@@ -55,7 +55,7 @@ def _static_names(dist: Path) -> Set[str]:
 def path_allowed(path: str, static: Iterable[str]) -> bool:
     if path in API_PATHS or path.startswith(API_PREFIXES):
         return True
-    if path == "/" or path.startswith("/assets/"):
+    if path == "/" or path.startswith(("/assets/", "/web/")):
         return ".." not in path
     return path.startswith("/") and path[1:] in static
 

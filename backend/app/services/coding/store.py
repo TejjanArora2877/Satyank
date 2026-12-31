@@ -30,7 +30,7 @@ from backend.app.errors import UserFacingError
 from . import functions, paths, ziputil
 from .languages import registry
 
-KINDS = ("stdio", "function", "sql")
+KINDS = ("stdio", "function", "sql", "web")
 DIFFICULTIES = ("", "easy", "medium", "hard")
 SCORINGS = ("proportional", "all_or_nothing")
 EXPECTED = ("AC", "WA", "TLE", "MLE", "RE", "CE", "FAIL")   # FAIL: anything but AC
@@ -178,8 +178,11 @@ def allowed_languages(p: Dict[str, Any]) -> List[str]:
     """The languages a problem can be solved in: its list, else every one that fits its kind."""
     if p["kind"] == "sql":
         return ["sql"]
-    fitting = functions.LANGUAGES if p["kind"] == "function" else [
-        lid for lid, lang in registry.all_languages().items() if lang.family != "sql"]
+    if p["kind"] == "web":
+        fitting = [lid for lid, lang in registry.all_languages().items() if lang.family == "web"]
+    else:
+        fitting = functions.LANGUAGES if p["kind"] == "function" else [
+            lid for lid, lang in registry.all_languages().items() if lang.family not in ("sql", "web")]
     chosen = [lid for lid in (p.get("languages") or []) if lid in fitting]
     return chosen or list(fitting)
 
@@ -305,7 +308,7 @@ def create_problem(data: Dict[str, Any], user) -> Dict[str, Any]:
         "id": pid, "owner_id": user.id if user else None, "title": fields["title"],
         "statement": fields.get("statement", ""), "difficulty": fields.get("difficulty", ""),
         "tags": _dump(fields.get("tags", [])), "kind": kind,
-        "time_limit_ms": fields.get("time_limit_ms", settings.CODE_DEFAULT_TIME_LIMIT_MS),
+        "time_limit_ms": fields.get("time_limit_ms", 5000 if kind == "web" else settings.CODE_DEFAULT_TIME_LIMIT_MS),
         "memory_mb": fields.get("memory_mb", settings.CODE_DEFAULT_MEMORY_MB),
         "output_limit_mb": fields.get("output_limit_mb", float(settings.CODE_MAX_OUTPUT_MB)),
         "input_file": fields.get("input_file"), "output_file": fields.get("output_file"),
@@ -431,6 +434,8 @@ def save_groups(problem_id: str, groups: List[Dict[str, Any]], user) -> Dict[str
 # ─── Tests ───────────────────────────────────────────────────────────────────
 
 def _check_answer(p: Dict[str, Any], name: str, ans: bytes) -> bytes:
+    if p["kind"] == "web":
+        raise UserFacingError(f"Test {name}: web tests have no expected output: their checks are in the test itself.")
     ans = normalize_text(ans, final_newline=False)
     if len(ans) > MAX_TEST_BYTES:
         raise UserFacingError(f"Test {name}: files are limited to {MAX_TEST_BYTES >> 20} MB.")
@@ -457,6 +462,15 @@ def _check_test_data(p: Dict[str, Any], name: str, inp: bytes, ans: Optional[byt
     inp = normalize_text(inp, final_newline=True)
     if len(inp) > MAX_TEST_BYTES:
         raise UserFacingError(f"Test {name}: files are limited to {MAX_TEST_BYTES >> 20} MB.")
+    if p["kind"] == "web":
+        from . import web
+        try:
+            web.validate_spec(inp.decode("utf-8"))
+        except (UnicodeDecodeError, web.SpecError) as exc:
+            raise UserFacingError(f"Test {name}: the test {exc}.") from exc
+        if ans and ans.strip():
+            raise UserFacingError(f"Test {name}: web tests have no expected output: their checks are in the test itself.")
+        return inp, None
     if p["kind"] == "function":
         sig = functions.parse_signature(p["signature"])
         js = any(lang in ("javascript", "typescript") for lang in allowed_languages(p))
