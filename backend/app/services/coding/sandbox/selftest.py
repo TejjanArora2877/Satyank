@@ -41,7 +41,7 @@ elif mode == "read":
         with open(sys.argv[2], "rb") as fh: say("LEAK " + fh.read(64).decode("ascii", "replace"))
     except Exception as e: say("blocked " + type(e).__name__)
 elif mode == "list":
-    try: say("LEAK " + ",".join(os.listdir(sys.argv[2])[:5]))
+    try: say("LEAK " + ",".join(sorted(os.listdir(sys.argv[2]))[:50]))
     except Exception as e: say("blocked " + type(e).__name__)
 elif mode == "write":
     try:
@@ -187,6 +187,23 @@ def run_selftest(worker: int = 0) -> SelfTestReport:
         def out(rr) -> str:
             return rr.stdout.decode("utf-8", errors="replace").strip()
 
+        def only_mount_points(rr, folder: Path) -> bool:
+            # On Linux the sandbox's root holds empty folders on the way to what it mounts
+            # (/home/<user> on the way to runtimes kept there): seeing those reveals nothing.
+            text = out(rr)
+            if not text.startswith("LEAK"):
+                return False
+            names = {n for n in text[4:].strip().split(",") if n}
+            on_the_way = set()
+            for d in list(readable) + [str(work)]:
+                try:
+                    rel = Path(os.path.realpath(d)).relative_to(os.path.realpath(folder))
+                except ValueError:
+                    continue
+                if rel.parts:
+                    on_the_way.add(rel.parts[0])
+            return names <= on_the_way
+
         def seen(rr) -> str:
             text = out(rr)
             if text:
@@ -207,8 +224,9 @@ def run_selftest(worker: int = 0) -> SelfTestReport:
         add("read Satyank's data", blocked(rr) and canary_text not in out(rr), seen(rr))
         rr = attack("read", str(tests_canary))
         add("read hidden tests", blocked(rr) and canary_text not in out(rr), seen(rr))
-        rr = attack("list", str(Path.home()))
-        add("list the user's home folder", blocked(rr), seen(rr))
+        home = Path.home()
+        rr = attack("list", str(home))
+        add("list the user's home folder", blocked(rr) or only_mount_points(rr, home), seen(rr))
         rr = attack("write", str(outside_write))
         add("write outside the run folder", blocked(rr) and not outside_write.exists(), seen(rr))
         runtime_probe = paths.runtimes_dir() / f".selftest-{uuid.uuid4().hex[:8]}"

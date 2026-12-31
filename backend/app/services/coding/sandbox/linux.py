@@ -328,6 +328,10 @@ class LinuxSandbox(Sandbox):
             if real != d:
                 args += ["--ro-bind", real, d]
         args += ["--bind", workdir, workdir, "--chdir", workdir]
+        # The root is bwrap's own tmpfs, holding the folders it made for the mounts above.
+        # Read-only, so a program can't fill memory with files outside the run folder (the
+        # mounts under it keep their own modes).
+        args += ["--remount-ro", "/"]
         for key, value in env.items():
             args += ["--setenv", key, value]
         args += ["--setenv", "TMPDIR", "/tmp"]

@@ -55,7 +55,12 @@ LAUNCHER = r"""
 import json, os, resource, sys
 spec = json.loads(sys.argv[1])
 for name, value in spec["rlimits"].items():
-    resource.setrlimit(getattr(resource, name), (value, value))
+    which = getattr(resource, name)
+    # A hard limit can only go down: one already below ours is stricter, so it stays
+    hard = resource.getrlimit(which)[1]
+    if hard != resource.RLIM_INFINITY and (value == resource.RLIM_INFINITY or value > hard):
+        value = hard
+    resource.setrlimit(which, (value, value))
 os.execv(spec["argv"][0], spec["argv"])
 """
 
