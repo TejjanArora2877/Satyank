@@ -1,5 +1,6 @@
 """Judge rules that don't need a sandbox: source decoding, Java class detection, limits,
 verdict classification, scoring, and the Linux seccomp filter (emulated)."""
+import os
 import struct
 import sys
 
@@ -175,3 +176,26 @@ def test_python_startup_warning_is_removed_from_stderr():
     # only a leading warning, and only once: a program's own output is never touched
     own = b"error\nFailed to find real location of x\n"
     assert strip_startup_noise(own) == own
+
+
+def test_program_files_are_read_only_when_plain(tmp_path):
+    """read_program_file refuses links, so a program can't point the judge at other files."""
+    plain = tmp_path / "out.txt"
+    plain.write_bytes(b"hello")
+    assert J.read_program_file(plain, 10) == b"hello"
+    assert J.read_program_file(plain, 3) is None  # over the limit
+    with pytest.raises(FileNotFoundError):
+        J.read_program_file(tmp_path / "missing.txt", 10)
+    secret = tmp_path / "secret.txt"
+    secret.write_bytes(b"secret")
+    hard = tmp_path / "hard.txt"
+    os.link(secret, hard)
+    with pytest.raises(PermissionError):
+        J.read_program_file(hard, 10)
+    soft = tmp_path / "soft.txt"
+    try:
+        os.symlink(secret, soft)
+    except OSError:
+        pytest.skip("This account can't make symlinks")
+    with pytest.raises(PermissionError):
+        J.read_program_file(soft, 10)

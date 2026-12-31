@@ -136,8 +136,22 @@ def test_teachers_see_only_their_classes_and_co_teachers_help():
     p = _client("pupil", "student", "pupil password 1")
     assert p.get("/api/classes").status_code == 403
 
-    # Deleting the class keeps the accounts
+    # Bob teaches Stu Dent in every class, so he may give a new code; a student shared with a
+    # class Bob doesn't teach needs an admin, or Bob could enrol Alice's students and take over
     stu = accounts.find_user("stu.dent")
+    assert b.post(f"/api/classes/{cid}/codes", json={"user_ids": [stu.id]}).status_code == 200
+    accounts.create_user("alices.student", "Alice's Student", "student", password="her password 12")
+    mine = a.post("/api/classes", json={"name": "Alice only"}).json()["id"]
+    assert a.post(f"/api/classes/{mine}/students", json={"name": "Alice's Student", "username": "alices.student"}).status_code == 201
+    theirs = accounts.find_user("alices.student")
+    bobs = b.post("/api/classes", json={"name": "Bob's own"}).json()["id"]
+    assert b.post(f"/api/classes/{bobs}/students", json={"name": "x", "username": "alices.student"}).status_code == 201
+    r = b.post(f"/api/classes/{bobs}/codes", json={"user_ids": [theirs.id]})
+    assert r.status_code == 400 and "Ask an admin" in r.json()["detail"]
+    assert a.post(f"/api/classes/{mine}/codes", json={"user_ids": [theirs.id]}).status_code == 400  # Bob's class too
+    assert admin.post(f"/api/classes/{bobs}/codes", json={"user_ids": [theirs.id]}).status_code == 200
+
+    # Deleting the class keeps the accounts
     assert a.delete(f"/api/classes/{cid}").status_code == 204
     assert accounts.get_user(stu.id) is not None
 

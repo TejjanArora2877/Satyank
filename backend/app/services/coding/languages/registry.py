@@ -50,6 +50,7 @@ class Language:
     memory_extra_mb: int = 0
     compile_memory_mb: int = 1024
     run_processes: int = 1    # processes a test run may have (Bash runs other programs; Rscript starts R)
+    stack_mb: int = 256       # RLIMIT_STACK for test runs on Linux and macOS
     editor: str = ""
 
     @property

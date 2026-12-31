@@ -209,6 +209,22 @@ def issue_codes(class_id: str, user: User, member_ids: List[str]) -> List[Dict[s
                                 WHERE m.class_id = ? AND m.role = 'student'
                                 AND m.user_id IN ({','.join('?' * len(member_ids))})""",
                             [class_id, *member_ids]).fetchall() if member_ids else []
+        if not user.is_admin:
+            # A new code lets whoever holds it set the password: a teacher may make one only for
+            # students they teach in every class, or a teacher could enrol another teacher's
+            # student in a class of their own and take over the account.
+            shared = [r["user_id"] for r in rows if conn.execute(
+                """SELECT 1 FROM class_members s WHERE s.user_id = ? AND s.role = 'student'
+                   AND NOT EXISTS (SELECT 1 FROM class_members t WHERE t.class_id = s.class_id
+                                   AND t.user_id = ? AND t.role = 'teacher')
+                   AND NOT EXISTS (SELECT 1 FROM classes c WHERE c.id = s.class_id AND c.owner_id = ?)
+                   LIMIT 1""", (r["user_id"], user.id, user.id)).fetchone()]
+            if shared:
+                names = [u.username for u in (accounts.get_user(i) for i in shared) if u]
+                raise UserFacingError(
+                    f"{', '.join(names[:5])}{' and others' if len(names) > 5 else ''} also "
+                    f"{'is' if len(names) == 1 else 'are'} in another teacher's class. Ask an admin "
+                    "to make a new code for them.")
     out = []
     for r in rows:
         student = accounts.get_user(r["user_id"])

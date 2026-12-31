@@ -2,7 +2,13 @@
 
 **Satyank** is an on-premise, explainable subjective grading system built with **FastAPI**, **React**, **Hybrid Retrieval-Augmented Generation (RAG)**, **Bidirectional Natural Language Inference (NLI)**, and **Local Ollama LLM feedback**. Designed around the architecture in [`docs/Satyank_Architecture.png`](docs/Satyank_Architecture.png), Satyank evaluates single-question and multi-question student submissions (`.pdf`, `.docx`, `.txt`, pasted text, and `.zip` batches) against teacher-defined rubrics and institutional reference materials while keeping scoring deterministic, auditable, and air-gap compatible.
 
+Satyank also has a **Code** module, a coding assessment platform in the style of LeetCode and HackerRank. Students write, run and submit programs in Satyank's own editor, in 17 languages, and see which tests passed. Teachers write problems and hidden tests, check them against reference solutions, run assignments and timed lab tests, grade code handed in elsewhere, and check for copying. Students also hand in written assignments, which the grading engine above marks unchanged.
+
+Satyank runs in one of two modes from the same code: **Individual**, where a teacher's laptop does all the processing (students can join it over the lab network), and **Enterprise**, where a school, college or company server does all of it and every device is a client.
+
 ![Satyank System Architecture](docs/Satyank_Architecture.png)
+
+Guides: [for teachers](docs/teacher-guide.md) · [for students](docs/student-guide.md) · [running a server (Enterprise mode)](docs/enterprise.md)
 
 ---
 
@@ -38,6 +44,29 @@
    - **Send grades** writes the percentage scored, scaled to the assignment's points, back as Classroom draft grades or Teams points. Answers marked Needs review are held back unless the teacher includes them. Google allows draft grades only on coursework created by the same Google Cloud project; for assignments made in Classroom the CSV is the way back.
    - A later import skips submissions already imported and unchanged since. Nothing happens until a teacher signs in, and **Disconnect** removes the sign-in.
    - Sign-in is OAuth 2.0 with PKCE through the backend's loopback address. Refresh tokens are kept in the operating system's credential store (`keyring`), never in SQLite. Set `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` (an OAuth client of type *Desktop app*) and `MICROSOFT_CLIENT_ID` (a public client with redirect URI `http://localhost/connections/teams/callback`) in `.env`, or let a school enter its own app on the connector page. Google's `drive.readonly` is a restricted scope: until the app passes Google's verification, sign-in shows an "unverified app" warning, unless the school's admin marks the app as trusted. Teams needs a Microsoft 365 Education tenant and an admin's one-time approval.
+
+8. **Code: problems, a sandboxed judge, assignments and timed tests**
+   - **Problems** (*Coding problems*): a statement in Markdown with math, tests in groups with points, limits, and a checker. A problem can be one of four kinds:
+     - *Standard input*: reads input, prints output.
+     - *Function*: LeetCode style, implementing `class Solution`.
+     - *SQL*: queries against tables each test sets up, on SQLite.
+     - *Web page*: HTML, CSS and JavaScript, or React, graded in a browser.
+   - **Tests and checkers**: tests are added by hand or imported from a ZIP (`x.in`/`x.out`, or HackerRank's `input/` and `output/` folders), or their answers are generated from the reference solution. Checkers compare whole tokens (the default) or exact text, lines, floating point within a tolerance, case-insensitively, in any order, as JSON values or as SQL result sets, or with a teacher's own program (testlib-compatible, with partial credit).
+   - **Validation gate**: a problem can't be used until its main solution passes every test, each deliberately wrong solution gets the verdict it should, and every input passes the optional validator.
+   - **The judge**:
+     - Each run uses the operating system's own sandbox: AppContainer with Job Objects on Windows, bubblewrap on Linux, Seatbelt on macOS. Nothing extra is installed on Windows or macOS.
+     - Programs have no network and see none of Satyank's files.
+     - CPU-time limits are calibrated per language on each computer.
+     - Every verdict records how it was reached: the toolchain versions, the limits and the sandbox.
+     - Judge failures are retried and never charged to the student.
+     - A self-test at startup turns judging off if the sandbox lets anything through.
+   - **Languages**: C, C++, Java, Python, JavaScript, TypeScript and SQL; C#, Go, Rust, Kotlin and PHP; Ruby, R and Bash on Linux and macOS; and HTML/CSS/JS and React for web pages. Function problems work in Python, Java, C++, JavaScript, TypeScript, C# and Kotlin. See [Language runtimes](#5-code-judge-and-language-runtimes) for what runs where.
+   - **Teaching** (*Classes*, *Assignments*):
+     - Rosters come from CSV or from Classroom/Teams, with one-time codes and a printable sign-in sheet.
+     - Assignments, coding or written, can be homework with deadlines and late penalties, or timed tests with a countdown, auto-submit, an optional full screen and paste block, and an activity log.
+     - Each assignment sets what feedback students see and when grades are released, and has a gradebook with CSV export.
+   - **Grade code** handed in outside Satyank: as single files, ZIPs or Classroom/Teams imports, with results, CSV export and sending grades back.
+   - **Similarity**: compares submissions token by token, ignoring renamed variables, starter code and boilerplate, and shows the matching lines side by side. It flags pairs for the teacher and never changes a score.
 
 ### Mathematical answers
 
@@ -84,7 +113,12 @@ Satyank/
 │   │   │   ├── documents.py         # Reference material upload, status & deletion
 │   │   │   ├── assessments.py       # Assessment/rubric CRUD & document auto-parser
 │   │   │   ├── grading.py           # Text, file, ZIP batch grading, CSV & audit logs
-│   │   │   └── connections.py       # Connect your school: sign-in, classes, import, send grades
+│   │   │   ├── connections.py       # Connect your school: sign-in, classes, import, send grades
+│   │   │   ├── auth.py, admin.py    # Sign-in (passwords, one-time codes, Google/Microsoft), accounts
+│   │   │   ├── classes.py           # Classes and rosters
+│   │   │   ├── assignments.py       # Assignments, timed tests, live monitor, gradebook
+│   │   │   ├── student.py           # Everything a student does
+│   │   │   └── coding*.py           # Problems, judging, code assessments, similarity
 │   │   └── services/
 │   │       ├── text_extractor.py    # Unified PDF, DOCX & TXT extraction entry point
 │   │       ├── table_linearizer.py  # 2D table extraction & propositional linearization
@@ -113,16 +147,34 @@ Satyank/
 │   │       ├── connectors/          # Google Classroom & Microsoft Teams (OAuth + PKCE, keyring tokens)
 │   │       ├── storage_reconciler.py# Startup repair of ChromaDB / BM25 against SQLite (source of truth)
 │   │       ├── grading_records.py   # Persistence of graded submissions (audit history)
+│   │       ├── auth/                # Passwords (argon2id), sessions, CSRF and host checks, OIDC
+│   │       ├── classes.py, rosters.py, assignments.py, attempts.py, student_portal.py
+│   │       ├── classroom.py         # Host a classroom: the lab-network listener (Individual mode)
+│   │       ├── coding/              # The Code module
+│   │       │   ├── store.py, validation.py, packages.py   # Problems, tests, the validation gate, ZIP packages
+│   │       │   ├── judge.py, checkers.py, queue.py        # Compile, run, verdicts; checkers; the job queue
+│   │       │   ├── sandbox/                               # windows.py, linux.py, macos.py and the self-test
+│   │       │   ├── languages/profiles.toml                # How each language compiles and runs
+│   │       │   ├── toolchains.py, runtimes.lock.json      # Pinned, checksummed language runtimes
+│   │       │   ├── functions.py                           # Function (LeetCode-style) drivers
+│   │       │   ├── web.py                                 # Web pages, graded in headless Chromium
+│   │       │   └── similarity.py                          # Copy detection
 │   │       └── lru_cache.py         # Bounded LRU cache used for embedding / NLI / retrieval caches
 │   └── data/                        # Local persistent storage (SQLite, Chroma, uploads)
 ├── frontend/
 │   ├── src/
 │   │   ├── components/
-│   │   │   ├── Navbar.jsx               # Top navigation & live backend/Ollama indicator
-│   │   │   ├── ReferenceMaterials.jsx   # Section 1: Institutional Knowledge Base
-│   │   │   ├── AssessmentsRubrics.jsx   # Section 2: Assessments & Rubric Builder
-│   │   │   ├── GradeSubmissions.jsx     # Section 3: Single & ZIP Batch Evaluation
-│   │   │   └── ResultsReview.jsx        # Section 4: Criterion Breakdown & Audit Logs
+│   │   │   ├── Sidebar.jsx              # Staff navigation, theme and account
+│   │   │   ├── ReferenceMaterials.jsx   # Reference materials
+│   │   │   ├── AssessmentsRubrics.jsx   # Assessments & rubrics
+│   │   │   ├── GradeSubmissions.jsx     # Grade answers: single & ZIP batch
+│   │   │   ├── ResultsReview.jsx        # Results & review: criterion breakdown & audit logs
+│   │   │   └── ui/                      # Shared components (page header, badges, dropzone, ...)
+│   │   ├── auth/, admin/, account/      # Sign-in pages, People, Host a classroom, Your account
+│   │   ├── teaching/                    # Classes and Assignments
+│   │   ├── coding/                      # Coding problems, Grade code, the playground, the editor
+│   │   ├── student/                     # The student portal and coding workspace
+│   │   ├── web/                         # Web-page builder and live preview (shared with the grader)
 │   │   ├── api.js                   # Typed REST API client
 │   │   ├── App.jsx                  # Application state & workflow routing
 │   │   ├── main.jsx                 # React entry point
@@ -131,10 +183,13 @@ Satyank/
 │   ├── package.json
 │   └── vite.config.js
 ├── docs/
-│   └── Satyank_Architecture.png     # End-to-end system architecture diagram
+│   ├── Satyank_Architecture.png     # End-to-end system architecture diagram
+│   ├── teacher-guide.md, student-guide.md
+│   └── enterprise.md                # Running Satyank on an organization's server
 ├── scripts/
 │   └── profile_pipeline.py          # Stage-latency profiling (python -m scripts.profile_pipeline)
 ├── tests/                           # Pytest unit, integration, security & parity suites
+│   └── coding/                      # The judge in the real sandbox: languages, drivers, platform
 ├── .env.example                     # Environment configuration template
 ├── pytest.ini                       # Pytest configuration
 ├── requirements.txt                 # Python backend dependencies
@@ -147,7 +202,7 @@ Satyank/
 ## Setup & Local Deployment
 
 ### 1. Prerequisites
-- **Python 3.10+**
+- **Python 3.12 or later** (CI uses 3.13)
 - **Node.js 18+** and **npm**
 - **Ollama** installed locally with `llama3.2:latest` pulled:
   ```bash
@@ -195,6 +250,58 @@ The window opens at 1280 × 800 and can't be made smaller than 960 × 600 of pag
 
 ---
 
+### 5. Code judge and language runtimes
+
+The judge never runs code with Satyank's own Python, or with whatever happens to be on `PATH`. It uses pinned builds listed in `backend/app/services/coding/runtimes.lock.json`, each checked against its checksum before it is unpacked:
+
+```bash
+python -m backend.manage runtimes list               # what is installed, what can be, and why not
+python -m backend.manage runtimes install            # every runtime this platform offers
+python -m backend.manage runtimes install go rust    # or only some
+python -m backend.manage sandbox-selftest            # check that the sandbox blocks what it must
+```
+
+For an air-gapped computer, download the archives named in the lock file on another machine, then run `runtimes install --from <folder>`.
+
+| Languages | Windows | Linux | macOS |
+|---|---|---|---|
+| C, C++ | Pinned GCC (WinLibs) | System GCC 12 or later (`build-essential`) | Apple clang (`xcode-select --install`) |
+| Java, Python, JavaScript, TypeScript, SQL, C#, Go, Kotlin | Pinned builds | Pinned builds | Pinned builds |
+| Rust | Pinned build | Pinned build, linked with the system GCC | Pinned build, linked with Apple clang |
+| PHP | Pinned build | The system's PHP 8.1 or later (`php-cli`) | Homebrew's `php` |
+| Ruby, R, Bash | Not offered | The system's (`ruby`, `r-base-core`, `bash`) | Homebrew's `ruby` and `r`; the system's or Homebrew's `bash` |
+| HTML/CSS/JS, React | Headless Chromium through Playwright | same | same |
+
+- **Not offered on Windows:**
+  - **Ruby**: inside the sandbox it can't load its own standard library.
+  - **R**: it ships only as an installer.
+  - **Bash**: no Windows build.
+
+  `runtimes list` and the language menus say so.
+- **Linux** needs `bubblewrap`. For exact memory and CPU accounting, run Satyank with its own cgroup v2 subtree (`Delegate=yes`, see [docs/enterprise.md](docs/enterprise.md)). Without one it uses rlimits and a watchdog ("basic mode").
+- **Web pages** need Playwright's Chromium and the page builder:
+
+  ```bash
+  python -m playwright install chromium
+  npm --prefix frontend run build
+  ```
+
+  The build writes `frontend/dist/web/`, the same builder the student's live preview uses.
+
+### 6. Accounts and the two modes
+
+- **Individual mode** (the default, `SATYANK_MODE=individual`): the desktop app signs its owner in automatically. With `npm run dev`, get a sign-in link with `python -m backend.manage signin-link --dev`. *Host a classroom* lets students on the lab network join while the app runs; see [docs/enterprise.md](docs/enterprise.md#hosting-a-classroom-individual-mode).
+- **Enterprise mode** (`SATYANK_MODE=enterprise`): `python -m backend.server` runs headless with HTTPS, roster sign-in and the organization's Google or Microsoft sign-in. The first admin comes from `python -m backend.manage create-admin <username>`. The full setup is in [docs/enterprise.md](docs/enterprise.md).
+- Other commands:
+
+  | Command | What it does |
+  |---|---|
+  | `python -m backend.manage users` | Lists accounts |
+  | `python -m backend.manage issue-code <username>` | Lets an account set a new password |
+  | `python -m backend.manage backup` | Copies the database and stored files while Satyank runs |
+
+---
+
 ## Core API Endpoints
 
 | Method | Endpoint | Description |
@@ -214,6 +321,25 @@ The window opens at 1280 × 800 and can't be made smaller than 960 × 600 of pag
 | `POST` | `/connections/{provider}/start` | Starts the browser sign-in (`classroom` or `teams`) |
 | `POST` | `/connections/{provider}/import` | Imports an assignment's turned-in answers as a batch |
 | `POST` | `/connections/batches/{batch_id}/send-grades` | Sends an imported batch's grades back to Classroom or Teams |
+| `POST` | `/auth/login`, `/auth/redeem`, `/auth/logout` | Signs in with a password, sets one with a one-time code, signs out |
+| `GET` | `/auth/me` | The signed-in account |
+| `GET`, `POST` | `/admin/users` | Lists or adds accounts (admins only) |
+| `GET`, `POST` | `/classes`, `/classes/{class_id}/roster` | Classes and their rosters (CSV or Classroom/Teams) |
+| `GET`, `POST` | `/assignments` | Coding and written assignments |
+| `GET` | `/assignments/{assignment_id}/gradebook.csv` | An assignment's gradebook |
+| `GET` | `/coding/languages` | Every language, whether it can run here, and why not |
+| `GET`, `POST` | `/coding/problems` | The problem bank |
+| `POST` | `/coding/problems/{problem_id}/validate` | Runs the validation gate (reference and wrong solutions, validator) |
+| `POST` | `/coding/problems/{problem_id}/run`, `/submit` | A teacher's run on the samples or own input; a submission against every test |
+| `GET` | `/coding/judgments/{judgment_id}` | A verdict, test by test, with its provenance |
+| `POST` | `/coding/runs` | The playground: any program with your own input |
+| `POST` | `/coding/assessments/{assessment_id}/grade` | Grades code handed in as files or a ZIP |
+| `GET`, `POST` | `/coding/similarity` | Similarity reports for a problem's submissions |
+| `GET` | `/student/assignments` | A student's assignments |
+| `POST` | `/student/assignments/{assignment_id}/problems/{problem_id}/run`, `/submit` | A student's run and submission |
+| `POST` | `/student/assignments/{assignment_id}/written` | Hands in a written answer |
+
+Every route except `/health`, the sign-in routes and the school sign-in callback needs a signed-in account. A request that changes something also needs the `X-Satyank-Request: 1` header and a same-origin `Origin`. FastAPI's interactive list of every route is at `/docs`.
 
 ---
 
@@ -239,6 +365,10 @@ pytest --run-ollama
 - **Ollama is switched off in tests by default.** Every Ollama call gets a connection error, so the code takes its fallback path and results don't depend on a running server or on LLM output. Tests marked `@pytest.mark.ollama` are skipped unless you pass `--run-ollama` (or set `RUN_OLLAMA_TESTS=1`).
 - **Known scoring failures are reported as `xfail`.** A few grading-quality tests expect scores the current engine doesn't produce. They are listed in `KNOWN_SCORING_FAILURES` in `tests/conftest.py`; if one starts passing it shows as `XPASS` and can be removed from the list.
 - **Textbook acceptance suite:** `tests/test_mbl_acceptance.py` is skipped unless `EIOS_TEST_TEXTBOOK` points to the reference PDF.
+- **Code judge tests** (`tests/coding`) run programs in the real sandbox. Run them without loading the grading models: `pytest tests/coding --confcutdir=tests/coding`.
+  - Tests skip where the sandbox or a runtime is missing. `SATYANK_REQUIRE_SANDBOX=1`, set in CI, makes a missing sandbox or Tier 1 runtime fail instead.
+  - `SATYANK_REQUIRE_LANGS=go,rust,...` does the same for the Tier 2 languages named.
+  - The web-page tests also need Chromium (see [Language runtimes](#5-code-judge-and-language-runtimes)).
 
 ### Refactoring the grading engine safely
 
@@ -266,4 +396,4 @@ GitHub Actions is the project's CI; GitLab CI has the same jobs but runs only on
 - **GitHub Actions** (`.github/workflows/tests.yml`): on every push, including the branches GitLab mirrors to GitHub, so every merge request branch is tested. Free with no minute limit while the repository is public.
 - **GitLab CI** (`.gitlab-ci.yml`): only when started with "Run pipeline" in the GitLab web UI. GitLab's free instance runners need credit card validation for this account, and without it every pipeline is rejected at creation, so pushes and merge requests create no pipeline. The file's header says how to turn push pipelines back on.
 
-CI installs CPU-only PyTorch and caches the Hugging Face models between runs.
+CI installs CPU-only PyTorch and caches the Hugging Face models between runs. A separate `code-judge` job runs `tests/coding` in each operating system's real sandbox (Ubuntu, Windows and macOS), with the language runtimes cached by the lock file's hash.

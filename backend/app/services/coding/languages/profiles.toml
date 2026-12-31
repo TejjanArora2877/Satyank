@@ -275,6 +275,12 @@ runtimes = ["ruby"]
 check = ["{bin:ruby}/ruby{exe}", "--disable-gems", "-c", "{src}"]
 run = ["{bin:ruby}/ruby{exe}", "--disable-gems", "{build}/{src}"]
 time_factor = 5.0
+# Ruby reserves its whole main-thread stack at start-up, and with stack-clash protection
+# (Ubuntu's builds) that makes all of it resident: a 256 MB stack alone would reach the
+# memory limit. 64 MB is far more than Ruby's own recursion limit needs; the extra memory
+# keeps the problem's limit for the program itself.
+stack_mb = 64
+memory_extra_mb = 64
 editor = "ruby"
 
 [languages.r]

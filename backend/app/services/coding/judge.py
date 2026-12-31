@@ -27,6 +27,7 @@ import os
 import platform
 import re
 import shutil
+import stat
 import statistics
 import threading
 import time
@@ -296,7 +297,8 @@ def compile_source(code: str, lang: Language, build: Path, worker: int, memory_m
 def _store_in_cache(build: Path, cached: Path, sources: Dict[str, str]) -> None:
     staging = cached.with_name(cached.name + f".{uuid.uuid4().hex[:8]}")
     try:
-        shutil.copytree(build, staging, ignore=shutil.ignore_patterns(*sources))
+        # Links stay links: a link's target is never copied out of the sandbox's reach
+        shutil.copytree(build, staging, symlinks=True, ignore=shutil.ignore_patterns(*sources))
         (staging / ".ok").write_text("", encoding="utf-8")
         staging.rename(cached)
     except OSError:
@@ -375,7 +377,7 @@ def calibrate(lang: Language, worker: int = 0, cpu_core: Optional[int] = None, f
         sandbox.prepare_dir(str(work), worker, writable=True)
         argv = _absolute_program(registry.command(lang, "run", b.values))
         limits = Limits(cpu_ms=10_000, wall_ms=20_000, max_processes=lang.run_processes,
-                        cap_processes=lang.run_processes > 1,
+                        cap_processes=lang.run_processes > 1, stack_mb=lang.stack_mb,
                         memory_mb=settings.CODE_DEFAULT_MEMORY_MB + lang.memory_extra_mb, cpu_core=cpu_core)
         cpu, mem = [], []
         for i in range(CALIBRATION_RUNS + 1):
@@ -561,6 +563,7 @@ def _run_once(ctx: _Context, test: TestCase, index: int, attempt: int) -> Tuple[
         stdin_path = None
     limits = Limits(cpu_ms=ctx.eff.kill_ms, wall_ms=ctx.eff.wall_ms, memory_mb=ctx.eff.sandbox_memory_mb,
                     max_processes=ctx.lang.run_processes, cap_processes=ctx.lang.run_processes > 1,
+                    stack_mb=ctx.lang.stack_mb,
                     max_output_bytes=ctx.eff.output_bytes,
                     max_write_bytes=ctx.eff.output_bytes + EXTRA_WRITE_BYTES, cpu_core=ctx.cpu_core,
                     limit_address_space=ctx.lang.family in ("c", "cpp", "rust"))
@@ -571,12 +574,51 @@ def _run_once(ctx: _Context, test: TestCase, index: int, attempt: int) -> Tuple[
 def _program_output(ctx: _Context, rr: RunResult, folder: Path) -> Tuple[Optional[bytes], Optional[Tuple[str, str]]]:
     if not ctx.limits.output_file:
         return rr.stdout, None
-    path = folder / ctx.limits.output_file
-    if not path.is_file():
-        return None, ("WA", f"The program did not create {ctx.limits.output_file}.")
-    if path.stat().st_size > ctx.eff.output_bytes:
+    name = ctx.limits.output_file
+    try:
+        data = read_program_file(folder / name, ctx.eff.output_bytes)
+    except FileNotFoundError:
+        return None, ("WA", f"The program did not create {name}.")
+    except PermissionError:
+        return None, ("WA", f"{name} must be a file the program wrote, not a link to another file.")
+    if data is None:
         return None, ("OLE", f"The program wrote more than {ctx.eff.output_bytes // (1024 * 1024)} MB.")
-    return path.read_bytes(), None
+    return data, None
+
+
+def read_program_file(path: Path, limit: int) -> Optional[bytes]:
+    """Reads a file a sandboxed program made; None if it is over `limit` bytes.
+
+    Satyank reads it outside the sandbox, with its own access. A symlink, junction or hard
+    link made inside the sandbox would point that read at any file Satyank can open (its
+    database, settings, hidden tests), so only a plain file with one name, inside the run
+    folder, is read. FileNotFoundError if it is missing; PermissionError if it is a link.
+    """
+    try:
+        info = os.lstat(path)
+    except FileNotFoundError:
+        raise
+    except OSError as exc:  # for example a name the file system can't hold
+        raise FileNotFoundError(str(path)) from exc
+    if not stat.S_ISREG(info.st_mode):
+        if stat.S_ISLNK(info.st_mode) or getattr(info, "st_reparse_tag", 0):
+            raise PermissionError(str(path))
+        raise FileNotFoundError(str(path))  # a folder or a device: no output file
+    if info.st_nlink != 1 or getattr(info, "st_reparse_tag", 0):
+        raise PermissionError(str(path))
+    if os.path.dirname(os.path.realpath(path)) != os.path.realpath(path.parent):
+        raise PermissionError(str(path))
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
+    try:
+        fd = os.open(path, flags)
+    except OSError as exc:
+        raise PermissionError(str(path)) from exc  # replaced by a link since the check
+    with os.fdopen(fd, "rb") as fh:
+        opened = os.fstat(fh.fileno())
+        if not stat.S_ISREG(opened.st_mode) or (opened.st_dev, opened.st_ino) != (info.st_dev, info.st_ino):
+            raise PermissionError(str(path))
+        data = fh.read(limit + 1)
+    return None if len(data) > limit else data
 
 
 def _check(ctx: _Context, test: TestCase, index: int, output: bytes) -> checkers.CheckResult:

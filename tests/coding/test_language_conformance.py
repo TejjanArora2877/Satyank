@@ -185,12 +185,13 @@ def test_standard_library_loads(tier2, language, make_tests):
 
 
 def test_a_fork_bomb_is_contained(language, make_tests):
-    """Bash may run other programs, but only a few at once: a fork bomb must end as a
-    runtime error or a time limit, inside the sandbox, never as a judge failure."""
+    """Bash may run other programs, but only a few at once: a fork bomb must end inside the
+    sandbox and its limits, never as a judge failure. Any verdict will do: once forks are
+    refused the shell may give up and finish normally, with no output (AC on an empty test)."""
     lang = language("bash").id
     bomb = "f() { f | f & }\nf\nwait\n"
     j = J.judge(bomb.encode(), lang, make_tests([("", "")]), limits=FAST)
-    assert j.verdict in ("RE", "TLE", "WA"), (j.verdict, [(t.verdict, t.message) for t in j.tests])
+    assert j.verdict in ("AC", "RE", "TLE", "WA", "MLE", "OLE"), (j.verdict, [(t.verdict, t.message) for t in j.tests])
     # and the judge still works afterwards
     ok = J.judge(SUM[lang].encode(), lang, make_tests([("1 2\n", "3\n")]))
     assert ok.verdict == "AC"

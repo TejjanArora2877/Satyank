@@ -46,6 +46,22 @@ def test_file_io_problem(python, make_tests):
     assert j.verdict == "WA" and "output.txt" in j.tests[0].message
 
 
+def test_output_file_cannot_be_a_link(python, make_tests, tmp_path):
+    """The judge reads the output file outside the sandbox: a link made inside it must not
+    point that read at a file of Satyank's. The secret holds the right answer, so following
+    the link would be AC."""
+    secret = tmp_path / "secret.txt"
+    secret.write_text("42\n", encoding="utf-8")
+    src = (f"import os\nsecret = {str(secret)!r}\n"
+           "for make in (os.symlink, os.link):\n"
+           "    try:\n        make(secret, 'output.txt')\n        break\n"
+           "    except OSError:\n        pass\n").encode()
+    limits = J.ProblemLimits(output_file="output.txt")
+    j = J.judge(src, "python", make_tests([("", "42\n")]), limits=limits)
+    assert j.verdict == "WA", [(t.verdict, t.message, t.stdout) for t in j.tests]
+    assert "42" not in (j.tests[0].stdout or "")
+
+
 def test_custom_checker_with_partial_credit(python, make_tests):
     # Any pair of numbers that adds up to the input is right; one right number is half right
     checker = J.CheckerSpec(kind="custom", language="python", source=(
