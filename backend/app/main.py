@@ -31,7 +31,11 @@ async def lifespan(app: FastAPI):
     start_background_reindex()
     # The code judge: keep calibrations, re-queue jobs a restart interrupted, resume the queue
     _start_code_judge()
+    # Timed tests: finish attempts whose time ran out and submit what they left behind
+    from backend.app.services.attempts import sweeper
+    sweeper.start()
     yield
+    sweeper.stop()
     from backend.app.services.coding.queue import service as judge_service
     judge_service.stop()
 

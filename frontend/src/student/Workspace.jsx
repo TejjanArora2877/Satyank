@@ -11,6 +11,7 @@ import { useJudgment } from '../coding/useJudgment';
 import { preferredLanguage, rememberLanguage } from '../coding/useLanguages';
 import { studentApi } from './studentApi';
 import { deadlineText, fmtPoints } from './studentShared';
+import { Countdown, FullscreenGate, logActivity, useActivityLog } from './timed';
 
 const AUTOSAVE_MS = 15000;
 
@@ -49,6 +50,9 @@ export default function Workspace() {
   const [sendError, setSendError] = useState(null);
   const [view, setView] = useState('problem');      // narrow windows: one pane at a time
   const [opening, setOpening] = useState(null);     // an earlier submission to load into the editor
+  const [attempt, setAttempt] = useState(null);     // timed tests: this student's attempt
+  const [timeUp, setTimeUp] = useState(false);
+  const closed = useRef(false);                     // nothing more is accepted: stop saving
   const dirty = useRef({});
   const sourcesRef = useRef(sources);
   sourcesRef.current = sources;
@@ -59,6 +63,7 @@ export default function Workspace() {
     const c = new AbortController();
     studentApi.problem(aid, pid, c.signal).then((d) => {
       setData(d);
+      setAttempt(d.attempt);
       const fromDrafts = Object.fromEntries(d.drafts.map((x) => [x.language, x.source]));
       setSources(fromDrafts);
       const usable = d.languages.filter((l) => l.available);
@@ -85,6 +90,7 @@ export default function Workspace() {
 
   // Autosave: every 15 s, and when leaving the page
   const saveDrafts = useCallback(async () => {
+    if (closed.current) return;
     const langs = Object.keys(dirty.current).filter((l) => dirty.current[l]);
     for (const lang of langs) {
       dirty.current[lang] = false;
@@ -101,6 +107,28 @@ export default function Workspace() {
     return () => { clearInterval(t); saveDrafts(); };
   }, [saveDrafts]);
 
+  // Timed tests: pick up extra time, or a teacher ending the attempt
+  const timed = data?.assignment.mode === 'timed';
+  useEffect(() => {
+    if (!timed) return undefined;
+    const c = new AbortController();
+    const t = setInterval(() => studentApi.assignment(aid, c.signal).then((x) => setAttempt(x.attempt)).catch(() => {}), 30000);
+    return () => { c.abort(); clearInterval(t); };
+  }, [timed, aid]);
+  useEffect(() => {
+    if (!attempt) return;
+    if (attempt.active && attempt.remaining_seconds > 0) { setTimeUp(false); closed.current = false; }
+    if (!attempt.active) closed.current = true;
+  }, [attempt]);
+  const onTimeUp = useCallback(async () => {
+    await saveDrafts();                 // inside the grace period, so it is what gets submitted
+    closed.current = true;
+    setTimeUp(true);
+  }, [saveDrafts]);
+  const logging = Boolean(timed && attempt?.active && data?.assignment.log_activity);
+  useActivityLog(aid, logging);
+  const onActivity = useCallback((kind, extra) => logActivity(aid, kind, { ...extra, problem_id: pid }), [aid, pid]);
+
   const edit = (text) => {
     setSources((s) => ({ ...s, [language]: text }));
     dirty.current[language] = true;
@@ -108,7 +136,7 @@ export default function Workspace() {
 
   const send = async (submit) => {
     if (pending || !language || !data) return;
-    if (submit && !data.assignment.accepts_work) return;
+    if (submit && !(timed ? attempt?.active && !timeUp : data.assignment.accepts_work)) return;
     setSendError(null);
     try {
       const body = { language, source: sources[language] || '' };
@@ -140,27 +168,36 @@ export default function Workspace() {
   if (error) return <Alert tone="danger">{error}</Alert>;
   if (!data) return <LoadingRow>Loading the problem…</LoadingRow>;
   const { assignment: a, problem: p } = data;
+  const working = timed ? Boolean(attempt?.active) && !timeUp : a.accepts_work;
   const lang = data.languages.find((l) => l.id === language);
   const max = a.max_submissions;
   const left = max ? max - data.submissions_used : null;
-  const canSubmit = a.accepts_work && p.ready && (left == null || left > 0) && lang?.available;
-  const submitNote = !a.accepts_work ? 'This assignment is closed.' : !p.ready ? 'Your teacher is changing this problem.'
+  const canSubmit = working && p.ready && (left == null || left > 0) && lang?.available;
+  const submitNote = timed && !working ? (attempt?.finish_reason === 'teacher' ? 'Your teacher ended your test.' : 'Your time is up.')
+    : !working ? 'This assignment is closed.' : !p.ready ? 'Your teacher is changing this problem.'
     : left === 0 ? 'No submissions left.' : null;
 
   return (
     <div className="solve">
       <div className="solve-top">
         <Link to={`/a/${aid}`} className="back-link"><ChevronLeft size={15} aria-hidden="true" /> {a.title}</Link>
-        <h1 className="solve-title">{p.key}. {p.title}</h1>
+        <div className="flex-between solve-title-row">
+          <h1 className="solve-title">{p.key}. {p.title}</h1>
+          {timed && <Countdown attempt={attempt} onTimeUp={onTimeUp} />}
+        </div>
         <p className="muted solve-meta">
           {fmtPoints(p.points)} points · time limit {formatLimit(lang?.time_limit_ms ?? p.time_limit_ms)}{lang ? ` in ${lang.name}` : ''} · memory {p.memory_mb} MB
-          {p.input_file && ` · reads ${p.input_file}`}{p.output_file && ` · writes ${p.output_file}`} · {deadlineText(a)}
+          {p.input_file && ` · reads ${p.input_file}`}{p.output_file && ` · writes ${p.output_file}`}{timed ? '' : ` · ${deadlineText(a)}`}
         </p>
         <div className="solve-switch">
           <SegmentedControl label="Show" value={view} onChange={setView}
                             options={[{ value: 'problem', label: 'Problem' }, { value: 'code', label: 'Code' }]} />
         </div>
       </div>
+      {timed && !working && (
+        <Alert tone="info">{attempt?.finish_reason === 'teacher' ? 'Your teacher ended your test.' : 'Your time is up.'} The latest code in each problem has been submitted for you; you can look at it but not change it.</Alert>
+      )}
+      <FullscreenGate enabled={timed && a.require_fullscreen && working} />
       <div className={`solve-split show-${view}`}>
         <section className="card solve-statement" aria-label="Problem">
           <Statement text={p.statement} />
@@ -173,8 +210,8 @@ export default function Workspace() {
                     onChange={(e) => { setLanguage(e.target.value); rememberLanguage(e.target.value); }}>
               {data.languages.map((l) => <option key={l.id} value={l.id} disabled={!l.available}>{l.name}{l.available ? '' : ' (not installed)'}</option>)}
             </select>
-            <span className="muted workspace-hint">{saved ? `Saved ${formatDateTime(saved)}` : 'Saved as you type'}</span>
-            <button type="button" className="btn btn-secondary btn-sm" onClick={() => send(false)} disabled={pending || !lang?.available || a.status !== 'published'}
+            <span className="muted workspace-hint">{saved ? `Saved ${formatDateTime(saved)}` : 'Saved as you type'}{a.block_paste ? ' · paste only from this editor' : ''}</span>
+            <button type="button" className="btn btn-secondary btn-sm" onClick={() => send(false)} disabled={pending || !lang?.available || a.status !== 'published' || (timed && !working)}
                     title="Run on the samples (Ctrl+Enter)">
               <Play size={14} aria-hidden="true" /> Run
             </button>
@@ -189,7 +226,8 @@ export default function Workspace() {
           </p>
           {sources[language] == null ? <LoadingRow>Loading the starter code…</LoadingRow> : (
             <CodeEditor value={sources[language]} language={lang?.editor} resetKey={language} onChange={edit}
-                        onRun={() => send(false)} onSubmit={() => send(true)} minHeight={300} maxHeight={620} />
+                        onRun={() => send(false)} onSubmit={() => send(true)} minHeight={300} maxHeight={620}
+                        readOnly={timed && !working} blockPaste={Boolean(a.block_paste)} onActivity={logging ? onActivity : undefined} />
           )}
           {p.kind !== 'sql' && (
             <Switch id="ws-custom" checked={custom} onChange={setCustom} title="Run with my own input"

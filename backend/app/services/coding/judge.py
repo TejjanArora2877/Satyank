@@ -544,8 +544,9 @@ def _check(ctx: _Context, test: TestCase, index: int, output: bytes) -> checkers
     argv = _absolute_program(registry.command(clang, "run", ctx.checker_build.values))
     argv += [str(folder / "input.txt"), str(folder / "output.txt"), str(folder / "answer.txt")]
     limits = Limits(cpu_ms=10_000, wall_ms=20_000, memory_mb=1024 + clang.memory_extra_mb, cpu_core=ctx.cpu_core)
+    # The checker's build folder is outside the run folder: it must be made readable, as for the program
     rr = sandbox.run(argv, str(folder), None, limits, registry.environment(clang),
-                     registry.readable_dirs(clang), ctx.worker)
+                     registry.readable_dirs(clang) + [str(ctx.checker_build.folder)], ctx.worker)
     shutil.rmtree(folder, ignore_errors=True)
     if rr.status != "ok":
         raise ValueError(f"The checker stopped early ({rr.status}).")

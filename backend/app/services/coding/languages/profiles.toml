@@ -102,7 +102,7 @@ source = "main.js"
 runtimes = ["node"]
 check = ["{bin:node}/node{exe}", "--preserve-symlinks", "--preserve-symlinks-main", "--check", "{src}"]
 run = ["{bin:node}/node{exe}", "--preserve-symlinks", "--preserve-symlinks-main",
-       "--max-old-space-size={mem}", "--stack-size=65500", "{build}/{src}"]
+       "--max-old-space-size={mem}", "--stack-size=65500", "--require", "{build}/satyank-stdio.cjs", "{build}/{src}"]
 time_factor = 3.0
 memory_extra_mb = 256
 editor = "javascript"
@@ -117,7 +117,7 @@ compile = ["{bin:node}/node{exe}", "--preserve-symlinks", "--preserve-symlinks-m
            "{home:typescript}/lib/tsc.js", "--target", "es2022", "--module", "commonjs", "--lib", "es2022",
            "--skipLibCheck", "--pretty", "false", "--outDir", "out", "{src}", "node-globals.d.ts"]
 run = ["{bin:node}/node{exe}", "--preserve-symlinks", "--preserve-symlinks-main",
-       "--max-old-space-size={mem}", "--stack-size=65500", "{build}/out/main.js"]
+       "--max-old-space-size={mem}", "--stack-size=65500", "--require", "{build}/satyank-stdio.cjs", "{build}/out/main.js"]
 time_factor = 3.0
 memory_extra_mb = 256
 compile_memory_mb = 1536

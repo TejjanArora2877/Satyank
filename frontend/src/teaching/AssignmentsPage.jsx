@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { ClipboardList, Code2, Download, FileText, Plus, Send, Trash2, TriangleAlert, Undo2, X } from 'lucide-react';
+import { ClipboardList, Code2, Download, FileText, Plus, Send, Timer, Trash2, TriangleAlert, Undo2, X } from 'lucide-react';
 import { api, isAbortError } from '../api';
 import ConfirmModal from '../components/ConfirmModal';
 import { Alert, EmptyState, LoadingRow, PageHeader, SegmentedControl, formatDateTime } from '../components/ui';
@@ -9,7 +9,7 @@ import { codingApi } from '../coding/codingApi';
 import { useJudgment } from '../coding/useJudgment';
 import { useLanguages } from '../coding/useLanguages';
 import { classesApi } from './classesApi';
-import { FEEDBACK_OPTIONS, RELEASE_OPTIONS, assignmentsApi, fromLocalInput, toLocalInput } from './assignmentsApi';
+import { EVENT_LABELS, FEEDBACK_OPTIONS, RELEASE_OPTIONS, assignmentsApi, fromLocalInput, toLocalInput } from './assignmentsApi';
 
 const STATUS_BADGE = {
   draft: { label: 'Draft', tone: 'badge-neutral' },
@@ -21,6 +21,10 @@ const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
 const fmtPoints = (n) => (n == null ? '' : Number(n.toFixed(2)).toString());
 
 function dueText(a) {
+  if (a.mode === 'timed') {
+    const length = a.duration_minutes ? `Timed test, ${a.duration_minutes} min` : 'Timed test';
+    return a.closes_at ? `${length} · finish by ${formatDateTime(a.closes_at)}` : length;
+  }
   if (a.due_at) return `Due ${formatDateTime(a.due_at)}`;
   if (a.closes_at) return `Closes ${formatDateTime(a.closes_at)}`;
   return 'No due date';
@@ -124,6 +128,8 @@ function settingsOf(a) {
     late_penalty_pct: a.late_penalty_pct, late_penalty_cap_pct: a.late_penalty_cap_pct,
     max_submissions: a.max_submissions, score_rule: a.score_rule, feedback_policy: a.feedback_policy,
     release_policy: a.release_policy, languages: a.languages || [],
+    mode: a.mode || 'homework', duration_minutes: a.duration_minutes || '',
+    block_paste: Boolean(a.block_paste), require_fullscreen: Boolean(a.require_fullscreen), log_activity: a.log_activity !== false,
   };
 }
 
@@ -136,7 +142,8 @@ function Settings({ a, onSaved }) {
   const { languages } = useLanguages();
   const set = (k) => (v) => { setForm((f) => ({ ...f, [k]: v })); setSaved(false); };
   const editable = a.can_manage;
-  const late = Boolean(form.closes_at && form.due_at && form.closes_at > form.due_at);
+  const timed = form.mode === 'timed';
+  const late = !timed && Boolean(form.closes_at && form.due_at && form.closes_at > form.due_at);
 
   const save = async (e) => {
     e.preventDefault();
@@ -145,13 +152,19 @@ function Settings({ a, onSaved }) {
     try {
       const body = {
         title: form.title.trim(), instructions: form.instructions,
-        opens_at: fromLocalInput(form.opens_at), due_at: fromLocalInput(form.due_at), closes_at: fromLocalInput(form.closes_at),
+        opens_at: fromLocalInput(form.opens_at), due_at: timed ? null : fromLocalInput(form.due_at), closes_at: fromLocalInput(form.closes_at),
         late_penalty_pct: Number(form.late_penalty_pct) || 0, late_penalty_cap_pct: Number(form.late_penalty_cap_pct) || 0,
         max_submissions: parseInt(form.max_submissions, 10) || 0, score_rule: form.score_rule,
         feedback_policy: form.feedback_policy, release_policy: form.release_policy,
       };
       body[a.kind === 'coding' ? 'code_assessment_id' : 'written_assessment_id'] = form.assessment || null;
-      if (a.kind === 'coding') body.languages = form.languages;
+      if (a.kind === 'coding') {
+        Object.assign(body, {
+          languages: form.languages, mode: form.mode, block_paste: form.block_paste,
+          require_fullscreen: form.require_fullscreen, log_activity: form.log_activity,
+        });
+        body.duration_minutes = form.duration_minutes === '' ? null : parseInt(form.duration_minutes, 10);
+      }
       onSaved(await assignmentsApi.update(a.id, body));
       setSaved(true);
     } catch (err) {
@@ -187,23 +200,66 @@ function Settings({ a, onSaved }) {
                     onChange={(e) => set('instructions')(e.target.value)} />
         </div>
 
+        {a.kind === 'coding' && (
+          <>
+            <h3 className="section-title">How students take it</h3>
+            <div className="form-group">
+              <SegmentedControl label="How students take it" value={form.mode} onChange={set('mode')} options={[
+                { value: 'homework', label: 'Homework' }, { value: 'timed', label: 'Timed test', icon: Timer }]} />
+              <p className="form-hint">
+                {timed ? 'Each student starts when ready and gets the same time; when it runs out, their latest code is submitted for them.'
+                  : 'Students work at their own pace until the due date.'}
+              </p>
+            </div>
+            {timed && (
+              <div className="form-grid-3">
+                <div className="form-group">
+                  <label className="form-label" htmlFor="as-duration">Time allowed (minutes)</label>
+                  <input id="as-duration" type="number" min="1" max="600" className="form-input" value={form.duration_minutes}
+                         onChange={(e) => set('duration_minutes')(e.target.value)} />
+                </div>
+              </div>
+            )}
+            <div className="stack-sm">
+              <label className="check-row">
+                <input type="checkbox" checked={form.block_paste} onChange={(e) => set('block_paste')(e.target.checked)} />
+                Block pasting from outside the editor
+              </label>
+              {timed && (
+                <label className="check-row">
+                  <input type="checkbox" checked={form.require_fullscreen} onChange={(e) => set('require_fullscreen')(e.target.checked)} />
+                  Ask students to stay in full screen
+                </label>
+              )}
+              <label className="check-row">
+                <input type="checkbox" checked={form.log_activity} onChange={(e) => set('log_activity')(e.target.checked)} />
+                Keep an activity log (leaving the tab, pastes, leaving full screen)
+              </label>
+              <p className="form-hint">The log is for you to look at; Satyank never takes marks off for it. Students are told what is logged.</p>
+            </div>
+          </>
+        )}
+
         <h3 className="section-title">Dates</h3>
         <div className="form-grid-3">
           <div className="form-group">
-            <label className="form-label" htmlFor="as-opens">Opens</label>
+            <label className="form-label" htmlFor="as-opens">{timed ? 'Can start from' : 'Opens'}</label>
             <input id="as-opens" type="datetime-local" className="form-input" value={form.opens_at} onChange={(e) => set('opens_at')(e.target.value)} />
           </div>
+          {!timed && (
+            <div className="form-group">
+              <label className="form-label" htmlFor="as-due">Due</label>
+              <input id="as-due" type="datetime-local" className="form-input" value={form.due_at} onChange={(e) => set('due_at')(e.target.value)} />
+            </div>
+          )}
           <div className="form-group">
-            <label className="form-label" htmlFor="as-due">Due</label>
-            <input id="as-due" type="datetime-local" className="form-input" value={form.due_at} onChange={(e) => set('due_at')(e.target.value)} />
-          </div>
-          <div className="form-group">
-            <label className="form-label" htmlFor="as-closes">Late work until</label>
+            <label className="form-label" htmlFor="as-closes">{timed ? 'Must finish by' : 'Late work until'}</label>
             <input id="as-closes" type="datetime-local" className="form-input" value={form.closes_at} onChange={(e) => set('closes_at')(e.target.value)} />
           </div>
         </div>
         <p className="form-hint">
-          {!form.due_at && !form.closes_at ? 'Without dates, students can hand in work until you archive the assignment.'
+          {timed ? (form.closes_at ? 'A student who starts late gets less time: everyone finishes by this time.' : 'Without a finish time, students can start until you archive the test.')
+            : !form.due_at && !form.closes_at ? 'Without dates, students can hand in work until you archive the assignment.'
             : late ? 'Work after the due date is accepted with the penalty below.' : 'Nothing is accepted after the due date.'}
         </p>
         {late && (
@@ -450,6 +506,169 @@ function Gradebook({ a }) {
   );
 }
 
+const STATE_TEXT = { not_started: 'Not started', active: 'Working', finished: 'Finished' };
+const FINISH_TEXT = { submitted: 'handed in', time_up: 'time ran out', teacher: 'ended by a teacher', closed: 'test closed' };
+const FLAG_TEXT = {
+  tab_hidden: 'left the tab', window_blur: 'left the window', fullscreen_exit: 'left full screen',
+  paste: 'pasted', paste_blocked: 'paste blocked', drop_blocked: 'drop blocked', large_insert: 'large insertion',
+};
+
+function mmss(seconds) {
+  const s = Math.max(0, Math.round(seconds));
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const pad = (n) => String(n).padStart(2, '0');
+  return h ? `${h}:${pad(m)}:${pad(s % 60)}` : `${m}:${pad(s % 60)}`;
+}
+
+function eventDetail(e) {
+  const d = e.detail || {};
+  const parts = [];
+  if (d.chars) parts.push(`${d.chars} characters`);
+  if (d.seconds) parts.push(`for ${mmss(d.seconds)}`);
+  if (d.minutes) parts.push(`${d.minutes} min`);
+  if (d.reason) parts.push(FINISH_TEXT[d.reason] || d.reason);
+  if (d.problems) parts.push(`${d.problems} ${d.problems === 1 ? 'problem' : 'problems'}`);
+  return parts.join(', ');
+}
+
+function Timeline({ a, student, onClose }) {
+  const [events, setEvents] = useState(null);
+  const [error, setError] = useState(null);
+  useEffect(() => {
+    const c = new AbortController();
+    const load = () => assignmentsApi.events(a.id, student.user_id, c.signal).then(setEvents)
+      .catch((err) => { if (!isAbortError(err)) setError(err.message); });
+    load();
+    const t = student.state === 'active' ? setInterval(load, 10000) : null;
+    return () => { c.abort(); if (t) clearInterval(t); };
+  }, [a.id, student.user_id, student.state]);
+  return (
+    <section className="inset cell-panel" aria-label={`${student.name}'s activity`}>
+      <div className="flex-between">
+        <h3 className="section-title">{student.name}: activity</h3>
+        <button type="button" className="btn btn-ghost btn-sm btn-icon" aria-label="Close" onClick={onClose}><X size={15} aria-hidden="true" /></button>
+      </div>
+      {error && <Alert tone="danger">{error}</Alert>}
+      {!events ? <LoadingRow>Loading…</LoadingRow> : events.length === 0 ? <p className="muted">Nothing yet.</p> : (
+        <ol className="timeline">
+          {events.map((e, i) => (
+            <li key={i} className={`timeline-item${FLAG_TEXT[e.kind] ? ' flagged' : ''}`}>
+              <span className="timeline-time mono">{new Date(e.at).toLocaleTimeString()}</span>
+              <span>{EVENT_LABELS[e.kind] || e.kind}{eventDetail(e) ? <span className="muted"> · {eventDetail(e)}</span> : null}</span>
+            </li>
+          ))}
+        </ol>
+      )}
+      <p className="form-hint">Leaving the tab can be innocent (a notification, a second screen). Ask the student before you act on it.</p>
+    </section>
+  );
+}
+
+function LiveMonitor({ a }) {
+  const [data, setData] = useState(null);
+  const [error, setError] = useState(null);
+  const [busy, setBusy] = useState(null);
+  const [open, setOpen] = useState(null);
+  const [confirmEnd, setConfirmEnd] = useState(null);
+  const [offset, setOffset] = useState(0); // server clock − this computer's
+  const [, tick] = useState(0);
+
+  const load = useCallback((signal) => assignmentsApi.attempts(a.id, signal).then((d) => {
+    setData(d);
+    setOffset(new Date(d.server_now).getTime() - Date.now());
+    setError(null);
+  }).catch((err) => { if (!isAbortError(err)) setError(err.message); }), [a.id]);
+  useEffect(() => {
+    const c = new AbortController();
+    load(c.signal);
+    const t = setInterval(() => load(c.signal), 5000);
+    const s = setInterval(() => tick((n) => n + 1), 1000);
+    return () => { c.abort(); clearInterval(t); clearInterval(s); };
+  }, [load]);
+
+  const act = async (userId, fn) => {
+    setBusy(userId);
+    try {
+      const d = await fn();
+      if (d?.students) setData(d);
+      else await load();
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  if (!data) return error ? <Alert tone="danger">{error}</Alert> : <LoadingRow>Loading…</LoadingRow>;
+  const now = Date.now() + offset;
+  const counts = data.students.reduce((m, s) => ({ ...m, [s.state]: (m[s.state] || 0) + 1 }), {});
+  const openStudent = open && data.students.find((s) => s.user_id === open);
+  return (
+    <div className="stack">
+      {error && <Alert tone="danger">{error}</Alert>}
+      <p className="muted" aria-live="polite">
+        {counts.active || 0} working · {counts.finished || 0} finished · {counts.not_started || 0} not started
+        {data.assignment.duration_minutes ? ` · ${data.assignment.duration_minutes} minutes each` : ''}
+      </p>
+      {data.students.length === 0 ? <p className="muted">The class has no students yet.</p> : (
+        <div className="table-container">
+          <table className="data-table compact-table live-table">
+            <thead>
+              <tr><th>Roll</th><th>Student</th><th>State</th><th className="num">Handed in</th><th><span className="visually-hidden">Actions</span></th></tr>
+            </thead>
+            <tbody>
+              {data.students.map((s) => {
+                const att = s.attempt;
+                const left = att && s.state === 'active' ? (new Date(att.ends_at).getTime() - now) / 1000 : null;
+                const flags = Object.entries(s.flags || {});
+                return (
+                  <tr key={s.user_id} className={open === s.user_id ? 'selected' : undefined}>
+                    <td className="mono">{s.roll_no}</td>
+                    <td>
+                      {s.name}
+                      {flags.length > 0 && (
+                        <div className="flag-list">{flags.map(([k, n]) => <span key={k} className="flag-chip">{FLAG_TEXT[k] || k} ×{n}</span>)}</div>
+                      )}
+                    </td>
+                    <td>
+                      <span className={`badge ${s.state === 'active' ? 'badge-primary' : s.state === 'finished' ? 'badge-success' : 'badge-neutral'}`}>{STATE_TEXT[s.state]}</span>
+                      {s.state === 'finished' && att?.finish_reason && <div className="cell-sub">{FINISH_TEXT[att.finish_reason] || att.finish_reason}</div>}
+                      {left != null && (
+                        <div className={`cell-sub mono${left < 300 ? ' text-warning' : ''}`}>{left > 0 ? `${mmss(left)} left` : 'finishing'}</div>
+                      )}
+                      {att?.extra_minutes ? <div className="cell-sub">+{att.extra_minutes} min extra</div> : null}
+                    </td>
+                    <td className="num">{s.handed_in}/{data.assignment.parts}</td>
+                    <td className="row-actions"><div className="live-actions">
+                      {att && <button type="button" className="btn btn-ghost btn-sm" onClick={() => setOpen(open === s.user_id ? null : s.user_id)}>Activity</button>}
+                      {att && a.can_manage && (
+                        <button type="button" className="btn btn-ghost btn-sm" disabled={busy === s.user_id} title="Give 10 more minutes"
+                                onClick={() => act(s.user_id, () => assignmentsApi.extraTime(a.id, s.user_id, 10))}>+10 min</button>
+                      )}
+                      {s.state === 'active' && a.can_manage && (
+                        <button type="button" className="btn btn-ghost btn-sm" disabled={busy === s.user_id} onClick={() => setConfirmEnd(s)}>End</button>
+                      )}
+                    </div></td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
+      {openStudent && <Timeline key={openStudent.user_id} a={a} student={openStudent} onClose={() => setOpen(null)} />}
+      {confirmEnd && (
+        <ConfirmModal title={`End ${confirmEnd.name}’s test?`} confirmLabel="End the test" icon={TriangleAlert} busy={busy === confirmEnd.user_id}
+                      onCancel={() => setConfirmEnd(null)}
+                      onConfirm={() => act(confirmEnd.user_id, () => assignmentsApi.endAttempt(a.id, confirmEnd.user_id)).then(() => setConfirmEnd(null))}>
+          Their latest code is submitted for them and they can’t change it any more. You can give extra time afterwards to let them carry on.
+        </ConfirmModal>
+      )}
+    </div>
+  );
+}
+
 function AssignmentDetail({ id, onChanged, onDeleted }) {
   const [a, setA] = useState(null);
   const [tab, setTab] = useState('settings');
@@ -459,7 +678,10 @@ function AssignmentDetail({ id, onChanged, onDeleted }) {
 
   useEffect(() => {
     const c = new AbortController();
-    assignmentsApi.get(id, c.signal).then((x) => { setA(x); if (x.status !== 'draft') setTab('grades'); })
+    assignmentsApi.get(id, c.signal).then((x) => {
+      setA(x);
+      if (x.status !== 'draft') setTab(x.mode === 'timed' && x.window === 'open' ? 'live' : 'grades');
+    })
       .catch((err) => { if (!isAbortError(err)) setError(err.message); });
     return () => c.abort();
   }, [id]);
@@ -524,8 +746,11 @@ function AssignmentDetail({ id, onChanged, onDeleted }) {
           <Alert tone="info">Students don’t see their points until you release the grades.</Alert>
         )}
         <Tabs label="Assignment" value={tab} onChange={setTab}
-              tabs={[{ id: 'settings', label: 'Settings' }, { id: 'grades', label: 'Grades', badge: a.submitted || null }]} />
-        {tab === 'settings' ? <Settings key={a.id} a={a} onSaved={show} /> : <Gradebook a={a} />}
+              tabs={[{ id: 'settings', label: 'Settings' },
+                ...(a.mode === 'timed' && a.status !== 'draft' ? [{ id: 'live', label: 'Live' }] : []),
+                { id: 'grades', label: 'Grades', badge: a.submitted || null }]} />
+        {tab === 'settings' ? <Settings key={a.id} a={a} onSaved={show} />
+          : tab === 'live' ? <LiveMonitor a={a} /> : <Gradebook a={a} />}
       </div>
       {confirm && (
         <ConfirmModal title={`Delete “${a.title}”?`} confirmLabel="Delete assignment" icon={TriangleAlert} busy={busy}

@@ -68,8 +68,10 @@ BUSY = {
 
 # Grow memory in 8 MB steps, touching it, far past a 256 MB limit
 ALLOC = {
-    "c": "#include <stdlib.h>\n#include <string.h>\nint main(void){for(int i=0;i<128;i++){char*p=malloc(8<<20);"
-         "if(!p)return 1;memset(p,1,8<<20);}return 0;}\n",
+    # The pointers are kept where the compiler can't see them unused: Apple clang removes a
+    # malloc and memset nobody reads
+    "c": "#include <stdlib.h>\n#include <string.h>\nchar *volatile keep[128];\nint main(void){for(int i=0;i<128;i++){"
+         "char*p=malloc(8<<20);if(!p)return 1;memset(p,1,8<<20);keep[i]=p;}return 0;}\n",
     "cpp": "#include <vector>\n#include <cstring>\nint main(){std::vector<char*> v;for(int i=0;i<128;i++){"
            "char*p=new char[8<<20];std::memset(p,1,8<<20);v.push_back(p);}return 0;}\n",
     "java": "import java.util.*;\npublic class Main{public static void main(String[] a){List<long[]> l=new ArrayList<>();"

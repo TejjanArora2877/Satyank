@@ -44,6 +44,8 @@ logger = logging.getLogger(__name__)
 CGROUP_ROOT = Path("/sys/fs/cgroup")
 WATCH_INTERVAL_S = 0.01
 TREE_SCAN_EVERY = 5            # memory/disk checks every 5 ticks (50 ms)
+# What abort() callers print first: a failed assert, an uncaught C++ exception
+ABORT_MARKERS = (b"Assertion `", b"Assertion failed", b"terminate called", b"Aborted")
 PAGE_KB = os.sysconf("SC_PAGE_SIZE") // 1024 if hasattr(os, "sysconf") else 4  # noqa: E501
 
 # Built by name so this module also imports on Windows (its seccomp filter is tested there)
@@ -304,9 +306,14 @@ class LinuxSandbox(Sandbox):
         os.chmod(path, 0o755 if not writable else 0o700)
 
     def _bwrap_args(self, argv: List[str], workdir: str, readable_dirs: List[str], env: Dict[str, str],
-                    seccomp_fd: Optional[int]) -> List[str]:
+                    seccomp_fd: Optional[int], as_pid_1: bool = False) -> List[str]:
         args = [self.bwrap, "--unshare-all", "--die-with-parent", "--new-session", "--cap-drop", "ALL",
                 "--clearenv", "--hostname", "judge"]
+        if as_pid_1:
+            # The program is PID 1 of its namespace and bwrap's own child, so bwrap waits for it
+            # and its CPU time and peak memory reach wait4(). With bwrap's reaper as PID 1 they
+            # are lost: the reaper is killed once the program's exit code is passed on.
+            args.append("--as-pid-1")
         if self.version >= (0, 8, 0):
             # No nested user namespaces inside the sandbox. bwrap insists on an explicit
             # --unshare-user here: the one implied by --unshare-all is only "try".
@@ -357,7 +364,9 @@ class LinuxSandbox(Sandbox):
             seccomp_r, seccomp_w = os.pipe()
             os.write(seccomp_w, self.seccomp)
             os.close(seccomp_w)
-        command = self._prlimit_args(limits) + self._bwrap_args(argv, workdir, readable_dirs, env, seccomp_r)
+        # One process (a run, not a compile): nothing else to reap, so no reaper is needed
+        as_pid_1 = limits.max_processes <= 1
+        command = self._prlimit_args(limits) + self._bwrap_args(argv, workdir, readable_dirs, env, seccomp_r, as_pid_1)
         group = self.cgroups.create(limits) if self.cgroups else None
         if group is not None:
             # Join the run's cgroup before anything else starts, then become prlimit -> bwrap
@@ -388,6 +397,7 @@ class LinuxSandbox(Sandbox):
         status = "ok"
         peak_rss = 0
         cpu_ms = 0
+        watched_cpu_ms = 0
         start = time.perf_counter()
         tick = 0
         rusage = None
@@ -417,6 +427,7 @@ class LinuxSandbox(Sandbox):
                     if rss > limits.memory_mb * 1024:
                         status = "memory_limit"
                     cpu_ms = self._tree_cpu_ms(pids)
+                watched_cpu_ms = max(watched_cpu_ms, cpu_ms)
                 if tick % TREE_SCAN_EVERY == 0 and status == "ok":
                     size, files = folder_usage(workdir)
                     if size > limits.max_write_bytes or files > MAX_FILES:
@@ -446,7 +457,9 @@ class LinuxSandbox(Sandbox):
         out_reader.join(5)
         err_reader.join(5)
 
-        cpu_ms = int((rusage.ru_utime + rusage.ru_stime) * 1000) if rusage else 0
+        # A program killed at a limit is never waited for inside the sandbox, so wait4() lacks
+        # its time: the watchdog's own reading is then the measure
+        cpu_ms = max(int((rusage.ru_utime + rusage.ru_stime) * 1000) if rusage else 0, watched_cpu_ms)
         peak_kb = int(rusage.ru_maxrss) if rusage else 0
         if group is not None:
             cpu_ms = max(cpu_ms, _Cgroups.cpu_ms(group))
@@ -463,6 +476,10 @@ class LinuxSandbox(Sandbox):
 
         exit_code, reason = self._exit(wait_status)
         stderr = err_reader.data()
+        if as_pid_1 and exit_code == 128 + signal.SIGSEGV and any(m in stderr for m in ABORT_MARKERS):
+            # PID 1 ignores the SIGABRT it sends itself, so abort() falls back to a faulting
+            # instruction; the message it printed says what really happened
+            exit_code, reason = 128 + signal.SIGABRT, SIGNAL_REASONS[signal.SIGABRT]
         if status == "ok" and exit_code == 1 and stderr.startswith(b"bwrap:"):
             # bubblewrap itself failed before the program started
             message = stderr[:300].decode("utf-8", errors="replace").strip()

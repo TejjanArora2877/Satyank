@@ -20,7 +20,7 @@ from typing import Any, Dict, List, Optional
 from backend.app.config import settings
 from backend.app.database import get_db
 from backend.app.errors import UserFacingError
-from backend.app.services import assignments as A
+from backend.app.services import assignments as A, attempts as T
 from backend.app.services.auth.accounts import User
 from backend.app.services.coding import starters, store, submissions
 from backend.app.services.coding.languages import registry
@@ -54,6 +54,24 @@ def _require_started(a: Dict[str, Any]) -> None:
         raise UserFacingError("This assignment hasn't opened yet.")
 
 
+def _require_working(conn, a: Dict[str, Any], user: User) -> None:
+    """Drafts, Run and Submit: a timed test needs the student's attempt to be running."""
+    if a["status"] != "published":
+        raise UserFacingError("This assignment is closed.")
+    if a["mode"] == "timed":
+        T.require_active(conn, a, user)
+    else:
+        _require_started(a)
+
+
+def _require_visible(conn, a: Dict[str, Any], user: User) -> None:
+    if a["mode"] == "timed":
+        if not T.may_see_problems(conn, a, user):
+            raise UserFacingError("Start the test to see its problems.")
+    else:
+        _require_started(a)
+
+
 def _require_open(a: Dict[str, Any]) -> None:
     if a["status"] != "published":
         raise UserFacingError("This assignment is closed.")
@@ -83,7 +101,7 @@ def _languages(a: Dict[str, Any], p: Dict[str, Any]) -> List[str]:
 def _public(a: Dict[str, Any]) -> Dict[str, Any]:
     keys = ("id", "class_id", "class_name", "title", "instructions", "kind", "opens_at", "due_at", "closes_at",
             "late_penalty_pct", "late_penalty_cap_pct", "max_submissions", "score_rule", "feedback_policy",
-            "release_policy", "status")
+            "release_policy", "status", "mode", "duration_minutes", "block_paste", "require_fullscreen", "log_activity")
     out = {k: a.get(k) for k in keys}
     out["window"] = A.window(a)
     out["grades_released"] = A.grades_released(a)
@@ -127,6 +145,8 @@ def my_assignments(user: User) -> List[Dict[str, Any]]:
             a = A.to_dict(r)
             item = _public(a)
             item.pop("instructions", None)
+            if a["mode"] == "timed":
+                item["attempt"] = T.current(conn, a, user)
             if item["window"] != "upcoming":
                 item.update(_my_result(conn, a, user))
             out.append(item)
@@ -141,11 +161,19 @@ def my_grades(user: User) -> List[Dict[str, Any]]:
 # ─── An assignment ───────────────────────────────────────────────────────────
 
 def assignment(assignment_id: str, user: User) -> Dict[str, Any]:
+    T.sweep()  # submit what timed attempts left behind, if the background sweep hasn't yet
     with get_db() as conn:
         a = _load(conn, assignment_id, user)
         out = _public(a)
-        if out["window"] == "upcoming":
+        if a["mode"] == "timed":
+            out["attempt"] = T.current(conn, a, user)
+            out["accepts_work"] = bool(out["attempt"] and out["attempt"]["active"])
+            out["can_start"] = (out["attempt"] is None and a["status"] == "published" and out["window"] == "open")
+        if out["window"] == "upcoming" or (a["mode"] == "timed" and not T.may_see_problems(conn, a, user)):
             out["problems"] = []
+            out["problem_count"] = len(A._columns(conn, a)) if out["window"] != "upcoming" else None
+            if a["mode"] == "timed" and out.get("attempt"):
+                out.update(_my_result(conn, a, user))
             return out
         cols, by_user = A.scores(conn, a, [user.id])
         cells = by_user.get(user.id, {"cells": {}})["cells"]
@@ -197,7 +225,7 @@ def _text(data: Optional[bytes]) -> Optional[Dict[str, Any]]:
 def problem(assignment_id: str, problem_id: str, user: User) -> Dict[str, Any]:
     with get_db() as conn:
         a = _load(conn, assignment_id, user)
-        _require_started(a)
+        _require_visible(conn, a, user)
         p = _problem(conn, a, problem_id)
         drafts = conn.execute("SELECT language, source, updated_at FROM code_drafts WHERE assignment_id = ? "
                               "AND user_id = ? AND problem_id = ? ORDER BY updated_at DESC",
@@ -221,8 +249,11 @@ def problem(assignment_id: str, problem_id: str, user: User) -> Dict[str, Any]:
         factor = (p.get("time_factors") or {}).get(lid, lang.time_factor)
         langs.append({"id": lid, "name": lang.name, "editor": lang.editor, "family": lang.family,
                       "available": reason is None, "time_limit_ms": int(round(p["time_limit_ms"] * factor))})
+    with get_db() as conn:
+        attempt = T.current(conn, a, user) if a["mode"] == "timed" else None
     return {
         "assignment": _public(a),
+        "attempt": attempt,
         "problem": {"id": p["id"], "key": p["_col"]["key"], "title": p["title"], "points": p["_col"]["points"],
                     "statement": p["statement"], "kind": p["kind"], "time_limit_ms": p["time_limit_ms"],
                     "memory_mb": p["memory_mb"], "input_file": p.get("input_file"), "output_file": p.get("output_file"),
@@ -237,7 +268,7 @@ def problem(assignment_id: str, problem_id: str, user: User) -> Dict[str, Any]:
 def starter(assignment_id: str, problem_id: str, user: User, language: str) -> str:
     with get_db() as conn:
         a = _load(conn, assignment_id, user)
-        _require_started(a)
+        _require_visible(conn, a, user)
         p = _problem(conn, a, problem_id)
     if language not in _languages(a, p):
         raise UserFacingError("This problem can't be solved in that language here.")
@@ -259,7 +290,7 @@ def _save_draft(conn, a, user, problem_id: str, language: str, source: str) -> s
 def save_draft(assignment_id: str, problem_id: str, user: User, language: str, source: str) -> Dict[str, Any]:
     with get_db() as conn:
         a = _load(conn, assignment_id, user)
-        _require_started(a)
+        _require_working(conn, a, user)
         p = _problem(conn, a, problem_id)
         if language not in _languages(a, p):
             raise UserFacingError("This problem can't be solved in that language here.")
@@ -271,9 +302,7 @@ def run(assignment_id: str, problem_id: str, user: User, language: str, source: 
     """Runs on the samples (or the student's own input). Allowed until the assignment is archived."""
     with get_db() as conn:
         a = _load(conn, assignment_id, user)
-        _require_started(a)
-        if a["status"] != "published":
-            raise UserFacingError("This assignment is closed.")
+        _require_working(conn, a, user)
         p = _problem(conn, a, problem_id)
         if language not in _languages(a, p):
             raise UserFacingError("This problem can't be solved in that language here.")
@@ -286,7 +315,10 @@ def run(assignment_id: str, problem_id: str, user: User, language: str, source: 
 def submit(assignment_id: str, problem_id: str, user: User, language: str, source: str) -> Dict[str, str]:
     with get_db() as conn:
         a = _load(conn, assignment_id, user)
-        _require_open(a)
+        if a["mode"] == "timed":
+            _require_working(conn, a, user)
+        else:
+            _require_open(a)
         p = _problem(conn, a, problem_id)
         if language not in _languages(a, p):
             raise UserFacingError("This problem can't be solved in that language here.")
@@ -414,6 +446,29 @@ def student_view(j: Dict[str, Any], s: Dict[str, Any], a: Dict[str, Any], points
         out["score"] = out["max_score"] = None
         out["score_hidden"] = True
     return out
+
+
+# ─── Timed tests ─────────────────────────────────────────────────────────────
+
+def start_attempt(assignment_id: str, user: User) -> Dict[str, Any]:
+    with get_db() as conn:
+        a = _load(conn, assignment_id, user)
+        return T.start(conn, a, user)
+
+
+def finish_attempt(assignment_id: str, user: User) -> Dict[str, Any]:
+    with get_db() as conn:
+        a = _load(conn, assignment_id, user)
+    return T.finish_mine(assignment_id, a, user)
+
+
+def activity(assignment_id: str, user: User, events: List[Dict[str, Any]], client_now: Optional[float]) -> Dict[str, Any]:
+    with get_db() as conn:
+        a = _load(conn, assignment_id, user)
+        if a["mode"] != "timed":
+            raise NotFound(assignment_id)
+        kept = T.record_events(conn, a, user, events, client_now)
+        return {"kept": kept, "attempt": T.current(conn, a, user)}
 
 
 # ─── Written work ────────────────────────────────────────────────────────────

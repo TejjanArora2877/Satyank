@@ -88,8 +88,10 @@ def check_language(lang_id: str, problem: Optional[Dict[str, Any]]) -> None:
 def create(kind: str, user, language: str, source: bytes, problem: Optional[Dict[str, Any]] = None,
            stdin: Optional[str] = None, assessment_id: Optional[str] = None, batch_id: Optional[str] = None,
            student_key: Optional[str] = None, student_name: Optional[str] = None, filename: Optional[str] = None,
-           owner_id: Optional[str] = None, assignment_id: Optional[str] = None, conn=None) -> Dict[str, str]:
-    """Stores a submission with its first judgment and queues it: {submission_id, judgment_id}."""
+           owner_id: Optional[str] = None, assignment_id: Optional[str] = None, auto_submitted: bool = False,
+           conn=None) -> Dict[str, str]:
+    """Stores a submission with its first judgment and queues it: {submission_id, judgment_id}.
+    auto_submitted: made for the student when a timed test ended (no rate limit)."""
     check_language(language, problem if kind != "solution" else None)
     try:
         text = J.decode_source(source)
@@ -101,15 +103,16 @@ def create(kind: str, user, language: str, source: bytes, problem: Optional[Dict
     ts = _now()
 
     def write(c):
-        _check_rate(c, user, kind)
+        if not auto_submitted:
+            _check_rate(c, user, kind)
         c.execute("""INSERT INTO code_submissions (id, owner_id, user_id, kind, problem_id, assessment_id, batch_id,
                          student_key, student_name, language, source, source_sha256, filename, stdin, created_at,
-                         assignment_id)
-                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                         assignment_id, auto_submitted)
+                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                   (sid, owner_id if owner_id is not None else (user.id if user else None), user.id if user else None,
                    kind, problem["id"] if problem else None, assessment_id, batch_id, student_key, student_name,
                    language, text, hashlib.sha256(text.encode("utf-8")).hexdigest(), filename, stdin, ts,
-                   assignment_id))
+                   assignment_id, int(auto_submitted)))
         c.execute("INSERT INTO code_judgments (id, submission_id, is_current, reason, status, created_at) "
                   "VALUES (?, ?, 1, 'submit', 'queued', ?)", (jid, sid, ts))
         queue.enqueue(c, "judge", jid, queue.PRIORITY[kind], owner_id)

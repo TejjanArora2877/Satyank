@@ -5,6 +5,12 @@ export const fmtPoints = (n) => (n == null ? '' : Number(Number(n).toFixed(2)).t
 
 // "Due Mon 5 Jan, 23:59 · late work until …, −10% a day (at most 50%)"
 export function deadlineText(a) {
+  if (a.mode === 'timed') {
+    const timed = [`Timed test, ${a.duration_minutes} minutes`];
+    if (a.window === 'upcoming' && a.opens_at) timed.push(`starts from ${formatDateTime(a.opens_at)}`);
+    if (a.closes_at) timed.push(`finish by ${formatDateTime(a.closes_at)}`);
+    return timed.join(' · ');
+  }
   const parts = [];
   if (a.window === 'upcoming' && a.opens_at) parts.push(`Opens ${formatDateTime(a.opens_at)}`);
   if (a.due_at) parts.push(`Due ${formatDateTime(a.due_at)}`);
@@ -25,6 +31,11 @@ export function stateOf(a) {
   if (a.status === 'archived') return { label: 'Closed', tone: 'badge-neutral' };
   if (a.window === 'upcoming') return { label: 'Coming up', tone: 'badge-neutral' };
   if (a.window === 'closed') return { label: 'Closed', tone: 'badge-neutral' };
+  if (a.mode === 'timed') {
+    if (a.attempt?.active) return { label: 'In progress', tone: 'badge-warning' };
+    if (a.attempt) return { label: 'Finished', tone: 'badge-neutral' };
+    return { label: 'Ready to start', tone: 'badge-success' };
+  }
   if (a.due_at && new Date(a.due_at) < new Date()) return { label: 'Late', tone: 'badge-warning' };
   return { label: 'Open', tone: 'badge-success' };
 }

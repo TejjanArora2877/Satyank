@@ -15,11 +15,14 @@ Students' own pages: their classes, assignments, coding and written work, and gr
     GET  /student/judgments/{jid}                               a result, as your teacher's feedback setting allows
     POST /student/assignments/{id}/written                      hand in a file or pasted text
     GET  /student/assignments/{id}/written/{wid}                its marks and feedback, once released
+    POST /student/assignments/{id}/attempt                      start a timed test (your clock starts)
+    POST /student/assignments/{id}/attempt/finish               hand it in early
+    POST /student/assignments/{id}/attempt/events               the page's activity log, in batches
 """
 from __future__ import annotations
 
 from contextlib import contextmanager
-from typing import Optional
+from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile, status
 from pydantic import BaseModel, Field
@@ -138,3 +141,26 @@ def hand_in(assignment_id: str, file: Optional[UploadFile] = File(None), text: O
 def written_result(assignment_id: str, submission_id: str, user: User = Depends(require_student)):
     with handled("Loading your result failed"):
         return S.written_result(assignment_id, submission_id, user)
+
+
+@router.post("/assignments/{assignment_id}/attempt")
+def start_attempt(assignment_id: str, user: User = Depends(require_student)):
+    with handled("Starting the test failed"):
+        return S.start_attempt(assignment_id, user)
+
+
+@router.post("/assignments/{assignment_id}/attempt/finish")
+def finish_attempt(assignment_id: str, user: User = Depends(require_student)):
+    with handled("Handing in the test failed"):
+        return S.finish_attempt(assignment_id, user)
+
+
+class EventsBody(BaseModel):
+    events: List[Dict[str, Any]] = Field(default_factory=list, max_length=200)
+    now: Optional[float] = None
+
+
+@router.post("/assignments/{assignment_id}/attempt/events")
+def activity(assignment_id: str, body: EventsBody, user: User = Depends(require_student)):
+    with handled("Saving the activity log failed"):
+        return S.activity(assignment_id, user, body.events, body.now)

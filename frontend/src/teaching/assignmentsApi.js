@@ -19,6 +19,33 @@ export const assignmentsApi = {
   csvUrl: (id) => `${API_BASE}${a(id)}/gradebook.csv`,
   adjust: (id, body) => postJson(`${a(id)}/adjustments`, body),
   studentWork: (id, uid, signal) => get(`${a(id)}/students/${encodeURIComponent(uid)}`, signal),
+  attempts: (id, signal) => get(`${a(id)}/attempts`, signal),
+  events: (id, uid, signal) => get(`${a(id)}/attempts/${encodeURIComponent(uid)}/events`, signal),
+  extraTime: (id, uid, minutes) => postJson(`${a(id)}/attempts/${encodeURIComponent(uid)}/extra-time`, { minutes }),
+  endAttempt: (id, uid) => postJson(`${a(id)}/attempts/${encodeURIComponent(uid)}/end`, {}),
+};
+
+// What each activity event means, for the live monitor's timeline
+export const EVENT_LABELS = {
+  started: 'Started the test',
+  finished: 'Finished',
+  extra_time: 'Given extra time',
+  ended_by_teacher: 'Ended by a teacher',
+  auto_submitted: 'Submitted automatically',
+  tab_hidden: 'Left the tab',
+  tab_visible: 'Came back to the tab',
+  window_blur: 'Switched to another window',
+  window_focus: 'Came back to the window',
+  fullscreen_exit: 'Left full screen',
+  fullscreen_enter: 'Went full screen',
+  paste_blocked: 'Paste blocked',
+  large_insert: 'Large insertion',
+  drop_blocked: 'Drop blocked',
+  paste: 'Pasted',
+  copy: 'Copied',
+  offline: 'Lost the connection',
+  online: 'Connection back',
+  reopened: 'Attempt opened again',
 };
 
 // <input type="datetime-local"> works in local time without a zone; the API in UTC ISO

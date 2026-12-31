@@ -346,11 +346,23 @@ except (SyntaxError, ValueError) as exc:
 TESTLIB_INCLUDE = re.compile(r'^\s*#\s*include\s*["<]testlib\.h[">]', re.MULTILINE)
 
 
+# Loaded before the program (node --require). Node writes to pipes asynchronously on macOS
+# (synchronously on Linux and Windows): output could be lost at process.exit(), and a loop
+# that only writes would fill memory instead of the pipe. Blocking writes behave the same
+# everywhere.
+NODE_STDIO_CJS = """for (const s of [process.stdout, process.stderr]) {
+  if (s._handle && typeof s._handle.setBlocking === 'function') s._handle.setBlocking(true);
+}
+"""
+
+
 def support_files(lang: Language, code: str = "") -> Dict[str, str]:
     """Extra files the judge writes next to the source (name -> text)."""
     files: Dict[str, str] = {}
     if lang.family == "typescript":
         files["node-globals.d.ts"] = NODE_GLOBALS_DTS
+    if lang.family in ("javascript", "typescript"):
+        files["satyank-stdio.cjs"] = NODE_STDIO_CJS
     if lang.family == "python":
         files["check_syntax.py"] = CHECK_SYNTAX_PY
     if lang.family == "sql":

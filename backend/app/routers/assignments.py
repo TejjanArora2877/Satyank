@@ -12,6 +12,10 @@ Assignments (teachers and admins): work set for a class, and its gradebook.
     GET    /assignments/{id}/gradebook.csv   the same as a spreadsheet
     POST   /assignments/{id}/adjustments     add or take away points, with a reason
     GET    /assignments/{id}/students/{uid}  everything one student handed in
+    GET    /assignments/{id}/attempts        timed tests: each student's clock, progress and activity counts
+    GET    /assignments/{id}/attempts/{uid}/events      one student's activity timeline
+    POST   /assignments/{id}/attempts/{uid}/extra-time  more minutes (reopens an attempt whose time ran out)
+    POST   /assignments/{id}/attempts/{uid}/end         end a student's attempt now
 """
 from __future__ import annotations
 
@@ -23,7 +27,7 @@ from fastapi.responses import Response
 from pydantic import BaseModel, Field
 
 from backend.app.errors import UserFacingError, public_error_message
-from backend.app.services import assignments as A
+from backend.app.services import assignments as A, attempts as T
 from backend.app.services.auth.accounts import User
 from backend.app.services.auth.deps import require_staff
 from backend.app.services.coding import store as code_store
@@ -35,7 +39,7 @@ router = APIRouter(prefix="/assignments", tags=["Assignments"], dependencies=[De
 def handled(summary: str):
     try:
         yield
-    except (A.NotFound, code_store.NotFound):
+    except (A.NotFound, T.NotFound, code_store.NotFound):
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Not found.")
     except UserFacingError as e:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, str(e))
@@ -61,6 +65,10 @@ class AssignmentFields(BaseModel):
     feedback_policy: Optional[str] = None
     release_policy: Optional[str] = None
     languages: Optional[List[str]] = None
+    duration_minutes: Optional[int] = None
+    block_paste: Optional[bool] = None
+    require_fullscreen: Optional[bool] = None
+    log_activity: Optional[bool] = None
 
 
 class NewAssignment(AssignmentFields):
@@ -152,3 +160,31 @@ def adjust(assignment_id: str, body: AdjustRequest, user: User = Depends(require
 def student_work(assignment_id: str, student_id: str, user: User = Depends(require_staff)):
     with handled("Loading the student's work failed"):
         return A.student_work(assignment_id, user, student_id)
+
+
+@router.get("/{assignment_id}/attempts")
+def monitor(assignment_id: str, user: User = Depends(require_staff)):
+    with handled("Loading the test's progress failed"):
+        return T.monitor(assignment_id, user)
+
+
+@router.get("/{assignment_id}/attempts/{student_id}/events")
+def attempt_events(assignment_id: str, student_id: str, user: User = Depends(require_staff)):
+    with handled("Loading the activity failed"):
+        return T.events(assignment_id, user, student_id)
+
+
+class ExtraTime(BaseModel):
+    minutes: int
+
+
+@router.post("/{assignment_id}/attempts/{student_id}/extra-time")
+def extra_time(assignment_id: str, student_id: str, body: ExtraTime, user: User = Depends(require_staff)):
+    with handled("Giving extra time failed"):
+        return T.give_extra_time(assignment_id, user, student_id, body.minutes)
+
+
+@router.post("/{assignment_id}/attempts/{student_id}/end")
+def end_attempt(assignment_id: str, student_id: str, user: User = Depends(require_staff)):
+    with handled("Ending the attempt failed"):
+        return T.end_attempt(assignment_id, user, student_id)

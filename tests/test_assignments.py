@@ -14,6 +14,15 @@ from backend.app.services.coding import judge as J, store, submissions
 
 pytestmark = pytest.mark.real_auth
 
+
+@pytest.fixture(autouse=True)
+def every_language_installed(monkeypatch):
+    # Nothing is judged here (the queue doesn't run in tests), so these tests mustn't depend on
+    # which runtimes this machine has: the CI backend job has none
+    from backend.app.services.coding.languages import registry
+
+    monkeypatch.setattr(registry, "availability", lambda lang: None)
+
 H = {"X-Satyank-Request": "1"}
 CANARY = "CANARY-7f3e9-hidden-input"
 
@@ -131,7 +140,7 @@ def test_settings_are_checked(setup):
         {"max_submissions": -1},
         {"feedback_policy": "everything"},
         {"languages": ["cobol"]},
-        {"mode": "timed"},
+        {"mode": "exam"},
         {"title": "  "},
     ]
     for fields in bad:

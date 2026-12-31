@@ -1,11 +1,93 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
-import { ChevronLeft, FileText, PenLine } from 'lucide-react';
+import { ChevronLeft, FileText, Flag, PenLine, Play, Timer } from 'lucide-react';
 import { isAbortError } from '../api';
 import { Alert, FileDropzone, LoadingRow, PageHeader, SegmentedControl, formatDateTime } from '../components/ui';
 import { VerdictChip } from '../coding/JudgmentView';
-import { studentApi } from './studentApi';
+import ConfirmModal from '../components/ConfirmModal';
+import { attemptApi, studentApi } from './studentApi';
 import { deadlineText, fmtPoints, plural, stateOf } from './studentShared';
+import { Countdown, FullscreenGate, enterFullscreen, rulesOf, useActivityLog } from './timed';
+
+const FINISHED_TEXT = {
+  submitted: 'You finished the test.',
+  time_up: 'Your time ran out.',
+  teacher: 'Your teacher ended your test.',
+  closed: 'The test closed.',
+};
+
+// Before, during and after a timed test
+function TimedPanel({ a, onChanged }) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState(null);
+  const [confirm, setConfirm] = useState(false);
+  const att = a.attempt;
+
+  const start = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      if (a.require_fullscreen) await enterFullscreen();
+      await attemptApi.start(a.id);
+      await onChanged();
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setBusy(false);
+    }
+  };
+  const finish = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      await attemptApi.finish(a.id);
+      if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+      setConfirm(false);
+      await onChanged();
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  if (!att) {
+    return (
+      <section className="card stack timed-start">
+        <h2 className="card-title"><Timer size={17} aria-hidden="true" /> Timed test · {a.duration_minutes} minutes · {plural(a.problem_count || 0, 'problem', 'problems')}</h2>
+        {error && <Alert tone="danger">{error}</Alert>}
+        <ul className="rules-list">{rulesOf(a).map((r) => <li key={r}>{r}</li>)}</ul>
+        {a.can_start ? (
+          <div className="submit-row">
+            <span className="muted">The problems appear when you start.</span>
+            <button type="button" className="btn btn-primary" disabled={busy} onClick={start}>
+              <Play size={15} aria-hidden="true" /> {busy ? 'Starting…' : 'Start the test'}
+            </button>
+          </div>
+        ) : <p className="muted">{a.window === 'upcoming' ? `You can start from ${formatDateTime(a.opens_at)}.` : 'This test can’t be started any more.'}</p>}
+      </section>
+    );
+  }
+  if (!att.active) {
+    return <Alert tone="info">{FINISHED_TEXT[att.finish_reason] || 'Your test is over.'} The latest code in each problem was submitted for you.</Alert>;
+  }
+  return (
+    <section className="card timed-bar">
+      <Countdown attempt={att} onTimeUp={() => setTimeout(onChanged, 35000)} />
+      <span className="muted">Your code saves as you type and is submitted for you when the time is up.</span>
+      {error && <Alert tone="danger">{error}</Alert>}
+      <button type="button" className="btn btn-secondary btn-sm" disabled={busy} onClick={() => setConfirm(true)}>
+        <Flag size={14} aria-hidden="true" /> Finish the test
+      </button>
+      {confirm && (
+        <ConfirmModal title="Finish the test now?" confirmLabel="Finish" busyLabel="Finishing…" icon={Flag} busy={busy}
+                      onCancel={() => setConfirm(false)} onConfirm={finish}>
+          The latest saved code in each problem is submitted, and you can’t change anything after this.
+        </ConfirmModal>
+      )}
+    </section>
+  );
+}
 
 function Problems({ a }) {
   const navigate = useNavigate();
@@ -166,6 +248,13 @@ function Written({ a, onChanged }) {
   );
 }
 
+// The activity log and full-screen reminder while the attempt runs
+function TimedWatch({ a }) {
+  const active = Boolean(a.attempt?.active);
+  useActivityLog(a.id, active && a.log_activity);
+  return <FullscreenGate enabled={active && a.require_fullscreen} />;
+}
+
 export default function AssignmentPage() {
   const { aid } = useParams();
   const [a, setA] = useState(null);
@@ -187,6 +276,7 @@ export default function AssignmentPage() {
   if (error) return <Alert tone="danger">{error}</Alert>;
   if (!a) return <LoadingRow>Loading the assignment…</LoadingRow>;
   const state = stateOf(a);
+  const timed = a.mode === 'timed';
   return (
     <div>
       <Link to="/" className="back-link"><ChevronLeft size={15} aria-hidden="true" /> Assignments</Link>
@@ -196,8 +286,10 @@ export default function AssignmentPage() {
         <Alert tone="success">Your grade: <strong>{fmtPoints(a.score)} / {fmtPoints(a.total_points)}</strong></Alert>
       )}
       {a.window === 'upcoming' && <Alert tone="info">This assignment opens {formatDateTime(a.opens_at)}.</Alert>}
-      {!a.accepts_work && a.window !== 'upcoming' && <Alert tone="info">This assignment is closed: you can look at your work, but not hand in more.</Alert>}
+      {!timed && !a.accepts_work && a.window !== 'upcoming' && <Alert tone="info">This assignment is closed: you can look at your work, but not hand in more.</Alert>}
       {a.instructions && <section className="card"><p className="pre-wrap">{a.instructions}</p></section>}
+      {timed && <TimedPanel a={a} onChanged={() => load()} />}
+      {timed && <TimedWatch a={a} />}
       {a.kind === 'coding' ? (a.problems.length > 0 && <Problems a={a} />) : (a.window !== 'upcoming' && <Written a={a} onChanged={() => load()} />)}
     </div>
   );

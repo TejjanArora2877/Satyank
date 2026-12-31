@@ -26,3 +26,9 @@ export const studentApi = {
   },
   writtenResult: (id, wid, signal) => get(`${a(id)}/written/${encodeURIComponent(wid)}`, signal),
 };
+
+export const attemptApi = {
+  start: (id) => postJson(`${a(id)}/attempt`, {}),
+  finish: (id) => postJson(`${a(id)}/attempt/finish`, {}),
+  events: (id, events) => postJson(`${a(id)}/attempt/events`, { events, now: Date.now() }),
+};

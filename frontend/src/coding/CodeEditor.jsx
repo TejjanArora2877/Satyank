@@ -64,6 +64,23 @@ const highlight = HighlightStyle.define([
   { tag: t.invalid, color: 'var(--fail)' },
 ]);
 
+// Text copied or cut from any Satyank editor on this page: pasting it back is allowed
+// when pasting from elsewhere is blocked
+const copied = [];
+const norm = (text) => text.replace(/\r\n?/g, '\n').trimEnd();
+const LARGE_INSERT = 200;
+
+function rememberCopy(view) {
+  const { state } = view;
+  const parts = state.selection.ranges.map((r) => (r.empty
+    ? `${state.doc.lineAt(r.head).text}\n`
+    : state.sliceDoc(r.from, r.to)));
+  const text = norm(parts.join('\n'));
+  if (!text) return;
+  copied.push(text);
+  if (copied.length > 20) copied.shift();
+}
+
 /**
  * A code editor (CodeMirror 6). Ctrl/Cmd+Enter calls onRun, Ctrl/Cmd+Shift+Enter onSubmit.
  * `value` is read on mount and whenever `resetKey` changes (e.g. another file is opened);
@@ -71,14 +88,14 @@ const highlight = HighlightStyle.define([
  */
 export default function CodeEditor({
   value, onChange, language, readOnly = false, minHeight = 240, maxHeight, onRun, onSubmit, resetKey,
-  placeholder, ariaLabel = 'Code editor',
+  placeholder, ariaLabel = 'Code editor', blockPaste = false, onActivity,
 }) {
   const host = useRef(null);
   const view = useRef(null);
   const lang = useRef(new Compartment());
   const ro = useRef(new Compartment());
-  const handlers = useRef({ onChange, onRun, onSubmit });
-  handlers.current = { onChange, onRun, onSubmit };
+  const handlers = useRef({ onChange, onRun, onSubmit, blockPaste, onActivity });
+  handlers.current = { onChange, onRun, onSubmit, blockPaste, onActivity };
 
   useEffect(() => {
     const runKeys = keymap.of([
@@ -98,8 +115,38 @@ export default function CodeEditor({
         placeholder ? placeholderExt(placeholder) : [],
         lang.current.of(LANGUAGES[language]?.() || []),
         ro.current.of([EditorState.readOnly.of(readOnly), EditorView.editable.of(!readOnly)]),
+        EditorView.domEventHandlers({
+          copy: (_e, v) => { rememberCopy(v); return false; },
+          cut: (_e, v) => { rememberCopy(v); return false; },
+          paste: (e) => {
+            const text = e.clipboardData?.getData('text/plain') || '';
+            if (!text || copied.includes(norm(text))) return false;
+            const h = handlers.current;
+            if (h.blockPaste) {
+              e.preventDefault();
+              h.onActivity?.('paste_blocked', { chars: text.length });
+              return true;
+            }
+            h.onActivity?.('paste', { chars: text.length });
+            return false;
+          },
+          drop: (e) => {
+            if (!handlers.current.blockPaste) return false;
+            e.preventDefault();
+            handlers.current.onActivity?.('drop_blocked', {});
+            return true;
+          },
+        }),
         EditorView.updateListener.of((u) => {
-          if (u.docChanged) handlers.current.onChange?.(u.state.doc.toString());
+          if (!u.docChanged) return;
+          handlers.current.onChange?.(u.state.doc.toString());
+          // A lot of text appearing at once by typing (not by a paste, logged above)
+          for (const tr of u.transactions) {
+            if (!tr.isUserEvent('input') || tr.isUserEvent('input.paste')) continue;
+            let added = 0;
+            tr.changes.iterChanges((_fa, _ta, _fb, _tb, inserted) => { added += inserted.length; });
+            if (added >= LARGE_INSERT) handlers.current.onActivity?.('large_insert', { chars: added });
+          }
         }),
       ],
     });

@@ -96,6 +96,8 @@ def _require_manage(user: User, row) -> None:
 def to_dict(row) -> Dict[str, Any]:
     a = dict(row)
     a["languages"] = json.loads(a["languages"]) if a.get("languages") else []
+    for flag in ("block_paste", "require_fullscreen", "log_activity"):
+        a[flag] = bool(a.get(flag))
     return a
 
 
@@ -125,7 +127,10 @@ def grades_released(a: Dict[str, Any], at: Optional[datetime] = None) -> bool:
 
 
 def late_penalty(a: Dict[str, Any], submitted_at: str) -> Tuple[int, float]:
-    """(started days late, penalty percent) for a submission made at submitted_at."""
+    """(started days late, penalty percent) for a submission made at submitted_at. A timed
+    test has no late work: its clock ends each attempt."""
+    if a.get("mode") == "timed":
+        return 0, 0.0
     due = parse_time(a.get("due_at"))
     at = parse_time(submitted_at)
     if due is None or at is None or at <= due:
@@ -213,8 +218,24 @@ def _clean(conn, data: Dict[str, Any], user: User, current: Optional[Dict[str, A
         out["title"] = title[:MAX_TITLE]
     if "instructions" in data:
         out["instructions"] = (data["instructions"] or "").strip()[:MAX_INSTRUCTIONS]
-    if "mode" in data and data["mode"] not in (None, "homework"):
-        raise UserFacingError("Timed tests aren't available yet: set this as homework.")
+    if "mode" in data:
+        if data["mode"] not in ("homework", "timed"):
+            raise UserFacingError("Choose homework or a timed test.")
+        if data["mode"] == "timed" and kind != "coding":
+            raise UserFacingError("Timed tests are for coding work.")
+        if current and data["mode"] != current.get("mode") and _has_work(conn, current):
+            raise UserFacingError("Students have already handed in work, so it can't change between homework and a timed test.")
+        out["mode"] = data["mode"]
+    if "duration_minutes" in data:
+        v = data["duration_minutes"]
+        if v is not None and (not isinstance(v, int) or isinstance(v, bool) or not 1 <= v <= 600):
+            raise UserFacingError("A timed test lasts between 1 and 600 minutes.")
+        out["duration_minutes"] = v
+    for flag in ("block_paste", "require_fullscreen", "log_activity"):
+        if flag in data:
+            if not isinstance(data[flag], bool):
+                raise UserFacingError("Unknown setting.")
+            out[flag] = int(data[flag])
 
     if kind == "coding" and "code_assessment_id" in data:
         aid = data["code_assessment_id"]
@@ -315,6 +336,8 @@ def update_assignment(assignment_id: str, user: User, data: Dict[str, Any]) -> D
 
 
 def _publish_problems(conn, a: Dict[str, Any]) -> None:
+    if a.get("mode") == "timed" and not a.get("duration_minutes"):
+        raise UserFacingError("Set how long the timed test lasts first.")
     if a["kind"] == "coding":
         cols = _columns(conn, a)
         if not cols:

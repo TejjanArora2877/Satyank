@@ -790,6 +790,41 @@ def _m0010_assignments(conn: sqlite3.Connection) -> None:
     conn.execute("CREATE INDEX idx_assignment_adjustments ON assignment_adjustments(assignment_id, user_id);")
 
 
+def _m0011_timed_tests(conn: sqlite3.Connection) -> None:
+    """Timed tests (M6): each student's attempt with its own clock, the activity it logged,
+    and submissions made for a student when the time ran out."""
+    for column in ("duration_minutes INTEGER", "block_paste INTEGER NOT NULL DEFAULT 0",
+                   "require_fullscreen INTEGER NOT NULL DEFAULT 0", "log_activity INTEGER NOT NULL DEFAULT 1"):
+        conn.execute(f"ALTER TABLE assignments ADD COLUMN {column};")
+    conn.execute("ALTER TABLE code_submissions ADD COLUMN auto_submitted INTEGER NOT NULL DEFAULT 0;")
+    conn.execute("""
+        CREATE TABLE assignment_attempts (
+            id TEXT PRIMARY KEY,
+            assignment_id TEXT NOT NULL REFERENCES assignments(id) ON DELETE CASCADE,
+            user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            started_at TEXT NOT NULL,
+            ends_at TEXT NOT NULL,
+            extra_minutes INTEGER NOT NULL DEFAULT 0,
+            finished_at TEXT,
+            finish_reason TEXT,
+            last_seen_at TEXT,
+            UNIQUE (assignment_id, user_id)
+        );
+    """)
+    conn.execute("CREATE INDEX idx_attempts_open ON assignment_attempts(finished_at, ends_at);")
+    conn.execute("""
+        CREATE TABLE attempt_events (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            attempt_id TEXT NOT NULL REFERENCES assignment_attempts(id) ON DELETE CASCADE,
+            at TEXT NOT NULL,
+            kind TEXT NOT NULL,
+            problem_id TEXT,
+            detail TEXT
+        );
+    """)
+    conn.execute("CREATE INDEX idx_attempt_events ON attempt_events(attempt_id, at);")
+
+
 MIGRATIONS: List[Migration] = [
     Migration(1, "baseline schema", _m0001_baseline),
     Migration(2, "BM25 index tables", _m0002_bm25_tables),
@@ -801,6 +836,7 @@ MIGRATIONS: List[Migration] = [
     Migration(8, "code module", _m0008_coding),
     Migration(9, "classes and organization sign-in", _m0009_classes),
     Migration(10, "assignments", _m0010_assignments),
+    Migration(11, "timed tests", _m0011_timed_tests),
 ]
 
 
