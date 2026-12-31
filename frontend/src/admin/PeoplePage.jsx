@@ -24,7 +24,44 @@ const EVENT_LABELS = {
   code_redeemed: 'Code used',
   code_failed: 'Code refused',
   signed_out_by_admin: 'Signed out by an admin',
+  oidc_linked: 'Organization account linked',
+  oidc_unknown: 'Organization sign-in refused (no account)',
+  oidc_student_created: 'Student account made at sign-in',
 };
+
+// Enterprise: which organization sign-ins are set up, and what to register with them
+function SignInSetup() {
+  const { mode } = useAuth();
+  const [setup, setSetup] = useState(null);
+  useEffect(() => {
+    if (mode !== 'enterprise') return undefined;
+    const c = new AbortController();
+    api.getSignInSetup(c.signal).then(setSetup).catch(() => {});
+    return () => c.abort();
+  }, [mode]);
+  if (mode !== 'enterprise' || !setup) return null;
+  return (
+    <section className="card">
+      <CardHeader title="Organization sign-in"
+                  description="People sign in with their Google or Microsoft account. Set it up in the server's .env file." />
+      {!setup.public_base_url && <Alert tone="warning">Set PUBLIC_BASE_URL to the address people use to reach this server.</Alert>}
+      {setup.providers.length === 0 ? (
+        <p className="cell-sub">Not set up. Add GOOGLE_SIGNIN_* or MICROSOFT_SIGNIN_* settings, then restart Satyank.</p>
+      ) : (
+        <ul className="detail-list">
+          {setup.providers.map((p) => (
+            <li key={p.id}><strong>{p.name}</strong>: register the redirect URI <code>{p.redirect_uri}</code></li>
+          ))}
+        </ul>
+      )}
+      <p className="cell-sub">
+        {setup.auto_student_domain
+          ? `Someone from ${setup.auto_student_domain} who has no account yet gets a student account when they first sign in.`
+          : 'Only people already on a class roster, or added here, can sign in.'}
+      </p>
+    </section>
+  );
+}
 
 function statusOf(u) {
   if (u.disabled) return { tone: 'danger', label: 'Turned off' };
@@ -278,6 +315,8 @@ export default function PeoplePage() {
           </div>
         )}
       </section>
+
+      <SignInSetup />
 
       <section className="card">
         <CardHeader title="Recent sign-in activity" description="The last 50 events, newest first." />

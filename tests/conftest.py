@@ -207,6 +207,9 @@ def clean_database():
                       "code_submissions", "code_batches", "code_assessment_problems", "code_assessments",
                       "code_solutions", "code_tests", "code_test_groups", "code_problems"):
             conn.execute(f"DELETE FROM {table}")
+        conn.execute("DELETE FROM class_members")
+        conn.execute("DELETE FROM classes")
+        conn.execute("DELETE FROM oidc_states")
         conn.execute("DELETE FROM auth_audit")
         conn.execute("DELETE FROM users")  # cascades to sessions, identities and codes
     _clear_vector_store()

@@ -78,6 +78,9 @@ export const api = {
   updateUser: (id, changes) => postJson(`/admin/users/${encodeURIComponent(id)}`, changes, 'PATCH'),
   issueCode: (id) => postJson(`/admin/users/${encodeURIComponent(id)}/code`),
   signOutUser: (id) => postJson(`/admin/users/${encodeURIComponent(id)}/sign-out`),
+  async getSignInSetup(signal) {
+    return handleResponse(await apiFetch(`${API_BASE}/admin/sign-in`, { signal }));
+  },
   async getAuditLog(limit = 100, signal) {
     return handleResponse(await apiFetch(`${API_BASE}/admin/audit?limit=${limit}`, { signal }));
   },

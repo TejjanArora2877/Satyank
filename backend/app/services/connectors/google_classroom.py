@@ -16,6 +16,7 @@ from backend.app.services.connectors.base import (
     BaseConnector,
     ExternalFile,
     ExternalSubmission,
+    RosterEntry,
     SkipFile,
 )
 
@@ -66,6 +67,8 @@ class GoogleClassroomConnector(BaseConnector):
         "https://www.googleapis.com/auth/classroom.courses.readonly",
         "https://www.googleapis.com/auth/classroom.coursework.students",
         "https://www.googleapis.com/auth/classroom.rosters.readonly",
+        # Students' email addresses on the roster, so organization sign-in finds their accounts
+        "https://www.googleapis.com/auth/classroom.profile.emails",
         "https://www.googleapis.com/auth/drive.readonly",
     )
 
@@ -103,6 +106,16 @@ class GoogleClassroomConnector(BaseConnector):
                 break
             params["pageToken"] = token
         return items
+
+    def list_roster(self, class_id: str) -> List[RosterEntry]:
+        students = self._pages(f"{CLASSROOM}/courses/{class_id}/students", {}, "students")
+        out = []
+        for st in students:
+            profile = st.get("profile") or {}
+            name = ((profile.get("name") or {}).get("fullName") or "").strip()
+            if st.get("userId") and name:
+                out.append(RosterEntry(st["userId"], name, profile.get("emailAddress") or None))
+        return out
 
     def list_classes(self) -> List[ExternalClass]:
         courses = self._pages(f"{CLASSROOM}/courses", {"teacherId": "me", "courseStates": "ACTIVE"}, "courses")

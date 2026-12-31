@@ -14,6 +14,14 @@ from backend.app.main import app
 H = {"X-Satyank-Request": "1"}
 
 
+@pytest.fixture(autouse=True)
+def every_language_installed(monkeypatch):
+    # Nothing here runs code, so these tests mustn't depend on which runtimes this machine has
+    from backend.app.services.coding.languages import registry
+
+    monkeypatch.setattr(registry, "availability", lambda lang: None)
+
+
 @pytest.fixture
 def client():
     return TestClient(app, headers=H)

@@ -60,7 +60,14 @@ for name, value in spec["rlimits"].items():
     hard = resource.getrlimit(which)[1]
     if hard != resource.RLIM_INFINITY and (value == resource.RLIM_INFINITY or value > hard):
         value = hard
-    resource.setrlimit(which, (value, value))
+    try:
+        resource.setrlimit(which, (value, value))
+    except (ValueError, OSError):
+        # macOS refuses a stack above its kernel maximum (64 MB) even when the hard limit
+        # reads unlimited; a smaller stack is only less room, never less safety. Other
+        # limits fail closed.
+        if name != "RLIMIT_STACK":
+            raise
 os.execv(spec["argv"][0], spec["argv"])
 """
 

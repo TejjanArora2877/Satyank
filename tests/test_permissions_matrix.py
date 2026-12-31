@@ -16,6 +16,8 @@ H = {"X-Satyank-Request": "1"}
 OPEN = {
     "/health", "/auth/state", "/auth/login", "/auth/logout", "/auth/redeem", "/auth/link", "/auth/setup",
     "/connections/{provider}/callback", "/",
+    # Organization sign-in: a browser on its way to and back from Google or Microsoft
+    "/auth/oidc/{provider}/start", "/auth/oidc/{provider}/callback",
 }
 # Open to any signed-in user (students included)
 ANY_USER = {"/auth/me", "/auth/password"}

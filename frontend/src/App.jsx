@@ -18,6 +18,7 @@ import { LoadingRow } from './components/ui';
 const ProblemsPage = lazy(() => import('./coding/ProblemsPage'));
 const PlaygroundPage = lazy(() => import('./coding/PlaygroundPage'));
 const CodeGradingPage = lazy(() => import('./coding/CodeGradingPage'));
+const ClassesPage = lazy(() => import('./teaching/ClassesPage'));
 
 const HEALTH_POLL_MS = 30000;
 const HEALTH_TIMEOUT_MS = 10000;
@@ -42,7 +43,7 @@ function useSidebarCollapsed() {
 
 // Each section has its own address (#/materials, #/people, ...). Hash addresses, because
 // the API also answers at unprefixed paths such as /assessments.
-const STAFF_SECTIONS = ['materials', 'assessments', 'problems', 'playground', 'grade', 'results', 'code', 'school', 'account'];
+const STAFF_SECTIONS = ['materials', 'assessments', 'problems', 'playground', 'grade', 'results', 'code', 'classes', 'school', 'account'];
 const ADMIN_SECTIONS = ['people'];
 
 export default function App() {
@@ -236,11 +237,12 @@ function StaffShell() {
             onGoTo={setActiveSection}
           />
         )}
-        {['problems', 'playground', 'code'].includes(activeSection) && (
+        {['problems', 'playground', 'code', 'classes'].includes(activeSection) && (
           <Suspense fallback={<LoadingRow>Loading…</LoadingRow>}>
             {activeSection === 'problems' && <ProblemsPage />}
             {activeSection === 'playground' && <PlaygroundPage />}
             {activeSection === 'code' && <CodeGradingPage />}
+            {activeSection === 'classes' && <ClassesPage />}
           </Suspense>
         )}
         {activeSection === 'school' && <SchoolConnections />}

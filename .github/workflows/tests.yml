@@ -77,7 +77,7 @@ jobs:
           python-version: "3.13"
 
       - name: Install test dependencies
-        run: pip install "pydantic>=2.8.0" "pydantic-settings>=2.4.0" "pytest>=8.0.0" "pytest-asyncio>=0.23.0" "pytest-timeout>=2.3.0"
+        run: pip install "pydantic>=2.8.0" "pydantic-settings>=2.4.0" "pytest>=8.0.0" "pytest-asyncio>=0.23.0" "pytest-timeout>=2.3.0" "argon2-cffi>=23.1.0" "PyJWT[crypto]>=2.10.0"
 
       # bubblewrap for the sandbox, GCC (with static libc) for C and C++. Ubuntu 24.04 blocks
       # unprivileged user namespaces through AppArmor by default; bubblewrap needs them.

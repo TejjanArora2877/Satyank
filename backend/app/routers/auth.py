@@ -9,11 +9,14 @@ Signing in and out, and one's own account.
     POST /auth/redeem    set a password with a one-time code from an admin, and sign in
     GET  /auth/link      a sign-in link from the desktop app or `manage signin-link` (this computer only)
     POST /auth/setup     create the first admin (no accounts yet, this computer only)
+    GET  /auth/oidc/{provider}/start     organization sign-in (Enterprise): off to Google or Microsoft
+    GET  /auth/oidc/{provider}/callback  ... and back
 """
 from __future__ import annotations
 
 import logging
 from typing import Optional
+from urllib.parse import urlencode
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from fastapi.responses import JSONResponse, RedirectResponse
@@ -21,7 +24,7 @@ from pydantic import BaseModel, Field
 
 from backend.app.config import settings
 from backend.app.errors import UserFacingError
-from backend.app.services.auth import accounts, sessions
+from backend.app.services.auth import accounts, oidc, sessions
 from backend.app.services.auth.accounts import SignInRefused, User
 from backend.app.services.auth.deps import (
     check_csrf, client_ip, is_loopback_client, optional_user, require_user,
@@ -84,7 +87,7 @@ def auth_state(request: Request, user: Optional[User] = Depends(optional_user)):
         # creates the owner's account instead.
         "needs_setup": no_accounts and settings.SATYANK_MODE == "enterprise" and is_loopback_client(request),
         "no_accounts": no_accounts,
-        "providers": [],
+        "providers": oidc.public_list(),
     }
 
 
@@ -172,3 +175,48 @@ def first_admin(body: SetupRequest, request: Request, response: Response):
     _start_session(request, response, user)
     accounts.mark_signed_in(user, client_ip(request), "setup")
     return {"user": user.public()}
+
+
+# ─── Organization sign-in (Enterprise) ───────────────────────────────────────
+
+def _to_sign_in_page(message: str) -> RedirectResponse:
+    response = RedirectResponse(f"/#/sign-in?{urlencode({'error': message})}", status_code=status.HTTP_303_SEE_OTHER)
+    response.delete_cookie(oidc.STATE_COOKIE, path="/auth/oidc")
+    return response
+
+
+@router.get("/oidc/{provider}/start", include_in_schema=False)
+def oidc_start(provider: str, request: Request, next: str = "/"):
+    try:
+        url, state = oidc.start(provider, next)
+    except LookupError:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "This sign-in isn't set up on this server.")
+    except UserFacingError as e:
+        return _to_sign_in_page(str(e))
+    response = RedirectResponse(url, status_code=status.HTTP_303_SEE_OTHER)
+    # Lax: sent back on the provider's top-level redirect, never on cross-site requests
+    response.set_cookie(oidc.STATE_COOKIE, state, max_age=oidc.STATE_SECONDS, path="/auth/oidc", httponly=True,
+                        samesite="lax", secure=request.url.scheme == "https")
+    return response
+
+
+@router.get("/oidc/{provider}/callback", include_in_schema=False)
+def oidc_callback(provider: str, request: Request, code: Optional[str] = None, state: Optional[str] = None,
+                  error: Optional[str] = None):
+    try:
+        oidc.get_provider(provider)
+    except LookupError:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "This sign-in isn't set up on this server.")
+    if error:
+        # The person cancelled, or the organization refused the app
+        oidc.discard_state(state)
+        return _to_sign_in_page("The sign-in was cancelled." if error == "access_denied"
+                                else "The sign-in service refused the sign-in. Ask an admin to check the setup.")
+    try:
+        user, target = oidc.finish(provider, code, state, request.cookies.get(oidc.STATE_COOKIE), ip=client_ip(request))
+    except UserFacingError as e:
+        return _to_sign_in_page(str(e))
+    response = RedirectResponse(target, status_code=status.HTTP_303_SEE_OTHER)
+    response.delete_cookie(oidc.STATE_COOKIE, path="/auth/oidc")
+    _start_session(request, response, user, kind="oidc")
+    return response

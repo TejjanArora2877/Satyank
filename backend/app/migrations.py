@@ -668,6 +668,49 @@ def _m0008_coding(conn: sqlite3.Connection):
     """)
 
 
+def _m0009_classes(conn: sqlite3.Connection) -> None:
+    """Classes and their members (M4), and pending organization sign-ins."""
+    conn.execute("""
+        CREATE TABLE classes (
+            id TEXT PRIMARY KEY,
+            owner_id TEXT REFERENCES users(id) ON DELETE SET NULL,
+            name TEXT NOT NULL,
+            section TEXT NOT NULL DEFAULT '',
+            description TEXT NOT NULL DEFAULT '',
+            provider TEXT,
+            external_id TEXT,
+            external_name TEXT,
+            archived INTEGER NOT NULL DEFAULT 0,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+    """)
+    conn.execute("CREATE INDEX idx_classes_owner ON classes(owner_id);")
+    conn.execute("""
+        CREATE TABLE class_members (
+            class_id TEXT NOT NULL REFERENCES classes(id) ON DELETE CASCADE,
+            user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            role TEXT NOT NULL CHECK (role IN ('teacher', 'student')),
+            roll_no TEXT NOT NULL DEFAULT '',
+            external_id TEXT,
+            added_by TEXT,
+            added_at TEXT NOT NULL,
+            PRIMARY KEY (class_id, user_id)
+        );
+    """)
+    conn.execute("CREATE INDEX idx_class_members_user ON class_members(user_id);")
+    conn.execute("""
+        CREATE TABLE oidc_states (
+            state_hash TEXT PRIMARY KEY,
+            provider TEXT NOT NULL,
+            verifier TEXT NOT NULL,
+            nonce TEXT NOT NULL,
+            next TEXT NOT NULL DEFAULT '/',
+            created_at TEXT NOT NULL
+        );
+    """)
+
+
 MIGRATIONS: List[Migration] = [
     Migration(1, "baseline schema", _m0001_baseline),
     Migration(2, "BM25 index tables", _m0002_bm25_tables),
@@ -677,6 +720,7 @@ MIGRATIONS: List[Migration] = [
     Migration(6, "accounts", _m0006_accounts),
     Migration(7, "ownership", _m0007_ownership),
     Migration(8, "code module", _m0008_coding),
+    Migration(9, "classes and organization sign-in", _m0009_classes),
 ]
 
 

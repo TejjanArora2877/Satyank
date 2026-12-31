@@ -11,7 +11,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, Field
 
 from backend.app.errors import UserFacingError
-from backend.app.services.auth import accounts, sessions
+from backend.app.services.auth import accounts, oidc, sessions
 from backend.app.services.auth.accounts import SET_PASSWORD_CODE_DAYS, User
 from backend.app.services.auth.deps import require_admin
 
@@ -98,3 +98,9 @@ def sign_out_everywhere(user_id: str, actor: User = Depends(require_admin)):
 @router.get("/audit")
 def audit_log(limit: int = Query(100, ge=1, le=1000)):
     return {"events": accounts.recent_audit(limit)}
+
+
+@router.get("/sign-in")
+def sign_in_setup():
+    """Which organization sign-ins are set up, and the redirect URIs to register (no secrets)."""
+    return oidc.describe()

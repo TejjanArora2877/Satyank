@@ -1,5 +1,5 @@
 import React, { forwardRef, useEffect, useRef, useState } from 'react';
-import { Link, Navigate, Route, Routes, useNavigate } from 'react-router-dom';
+import { Link, Navigate, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
 import { api } from '../api';
 import { BrandMark } from '../components/Sidebar';
 import WindowControls, { useDesktopWindow } from '../components/WindowControls';
@@ -48,12 +48,35 @@ function useAutofocus() {
   return ref;
 }
 
+// The organization's own sign-in (Enterprise): the server sends the browser to the
+// provider and back, and comes back here with ?error=... if it didn't work
+function ProviderButtons({ providers, disabled }) {
+  if (!providers?.length) return null;
+  const go = (p) => {
+    const next = window.location.hash && !window.location.hash.startsWith('#/sign-in') ? `/${window.location.hash}` : '/';
+    window.location.assign(`${p.start_url}?next=${encodeURIComponent(next)}`);
+  };
+  return (
+    <>
+      <div className="auth-providers">
+        {providers.map((p) => (
+          <button key={p.id} type="button" className="btn btn-secondary auth-provider" onClick={() => go(p)} disabled={disabled}>
+            Sign in with {p.name}
+          </button>
+        ))}
+      </div>
+      <div className="auth-divider"><span>or with a Satyank password</span></div>
+    </>
+  );
+}
+
 function SignIn() {
-  const { signedIn, mode } = useAuth();
+  const { signedIn, mode, providers } = useAuth();
+  const location = useLocation();
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState(null);
+  const [error, setError] = useState(() => new URLSearchParams(location.search).get('error'));
   const first = useAutofocus();
 
   const submit = async (e) => {
@@ -74,12 +97,15 @@ function SignIn() {
   return (
     <AuthLayout
       title="Sign in"
-      subtitle="Use the username and password from your school or college."
+      subtitle={providers?.length
+        ? "Use your school or college account, or a Satyank username and password."
+        : 'Use the username and password from your school or college.'}
       footer={mode === 'individual'
         ? 'On the computer that runs Satyank, open the Satyank app instead: it signs you in by itself.'
         : null}
     >
       {error && <Alert tone="danger">{error}</Alert>}
+      <ProviderButtons providers={providers} disabled={busy} />
       <form onSubmit={submit}>
         <Field id="signin-username" label="Username" ref={first} autoComplete="username" value={username}
           onChange={(e) => setUsername(e.target.value)} disabled={busy} required maxLength={64} />

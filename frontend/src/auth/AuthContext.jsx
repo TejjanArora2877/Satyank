@@ -7,12 +7,12 @@ import { api, SIGNED_OUT_EVENT } from '../api';
 const AuthContext = createContext(null);
 
 export function AuthProvider({ children }) {
-  const [state, setState] = useState({ loading: true, user: null, mode: 'individual', needsSetup: false, error: null });
+  const [state, setState] = useState({ loading: true, user: null, mode: 'individual', needsSetup: false, providers: [], error: null });
 
   const refresh = useCallback(async () => {
     try {
       const s = await api.getAuthState();
-      setState({ loading: false, user: s.user, mode: s.mode, needsSetup: s.needs_setup, error: null });
+      setState({ loading: false, user: s.user, mode: s.mode, needsSetup: s.needs_setup, providers: s.providers || [], error: null });
       return s.user;
     } catch (err) {
       setState((prev) => ({ ...prev, loading: false, error: err.message || 'Satyank is not reachable.' }));

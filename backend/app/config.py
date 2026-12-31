@@ -99,6 +99,9 @@ class Settings(BaseSettings):
     MICROSOFT_SIGNIN_CLIENT_ID: str = ""
     MICROSOFT_SIGNIN_CLIENT_SECRET: str = ""
     MICROSOFT_SIGNIN_TENANT: str = ""   # the organization's tenant ID or domain
+    # Organization sign-in makes a student account for an unknown address in this domain
+    # (e.g. students.example.edu). Empty: only people already on a roster or staff list.
+    SIGNIN_AUTO_STUDENT_DOMAIN: str = ""
 
     # ─── Code module (judging student programs) ─────────────────────────────────
     CODING_ENABLED: bool = True
