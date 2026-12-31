@@ -5,6 +5,10 @@ Satyank administration commands.
     python -m backend.manage runtimes install [NAME ...] [--from DIR] [--force]
     python -m backend.manage runtimes remove NAME ...
     python -m backend.manage sandbox-selftest
+    python -m backend.manage create-admin USERNAME [--name NAME]
+    python -m backend.manage signin-link [USERNAME] [--dev]
+    python -m backend.manage issue-code USERNAME
+    python -m backend.manage users
 """
 from __future__ import annotations
 
@@ -64,6 +68,81 @@ def cmd_selftest(args) -> int:
     return 0 if result.passed else 1
 
 
+def _accounts():
+    from backend.app.database import init_db
+    from backend.app.services.auth import accounts
+
+    init_db()
+    return accounts
+
+
+def cmd_create_admin(args) -> int:
+    import getpass
+
+    accounts = _accounts()
+    if args.password_stdin:
+        password = sys.stdin.readline().rstrip("\r\n")
+    else:
+        password = getpass.getpass("Password for the new admin: ")
+        if getpass.getpass("Type it again: ") != password:
+            print("The two passwords differ; nothing was created.")
+            return 1
+    try:
+        user = accounts.create_user(args.username, args.name or args.username, "admin", password=password)
+    except ValueError as e:  # a taken username or a password the rules refuse
+        print(e)
+        return 1
+    print(f"Created admin {user.username}. Sign in with this username and password.")
+    return 0
+
+
+def cmd_signin_link(args) -> int:
+    from backend.app.config import settings
+
+    accounts = _accounts()
+    if args.username:
+        user = accounts.find_user(args.username)
+        if user is None or user.disabled:
+            print(f"No active account is called {args.username}.")
+            return 1
+    elif settings.SATYANK_MODE == "individual":
+        user = accounts.ensure_owner()
+    else:
+        admins, _ = accounts.list_users(role="admin", limit=1)
+        if not admins:
+            print("There are no accounts yet. Run: python -m backend.manage create-admin USERNAME")
+            return 1
+        user = admins[0]
+    token = accounts.issue_signin_link(user)
+    base = "http://127.0.0.1:5173" if args.dev else f"http://{settings.HOST}:{settings.PORT}"
+    print(f"Signs in {user.username} once, on this computer, within {accounts.SIGNIN_LINK_SECONDS // 60} minutes:")
+    print(f"{base}/api/auth/link?token={token}")
+    return 0
+
+
+def cmd_issue_code(args) -> int:
+    accounts = _accounts()
+    user = accounts.find_user(args.username)
+    if user is None:
+        print(f"No account is called {args.username}.")
+        return 1
+    code = accounts.issue_password_code(user)
+    print(f"Code for {user.username} (works once, for {accounts.SET_PASSWORD_CODE_DAYS} days): {code}")
+    print("They enter it under \"Have a code?\" on the sign-in page to set a password.")
+    return 0
+
+
+def cmd_users(args) -> int:
+    accounts = _accounts()
+    users, total = accounts.list_users(limit=10000)
+    for u in users:
+        flags = ", ".join(f for f, on in (("owner", u.is_owner), ("off", u.disabled),
+                                          ("no password", not u.has_password)) if on)
+        print(f"{u.role:<8} {u.username:<24} {u.display_name}{f'  ({flags})' if flags else ''}")
+    print(f"{total} account{'s' if total != 1 else ''}")
+    return 0
+
+
 def main(argv=None) -> int:
     logging.basicConfig(level=logging.WARNING, format="%(levelname)s %(message)s")
     parser = argparse.ArgumentParser(prog="python -m backend.manage", description="Satyank administration")
@@ -78,6 +157,24 @@ def main(argv=None) -> int:
 
     st = sub.add_parser("sandbox-selftest", help="Check that the code sandbox blocks what it must")
     st.set_defaults(func=cmd_selftest)
+
+    ca = sub.add_parser("create-admin", help="Create an admin account (the first one on a server)")
+    ca.add_argument("username")
+    ca.add_argument("--name", help="Name shown in Satyank (default: the username)")
+    ca.add_argument("--password-stdin", action="store_true", help="Read the password from standard input")
+    ca.set_defaults(func=cmd_create_admin)
+
+    sl = sub.add_parser("signin-link", help="Print a one-time sign-in link that works on this computer")
+    sl.add_argument("username", nargs="?", help="Account to sign in (default: the owner, or the first admin)")
+    sl.add_argument("--dev", action="store_true", help="Link to the Vite dev server (npm run dev) instead")
+    sl.set_defaults(func=cmd_signin_link)
+
+    ic = sub.add_parser("issue-code", help="Print a one-time code that lets an account set a new password")
+    ic.add_argument("username")
+    ic.set_defaults(func=cmd_issue_code)
+
+    us = sub.add_parser("users", help="List accounts")
+    us.set_defaults(func=cmd_users)
 
     args = parser.parse_args(argv)
     return args.func(args)

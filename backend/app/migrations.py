@@ -346,12 +346,106 @@ def _m0005_school_connections(conn: sqlite3.Connection):
     conn.execute("CREATE INDEX idx_batch_jobs_source ON batch_jobs(source);")
 
 
+# ---------------------------------------------------------------------------
+# Migration 6: accounts (teachers, admins and students), sessions, one-time codes
+# ---------------------------------------------------------------------------
+
+def _m0006_accounts(conn: sqlite3.Connection):
+    conn.execute("""
+        CREATE TABLE users (
+            id TEXT PRIMARY KEY,
+            username TEXT NOT NULL UNIQUE COLLATE NOCASE,
+            display_name TEXT NOT NULL,
+            email TEXT COLLATE NOCASE,
+            role TEXT NOT NULL CHECK (role IN ('admin', 'teacher', 'student')),
+            password_hash TEXT,
+            is_owner INTEGER NOT NULL DEFAULT 0,
+            disabled INTEGER NOT NULL DEFAULT 0,
+            failed_logins INTEGER NOT NULL DEFAULT 0,
+            locked_until TEXT,
+            password_changed_at TEXT,
+            last_login_at TEXT,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+    """)
+    conn.execute("CREATE UNIQUE INDEX idx_users_email ON users(email) WHERE email IS NOT NULL;")
+    conn.execute("CREATE INDEX idx_users_role ON users(role);")
+    # Google / Microsoft accounts linked to a user (organization sign-in)
+    conn.execute("""
+        CREATE TABLE user_identities (
+            provider TEXT NOT NULL,
+            subject TEXT NOT NULL,
+            user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            email TEXT,
+            created_at TEXT NOT NULL,
+            PRIMARY KEY (provider, subject)
+        );
+    """)
+    # id is the SHA-256 of the session token: the token itself is only in the cookie
+    conn.execute("""
+        CREATE TABLE sessions (
+            id TEXT PRIMARY KEY,
+            user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            kind TEXT NOT NULL DEFAULT 'browser',
+            created_at TEXT NOT NULL,
+            last_seen_at TEXT NOT NULL,
+            expires_at TEXT NOT NULL,
+            ip TEXT,
+            user_agent TEXT
+        );
+    """)
+    conn.execute("CREATE INDEX idx_sessions_user ON sessions(user_id);")
+    # Single-use secrets, stored as SHA-256: set-password codes for roster accounts and
+    # sign-in links for the desktop app and `manage signin-link`
+    conn.execute("""
+        CREATE TABLE account_codes (
+            id TEXT PRIMARY KEY,
+            user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            purpose TEXT NOT NULL CHECK (purpose IN ('set_password', 'signin_link')),
+            code_hash TEXT NOT NULL UNIQUE,
+            created_by TEXT,
+            created_at TEXT NOT NULL,
+            expires_at TEXT NOT NULL,
+            used_at TEXT
+        );
+    """)
+    conn.execute("CREATE INDEX idx_account_codes_user ON account_codes(user_id);")
+    conn.execute("""
+        CREATE TABLE auth_audit (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            at TEXT NOT NULL,
+            event TEXT NOT NULL,
+            user_id TEXT,
+            username TEXT,
+            actor_id TEXT,
+            ip TEXT,
+            detail TEXT
+        );
+    """)
+    conn.execute("CREATE INDEX idx_auth_audit_at ON auth_audit(at);")
+
+
+# ---------------------------------------------------------------------------
+# Migration 7: who owns each document, assessment, grading record and batch
+# ---------------------------------------------------------------------------
+
+def _m0007_ownership(conn: sqlite3.Connection):
+    # NULL: made before accounts existed, visible to every teacher. Not a foreign key, so
+    # records keep their owner's id even if that account is ever removed.
+    for table in ("documents", "assessments", "grading_records", "batch_jobs"):
+        conn.execute(f"ALTER TABLE {table} ADD COLUMN owner_id TEXT;")
+        conn.execute(f"CREATE INDEX idx_{table}_owner ON {table}(owner_id);")
+
+
 MIGRATIONS: List[Migration] = [
     Migration(1, "baseline schema", _m0001_baseline),
     Migration(2, "BM25 index tables", _m0002_bm25_tables),
     Migration(3, "document extraction version", _m0003_extraction_version),
     Migration(4, "criterion answer_type", _m0004_criterion_answer_type),
     Migration(5, "school connections", _m0005_school_connections),
+    Migration(6, "accounts", _m0006_accounts),
+    Migration(7, "ownership", _m0007_ownership),
 ]
 
 

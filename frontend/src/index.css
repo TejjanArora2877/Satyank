@@ -2057,3 +2057,185 @@ details.disclosure[open] > summary svg { transform: rotate(90deg); }
     animation-duration: 2.4s;
   }
 }
+
+/* ─── Accounts ─────────────────────────────────────────────────────────────── */
+
+/* Sign-in, set password, first admin: one card on the ground. The empty strip on top is
+   the desktop window's title bar (it drags the window and holds its buttons). */
+.auth-page {
+  display: flex;
+  flex-direction: column;
+  min-height: 100vh;
+  background: var(--ground);
+}
+
+.auth-titlebar {
+  display: flex;
+  justify-content: flex-end;
+  flex: none;
+  height: var(--topbar-h);
+  app-region: drag;
+}
+
+.auth-titlebar button { app-region: no-drag; }
+
+.auth-main {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 16px;
+  padding: 0 24px calc(var(--topbar-h) + 24px);
+}
+
+.auth-card {
+  width: min(100%, 400px);
+  padding: 28px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  box-shadow: var(--shadow-sm, none);
+}
+
+.auth-brand {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 20px;
+}
+
+.auth-title {
+  margin: 0 0 6px;
+  font-size: 20px;
+  font-weight: 650;
+  letter-spacing: -0.01em;
+}
+
+.auth-subtitle {
+  margin: 0 0 20px;
+  color: var(--ink-2);
+  font-size: 14px;
+  line-height: 1.5;
+}
+
+.auth-submit {
+  width: 100%;
+  justify-content: center;
+  margin-top: 4px;
+}
+
+.auth-alt {
+  margin: 18px 0 0;
+  font-size: 13px;
+  color: var(--ink-2);
+  text-align: center;
+}
+
+.auth-alt a { color: var(--accent); }
+
+.auth-footer {
+  max-width: 400px;
+  font-size: 13px;
+  color: var(--ink-3);
+  text-align: center;
+  line-height: 1.5;
+}
+
+/* The signed-in person, at the bottom of the sidebar */
+.account-item { margin-bottom: 10px; }
+
+.account-label {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  line-height: 1.25;
+  text-align: left;
+}
+
+.account-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.account-role {
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--ink-3);
+}
+
+.app-shell.rail .account-item { width: 38px; }
+
+.detail-list {
+  display: grid;
+  gap: 10px;
+  margin: 0;
+}
+
+.detail-list > div {
+  display: grid;
+  grid-template-columns: minmax(110px, 160px) 1fr;
+  gap: 12px;
+}
+
+.detail-list dt { color: var(--ink-3); }
+.detail-list dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+
+.narrow-form { max-width: 420px; }
+
+.form-row-4 {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 180px), 1fr));
+  gap: 0 14px;
+}
+
+.code-notice {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 8px 0;
+}
+
+.one-time-code {
+  padding: 6px 12px;
+  font: 600 18px/1.3 ui-monospace, 'Cascadia Mono', Consolas, monospace;
+  letter-spacing: 0.08em;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  user-select: all;
+}
+
+/* Students: a top bar instead of the teacher's sidebar */
+.student-shell {
+  display: flex;
+  flex-direction: column;
+  height: 100vh;
+}
+
+.student-brand {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding-left: 8px;
+}
+
+.student-nav {
+  display: flex;
+  gap: 4px;
+  margin-left: 12px;
+}
+
+.student-nav .active {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.student-shell .window-controls { margin-left: auto; }
+
+/* In the rail the account button sits above the status dot, not beside it */
+.app-shell.rail .sidebar-footer {
+  flex-direction: column;
+  align-items: center;
+}

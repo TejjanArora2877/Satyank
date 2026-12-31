@@ -8,6 +8,31 @@ export function isAbortError(err) {
   return err?.name === 'AbortError';
 }
 
+// Sent when a request finds the session gone (signed out elsewhere, expired, account
+// turned off): the app goes back to the sign-in page.
+export const SIGNED_OUT_EVENT = 'satyank-signed-out';
+
+// Every call sends the session cookie, and unsafe methods carry the header the backend's
+// CSRF check asks for (a cross-site form can't set it).
+async function apiFetch(url, options = {}) {
+  const method = (options.method || 'GET').toUpperCase();
+  const headers = new Headers(options.headers || {});
+  if (method !== 'GET' && method !== 'HEAD') headers.set('X-Satyank-Request', '1');
+  const res = await fetch(url, { credentials: 'include', ...options, headers });
+  if (res.status === 401 && !url.startsWith(`${API_BASE}/auth/`)) {
+    window.dispatchEvent(new Event(SIGNED_OUT_EVENT));
+  }
+  return res;
+}
+
+function postJson(path, body, method = 'POST') {
+  return apiFetch(`${API_BASE}${path}`, {
+    method,
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body ?? {}),
+  }).then(handleResponse);
+}
+
 async function handleResponse(response) {
   if (!response.ok) {
     let errorDetail = `HTTP Error ${response.status}: ${response.statusText}`;
@@ -29,15 +54,43 @@ async function handleResponse(response) {
 }
 
 export const api = {
+  // Accounts
+  async getAuthState(signal) {
+    return handleResponse(await apiFetch(`${API_BASE}/auth/state`, { signal }));
+  },
+  signIn: (username, password) => postJson('/auth/login', { username, password }),
+  signOut: () => postJson('/auth/logout'),
+  redeemCode: (username, code, newPassword) =>
+    postJson('/auth/redeem', { username, code, new_password: newPassword }),
+  setUpFirstAdmin: (username, displayName, password) =>
+    postJson('/auth/setup', { username, display_name: displayName, password }),
+  changePassword: (currentPassword, newPassword) =>
+    postJson('/auth/password', { current_password: currentPassword || null, new_password: newPassword }),
+
+  // People (admins)
+  async getUsers({ role, q } = {}, signal) {
+    const params = new URLSearchParams();
+    if (role) params.set('role', role);
+    if (q) params.set('q', q);
+    return handleResponse(await apiFetch(`${API_BASE}/admin/users?${params}`, { signal }));
+  },
+  createUser: (user) => postJson('/admin/users', user),
+  updateUser: (id, changes) => postJson(`/admin/users/${encodeURIComponent(id)}`, changes, 'PATCH'),
+  issueCode: (id) => postJson(`/admin/users/${encodeURIComponent(id)}/code`),
+  signOutUser: (id) => postJson(`/admin/users/${encodeURIComponent(id)}/sign-out`),
+  async getAuditLog(limit = 100, signal) {
+    return handleResponse(await apiFetch(`${API_BASE}/admin/audit?limit=${limit}`, { signal }));
+  },
+
   // System Health
   async getHealth(signal) {
-    const res = await fetch(`${API_BASE}/health`, { signal });
+    const res = await apiFetch(`${API_BASE}/health`, { signal });
     return handleResponse(res);
   },
 
   // Section 1: Reference Materials
   async getDocuments(signal) {
-    const res = await fetch(`${API_BASE}/documents`, { signal });
+    const res = await apiFetch(`${API_BASE}/documents`, { signal });
     return handleResponse(res);
   },
 
@@ -47,7 +100,7 @@ export const api = {
     formData.append('title', title);
     formData.append('doc_type', docType);
 
-    const res = await fetch(`${API_BASE}/documents/upload`, {
+    const res = await apiFetch(`${API_BASE}/documents/upload`, {
       method: 'POST',
       body: formData,
     });
@@ -55,12 +108,12 @@ export const api = {
   },
 
   async getDocumentStatus(docId) {
-    const res = await fetch(`${API_BASE}/documents/${docId}/status`);
+    const res = await apiFetch(`${API_BASE}/documents/${docId}/status`);
     return handleResponse(res);
   },
 
   async deleteDocument(docId) {
-    const res = await fetch(`${API_BASE}/documents/${docId}`, {
+    const res = await apiFetch(`${API_BASE}/documents/${docId}`, {
       method: 'DELETE',
     });
     return handleResponse(res);
@@ -68,17 +121,17 @@ export const api = {
 
   // Section 2: Assessments and Rubrics
   async getAssessments(signal) {
-    const res = await fetch(`${API_BASE}/assessments`, { signal });
+    const res = await apiFetch(`${API_BASE}/assessments`, { signal });
     return handleResponse(res);
   },
 
   async getAssessment(id) {
-    const res = await fetch(`${API_BASE}/assessments/${id}`);
+    const res = await apiFetch(`${API_BASE}/assessments/${id}`);
     return handleResponse(res);
   },
 
   async createAssessment(assessmentData) {
-    const res = await fetch(`${API_BASE}/assessments`, {
+    const res = await apiFetch(`${API_BASE}/assessments`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(assessmentData),
@@ -87,7 +140,7 @@ export const api = {
   },
 
   async updateAssessment(id, assessmentData) {
-    const res = await fetch(`${API_BASE}/assessments/${id}`, {
+    const res = await apiFetch(`${API_BASE}/assessments/${id}`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(assessmentData),
@@ -96,7 +149,7 @@ export const api = {
   },
 
   async deleteAssessment(id) {
-    const res = await fetch(`${API_BASE}/assessments/${id}`, {
+    const res = await apiFetch(`${API_BASE}/assessments/${id}`, {
       method: 'DELETE',
     });
     return handleResponse(res);
@@ -105,7 +158,7 @@ export const api = {
   async parseAssessmentDocument(file) {
     const formData = new FormData();
     formData.append('file', file);
-    const res = await fetch(`${API_BASE}/assessments/parse-document`, {
+    const res = await apiFetch(`${API_BASE}/assessments/parse-document`, {
       method: 'POST',
       body: formData,
     });
@@ -121,7 +174,7 @@ export const api = {
     if (feedbackMode) {
       payload.feedback_mode = feedbackMode;
     }
-    const res = await fetch(`${API_BASE}/grading/grade-text`, {
+    const res = await apiFetch(`${API_BASE}/grading/grade-text`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
@@ -137,7 +190,7 @@ export const api = {
       formData.append('feedback_mode', feedbackMode);
     }
 
-    const res = await fetch(`${API_BASE}/grading/grade-file`, {
+    const res = await apiFetch(`${API_BASE}/grading/grade-file`, {
       method: 'POST',
       body: formData,
     });
@@ -152,7 +205,7 @@ export const api = {
       formData.append('feedback_mode', feedbackMode);
     }
 
-    const res = await fetch(`${API_BASE}/grading/batch-zip`, {
+    const res = await apiFetch(`${API_BASE}/grading/batch-zip`, {
       method: 'POST',
       body: formData,
     });
@@ -160,12 +213,12 @@ export const api = {
   },
 
   async getBatchStatus(batchId, signal) {
-    const res = await fetch(`${API_BASE}/grading/batch/${batchId}`, { signal });
+    const res = await apiFetch(`${API_BASE}/grading/batch/${batchId}`, { signal });
     return handleResponse(res);
   },
 
   async listBatches(limit = 20, signal) {
-    const res = await fetch(`${API_BASE}/grading/batches?limit=${limit}`, { signal });
+    const res = await apiFetch(`${API_BASE}/grading/batches?limit=${limit}`, { signal });
     return handleResponse(res);
   },
 
@@ -177,7 +230,7 @@ export const api = {
     const url = assessmentId
       ? `${API_BASE}/grading/records?assessment_id=${encodeURIComponent(assessmentId)}`
       : `${API_BASE}/grading/records`;
-    const res = await fetch(url, { signal });
+    const res = await apiFetch(url, { signal });
     return handleResponse(res);
   },
 
@@ -185,18 +238,18 @@ export const api = {
   async fetchGradingRecordSummaries({ assessmentId = '', limit = 25, offset = 0 } = {}, signal) {
     const params = new URLSearchParams({ limit: String(limit), offset: String(offset) });
     if (assessmentId) params.set('assessment_id', assessmentId);
-    const res = await fetch(`${API_BASE}/grading/records/summary?${params}`, { signal });
+    const res = await apiFetch(`${API_BASE}/grading/records/summary?${params}`, { signal });
     return handleResponse(res);
   },
 
   // One full record: criterion breakdown, citations, provenance and student text
   async getGradingRecord(recordId, signal) {
-    const res = await fetch(`${API_BASE}/grading/records/${encodeURIComponent(recordId)}`, { signal });
+    const res = await apiFetch(`${API_BASE}/grading/records/${encodeURIComponent(recordId)}`, { signal });
     return handleResponse(res);
   },
 
   async deleteGradingRecord(recordId) {
-    const res = await fetch(`${API_BASE}/grading/records/${recordId}`, {
+    const res = await apiFetch(`${API_BASE}/grading/records/${recordId}`, {
       method: 'DELETE',
     });
     return handleResponse(res);
@@ -206,7 +259,7 @@ export const api = {
     const url = assessmentId
       ? `${API_BASE}/grading/records?assessment_id=${encodeURIComponent(assessmentId)}`
       : `${API_BASE}/grading/records`;
-    const res = await fetch(url, {
+    const res = await apiFetch(url, {
       method: 'DELETE',
     });
     return handleResponse(res);
@@ -214,27 +267,27 @@ export const api = {
 
   // Connect your school (Google Classroom, Microsoft Teams)
   async getConnections(signal) {
-    const res = await fetch(`${API_BASE}/connections`, { signal });
+    const res = await apiFetch(`${API_BASE}/connections`, { signal });
     return handleResponse(res);
   },
 
   async getConnection(provider, signal) {
-    const res = await fetch(`${API_BASE}/connections/${provider}`, { signal });
+    const res = await apiFetch(`${API_BASE}/connections/${provider}`, { signal });
     return handleResponse(res);
   },
 
   async startSignIn(provider) {
-    const res = await fetch(`${API_BASE}/connections/${provider}/start`, { method: 'POST' });
+    const res = await apiFetch(`${API_BASE}/connections/${provider}/start`, { method: 'POST' });
     return handleResponse(res);
   },
 
   async disconnect(provider) {
-    const res = await fetch(`${API_BASE}/connections/${provider}`, { method: 'DELETE' });
+    const res = await apiFetch(`${API_BASE}/connections/${provider}`, { method: 'DELETE' });
     return handleResponse(res);
   },
 
   async setSchoolApp(provider, app) {
-    const res = await fetch(`${API_BASE}/connections/${provider}/school-app`, {
+    const res = await apiFetch(`${API_BASE}/connections/${provider}/school-app`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(app),
@@ -243,17 +296,17 @@ export const api = {
   },
 
   async clearSchoolApp(provider) {
-    const res = await fetch(`${API_BASE}/connections/${provider}/school-app`, { method: 'DELETE' });
+    const res = await apiFetch(`${API_BASE}/connections/${provider}/school-app`, { method: 'DELETE' });
     return handleResponse(res);
   },
 
   async getSchoolClasses(provider, signal) {
-    const res = await fetch(`${API_BASE}/connections/${provider}/classes`, { signal });
+    const res = await apiFetch(`${API_BASE}/connections/${provider}/classes`, { signal });
     return handleResponse(res);
   },
 
   async getSchoolAssignments(provider, classId, signal) {
-    const res = await fetch(
+    const res = await apiFetch(
       `${API_BASE}/connections/${provider}/classes/${encodeURIComponent(classId)}/assignments`,
       { signal }
     );
@@ -261,7 +314,7 @@ export const api = {
   },
 
   async importSchoolSubmissions(provider, payload) {
-    const res = await fetch(`${API_BASE}/connections/${provider}/import`, {
+    const res = await apiFetch(`${API_BASE}/connections/${provider}/import`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
@@ -270,7 +323,7 @@ export const api = {
   },
 
   async sendGradesToSchool(batchId, includeNeedsReview = false) {
-    const res = await fetch(`${API_BASE}/connections/batches/${encodeURIComponent(batchId)}/send-grades`, {
+    const res = await apiFetch(`${API_BASE}/connections/batches/${encodeURIComponent(batchId)}/send-grades`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ include_needs_review: includeNeedsReview }),
@@ -279,7 +332,7 @@ export const api = {
   },
 
   async deleteSelectedGradingRecords(recordIds) {
-    const res = await fetch(`${API_BASE}/grading/records/delete-batch`, {
+    const res = await apiFetch(`${API_BASE}/grading/records/delete-batch`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ record_ids: recordIds }),

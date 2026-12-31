@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
+import { HashRouter, Navigate, useLocation, useNavigate } from 'react-router-dom';
 import Sidebar, { TopBar } from './components/Sidebar';
 import ReferenceMaterials from './components/ReferenceMaterials';
 import AssessmentsRubrics from './components/AssessmentsRubrics';
@@ -6,6 +7,11 @@ import GradeSubmissions from './components/GradeSubmissions';
 import ResultsReview from './components/ResultsReview';
 import SchoolConnections from './components/SchoolConnections';
 import { api, isAbortError } from './api';
+import { AuthProvider, useAuth } from './auth/AuthContext';
+import { SignedOutRoutes, StartupScreen, useLeaveAuthPages } from './auth/SignInPages';
+import AccountPage from './account/AccountPage';
+import PeoplePage from './admin/PeoplePage';
+import StudentShell from './student/StudentShell';
 
 const HEALTH_POLL_MS = 30000;
 const HEALTH_TIMEOUT_MS = 10000;
@@ -28,8 +34,43 @@ function useSidebarCollapsed() {
   return [collapsed, toggle];
 }
 
+// Each section has its own address (#/materials, #/people, ...). Hash addresses, because
+// the API also answers at unprefixed paths such as /assessments.
+const STAFF_SECTIONS = ['materials', 'assessments', 'grade', 'results', 'school', 'account'];
+const ADMIN_SECTIONS = ['people'];
+
 export default function App() {
-  const [activeSection, setActiveSection] = useState('materials');
+  return (
+    <HashRouter>
+      <AuthProvider>
+        <Root />
+      </AuthProvider>
+    </HashRouter>
+  );
+}
+
+function Root() {
+  const auth = useAuth();
+  if (auth.loading) return <StartupScreen />;
+  if (!auth.user) {
+    return auth.error ? <StartupScreen error={auth.error} onRetry={auth.refresh} /> : <SignedOutRoutes />;
+  }
+  return <SignedIn student={auth.user.role === 'student'} />;
+}
+
+function SignedIn({ student }) {
+  useLeaveAuthPages();
+  return student ? <StudentShell /> : <StaffShell />;
+}
+
+function StaffShell() {
+  const { user } = useAuth();
+  const { pathname } = useLocation();
+  const navigate = useNavigate();
+  const sections = user.role === 'admin' ? [...STAFF_SECTIONS, ...ADMIN_SECTIONS] : STAFF_SECTIONS;
+  const requested = pathname.replace(/^\/+/, '').split('/')[0];
+  const activeSection = sections.includes(requested) ? requested : null;
+  const setActiveSection = useCallback((id) => navigate(`/${id}`), [navigate]);
   const [sidebarCollapsed, toggleSidebar] = useSidebarCollapsed();
   const scrollRef = useRef(null);
 
@@ -139,6 +180,8 @@ export default function App() {
     refreshAssessments,
   };
 
+  if (!activeSection) return <Navigate to="/materials" replace />;
+
   return (
     <div className={`app-shell${sidebarCollapsed ? ' rail' : ''}`}>
       <Sidebar
@@ -146,6 +189,7 @@ export default function App() {
         onSelectSection={setActiveSection}
         healthStatus={healthStatus}
         collapsed={sidebarCollapsed}
+        user={user}
       />
 
       <div className="main-col">
@@ -187,6 +231,8 @@ export default function App() {
           />
         )}
         {activeSection === 'school' && <SchoolConnections />}
+        {activeSection === 'people' && <PeoplePage />}
+        {activeSection === 'account' && <AccountPage />}
         </div>
       </main>
       </div>

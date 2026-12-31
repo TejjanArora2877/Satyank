@@ -1,13 +1,17 @@
 import httpx
-from fastapi import APIRouter
+from typing import Optional
+
+from fastapi import APIRouter, Depends
 from backend.app.config import settings
 from backend.app.database import get_db
 from backend.app.models import HealthResponse
+from backend.app.services.auth.accounts import User
+from backend.app.services.auth.deps import optional_user
 
 router = APIRouter(prefix="/health", tags=["Health"])
 
 @router.get("", response_model=HealthResponse)
-async def check_health():
+async def check_health(user: Optional[User] = Depends(optional_user)):
     # 1. Check Ollama readiness
     ollama_ready = False
     try:
@@ -55,6 +59,10 @@ async def check_health():
         "reranker_model": settings.RERANKER_MODEL_NAME,
         "nli_model": settings.NLI_MODEL_NAME,
     }
+
+    if user is None or not user.is_staff:
+        # Open to anyone (sign-in page, monitoring): only whether it works
+        storage_status = {"database_connected": db_ok}
 
     return HealthResponse(
         status="healthy" if db_ok else "degraded",

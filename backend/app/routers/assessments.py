@@ -4,7 +4,7 @@ import logging
 from collections import defaultdict
 from datetime import datetime, timezone
 from typing import List
-from fastapi import APIRouter, HTTPException, UploadFile, File, status
+from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, status
 from backend.app.database import get_db
 from backend.app.models import (
     AssessmentCreate,
@@ -18,10 +18,12 @@ from backend.app.services.assessment_parser import AssessmentDocumentParser
 from backend.app.config import settings
 from backend.app.errors import public_error_message
 from backend.app.uploads import read_upload_limited, mb_to_bytes
+from backend.app.services.auth.accounts import User
+from backend.app.services.auth.deps import owner_filter, require_staff
 
 logger = logging.getLogger(__name__)
 
-router = APIRouter(prefix="/assessments", tags=["Assessments & Rubrics"])
+router = APIRouter(prefix="/assessments", tags=["Assessments & Rubrics"], dependencies=[Depends(require_staff)])
 
 def _build_assessment(a_row, c_rows, q_rows) -> AssessmentResponse:
     """Builds an AssessmentResponse from an assessment row and its (ordered) criteria and question rows."""
@@ -105,8 +107,20 @@ def _fetch_assessment_by_id(assessment_id: str) -> AssessmentResponse:
         q_rows = cursor.fetchall()
     return _build_assessment(a_row, c_rows, q_rows)
 
+
+def _fetch_visible_assessment(assessment_id: str, user: User) -> AssessmentResponse:
+    """The assessment, if `user` may see it (a teacher: their own or one from before
+    accounts); another teacher's assessment is reported as not found."""
+    where, params = owner_filter(user)
+    with get_db() as conn:
+        visible = conn.execute(f"SELECT 1 FROM assessments WHERE id = ? AND {where}",
+                               (assessment_id, *params)).fetchone()
+    if not visible:
+        raise HTTPException(status_code=404, detail=f"Assessment with ID '{assessment_id}' not found.")
+    return _fetch_assessment_by_id(assessment_id)
+
 @router.post("", response_model=AssessmentResponse, status_code=status.HTTP_201_CREATED)
-def create_assessment(data: AssessmentCreate):
+def create_assessment(data: AssessmentCreate, user: User = Depends(require_staff)):
     if not data.title.strip():
         raise HTTPException(status_code=400, detail="Assessment title is required.")
 
@@ -144,8 +158,8 @@ def create_assessment(data: AssessmentCreate):
         with get_db() as conn:
             conn.execute("""
                 INSERT INTO assessments (
-                    id, title, question, model_answer, total_marks, doc_scope, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    id, title, question, model_answer, total_marks, doc_scope, created_at, updated_at, owner_id
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
             """, (
                 assessment_id,
                 data.title.strip(),
@@ -154,7 +168,8 @@ def create_assessment(data: AssessmentCreate):
                 total_marks,
                 data.doc_scope.strip() if data.doc_scope else "ALL",
                 now_iso,
-                now_iso
+                now_iso,
+                user.id
             ))
 
             global_order = 1
@@ -209,8 +224,8 @@ def create_assessment(data: AssessmentCreate):
         with get_db() as conn:
             conn.execute("""
                 INSERT INTO assessments (
-                    id, title, question, model_answer, total_marks, doc_scope, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    id, title, question, model_answer, total_marks, doc_scope, created_at, updated_at, owner_id
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
             """, (
                 assessment_id,
                 data.title.strip(),
@@ -219,7 +234,8 @@ def create_assessment(data: AssessmentCreate):
                 total_marks,
                 data.doc_scope.strip() if data.doc_scope else "ALL",
                 now_iso,
-                now_iso
+                now_iso,
+                user.id
             ))
 
             qid = str(uuid.uuid4())
@@ -255,15 +271,18 @@ def create_assessment(data: AssessmentCreate):
     return _fetch_assessment_by_id(assessment_id)
 
 @router.get("", response_model=AssessmentListResponse)
-def list_assessments():
+def list_assessments(user: User = Depends(require_staff)):
     # Three queries in total, instead of three per assessment
+    where, params = owner_filter(user)
+    mine = f"assessment_id IN (SELECT id FROM assessments WHERE {where})"
     with get_db() as conn:
         cursor = conn.cursor()
-        cursor.execute("SELECT * FROM assessments ORDER BY created_at DESC")
+        cursor.execute(f"SELECT * FROM assessments WHERE {where} ORDER BY created_at DESC", params)
         a_rows = cursor.fetchall()
-        cursor.execute("SELECT * FROM rubric_criteria ORDER BY assessment_id, order_index ASC")
+        cursor.execute(f"SELECT * FROM rubric_criteria WHERE {mine} ORDER BY assessment_id, order_index ASC", params)
         c_rows = cursor.fetchall()
-        cursor.execute("SELECT * FROM assessment_questions ORDER BY assessment_id, question_order ASC")
+        cursor.execute(f"SELECT * FROM assessment_questions WHERE {mine} ORDER BY assessment_id, question_order ASC",
+                       params)
         q_rows = cursor.fetchall()
 
     crits_by_assessment = defaultdict(list)
@@ -280,13 +299,13 @@ def list_assessments():
     return AssessmentListResponse(assessments=assessments, total=len(assessments))
 
 @router.get("/{assessment_id}", response_model=AssessmentResponse)
-def get_assessment(assessment_id: str):
-    return _fetch_assessment_by_id(assessment_id)
+def get_assessment(assessment_id: str, user: User = Depends(require_staff)):
+    return _fetch_visible_assessment(assessment_id, user)
 
 @router.put("/{assessment_id}", response_model=AssessmentResponse)
-def update_assessment(assessment_id: str, data: AssessmentUpdate):
-    # Check exists
-    _fetch_assessment_by_id(assessment_id)
+def update_assessment(assessment_id: str, data: AssessmentUpdate, user: User = Depends(require_staff)):
+    # Check it exists and is this teacher's
+    _fetch_visible_assessment(assessment_id, user)
 
     if not data.title.strip():
         raise HTTPException(status_code=400, detail="Assessment title is required.")
@@ -448,7 +467,8 @@ def update_assessment(assessment_id: str, data: AssessmentUpdate):
     return _fetch_assessment_by_id(assessment_id)
 
 @router.delete("/{assessment_id}", status_code=status.HTTP_200_OK)
-def delete_assessment(assessment_id: str):
+def delete_assessment(assessment_id: str, user: User = Depends(require_staff)):
+    _fetch_visible_assessment(assessment_id, user)
     with get_db() as conn:
         cursor = conn.cursor()
         cursor.execute("SELECT title FROM assessments WHERE id = ?", (assessment_id,))

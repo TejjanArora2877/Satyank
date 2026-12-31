@@ -1,5 +1,5 @@
 import React, { useLayoutEffect, useRef, useState } from 'react';
-import { BookCopy, ChartColumn, ClipboardList, PenLine, ChevronRight, School, PanelLeftClose, PanelLeftOpen, Monitor, Moon, Sun } from 'lucide-react';
+import { BookCopy, ChartColumn, ClipboardList, PenLine, ChevronRight, School, PanelLeftClose, PanelLeftOpen, Monitor, Moon, Sun, Users, CircleUser } from 'lucide-react';
 import WindowControls, { useDesktopWindow } from './WindowControls';
 import { THEME_ORDER, useTheme } from '../theme';
 
@@ -25,11 +25,19 @@ export const NAV_GROUPS = [
       { id: 'school', label: 'Connect your school', icon: School },
     ],
   },
+  {
+    label: 'Admin',
+    adminOnly: true,
+    items: [
+      { id: 'people', label: 'People', icon: Users },
+    ],
+  },
 ];
 
-export const SECTION_LABELS = Object.fromEntries(
-  NAV_GROUPS.flatMap((g) => g.items.map((i) => [i.id, i.label]))
-);
+export const SECTION_LABELS = {
+  ...Object.fromEntries(NAV_GROUPS.flatMap((g) => g.items.map((i) => [i.id, i.label]))),
+  account: 'Your account',
+};
 
 function healthOf(healthStatus) {
   if (!healthStatus) return { dot: '', text: 'Connecting…' };
@@ -78,7 +86,8 @@ function useNavIndicator(navRef, activeSection) {
   return { box, ready };
 }
 
-export default function Sidebar({ activeSection, onSelectSection, healthStatus, collapsed }) {
+export default function Sidebar({ activeSection, onSelectSection, healthStatus, collapsed, user }) {
+  const groups = NAV_GROUPS.filter((g) => !g.adminOnly || user?.role === 'admin');
   const health = healthOf(healthStatus);
   const navRef = useRef(null);
   const indicator = useNavIndicator(navRef, activeSection);
@@ -101,7 +110,7 @@ export default function Sidebar({ activeSection, onSelectSection, healthStatus, 
             aria-hidden="true"
           />
         )}
-        {NAV_GROUPS.map((group) => (
+        {groups.map((group) => (
           <div className="nav-group" key={group.label}>
             <div className="nav-group-label">{group.label}</div>
             {group.items.map(({ id, label, icon: Icon }) => (
@@ -122,6 +131,21 @@ export default function Sidebar({ activeSection, onSelectSection, healthStatus, 
       </nav>
 
       <div className="sidebar-footer">
+        {user && (
+          <button
+            type="button"
+            className={`nav-item account-item${activeSection === 'account' ? ' active' : ''}`}
+            aria-current={activeSection === 'account' ? 'page' : undefined}
+            title={collapsed ? `${user.display_name}: your account` : undefined}
+            onClick={() => onSelectSection('account')}
+          >
+            <CircleUser size={18} aria-hidden="true" />
+            <span className="nav-label account-label">
+              <span className="account-name">{user.display_name}</span>
+              <span className="account-role">{user.role === 'admin' ? 'Admin' : 'Teacher'}</span>
+            </span>
+          </button>
+        )}
         <div className="system-status" role="status" title={collapsed ? health.text : undefined}>
           <span className={`status-dot ${health.dot}`} aria-hidden="true" />
           <span className="status-text">{health.text}</span>

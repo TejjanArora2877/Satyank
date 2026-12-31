@@ -105,6 +105,18 @@ def _startup_problem() -> tuple[str, str] | None:
     return None
 
 
+def _start_url() -> str:
+    """The first page. In Individual mode the window signs the installation's owner in with
+    a single-use link (it works only from this computer), so no password is needed here."""
+    base = f"http://{settings.HOST}:{settings.PORT}"
+    if settings.SATYANK_MODE != "individual":
+        return base + "/"
+    from backend.app.services.auth import accounts
+
+    token = accounts.issue_signin_link(accounts.ensure_owner())
+    return f"{base}/auth/link?token={token}"
+
+
 class WindowApi:
     """What the page's title bar calls, as window.pywebview.api.<method>()."""
 
@@ -198,7 +210,7 @@ def main() -> None:
                 ))
                 return
             time.sleep(0.1)
-        window.load_url(f"http://{settings.HOST}:{settings.PORT}/")
+        window.load_url(_start_url())
 
     webview.start(open_when_ready, icon=ICON)  # returns when the window closes
 

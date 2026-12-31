@@ -10,6 +10,7 @@ from backend.app.services.storage_reconciler import StorageReconciler
 from backend.app.services.batch_manager import BatchManager
 from backend.app.services.document_indexer import start_background_reindex
 from backend.app.routers import health
+from backend.app.services.auth.middleware import HostGuardMiddleware, SecurityHeadersMiddleware
 
 # Without this the root logger stays at WARNING and every logger.info
 # (indexing, retrieval, grading and persistence timings) is dropped.
@@ -69,15 +70,24 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-from backend.app.routers import health, documents, assessments, grading, connections
+FRONTEND_DIST = BASE_DIR / "frontend" / "dist"
+
+# Added after CORS, so they wrap it: every response, refusals included, gets the headers,
+# and a request for an unknown Host never reaches a route (DNS rebinding).
+app.add_middleware(SecurityHeadersMiddleware, index_html=FRONTEND_DIST / "index.html",
+                   https=bool(settings.TLS_CERT_FILE) or settings.BEHIND_PROXY)
+app.add_middleware(HostGuardMiddleware)
+
+from backend.app.routers import health, documents, assessments, grading, connections, auth, admin
 # Every router is served under /api (what the frontend calls) and, for existing scripts
 # and tests, also without the prefix. The school sign-in callback is reached without
 # the prefix: http://127.0.0.1:<port>/connections/<provider>/callback
-for _router in (health.router, documents.router, assessments.router, grading.router, connections.router):
+# Each router guards its own routes (see services/auth/deps.py); health, auth and the
+# school sign-in callback are the only ones open without signing in.
+for _router in (health.router, auth.router, admin.router, documents.router, assessments.router, grading.router,
+                connections.callback_router, connections.router):
     app.include_router(_router)
     app.include_router(_router, prefix="/api")
-
-FRONTEND_DIST = BASE_DIR / "frontend" / "dist"
 
 if settings.SERVE_FRONTEND:
     # Mounted last, so every API route above still wins. Same origin as /api, so no CORS.

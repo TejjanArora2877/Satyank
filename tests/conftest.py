@@ -15,6 +15,9 @@ settings.UPLOADS_DIR = TEST_DATA_DIR / "uploads"
 for p in [settings.SQLITE_DB_PATH.parent, settings.CHROMA_PERSIST_DIR, settings.BM25_PERSIST_DIR, settings.UPLOADS_DIR]:
     p.mkdir(parents=True, exist_ok=True)
 
+# TestClient sends Host: testserver
+settings.ALLOWED_HOSTS = [*settings.ALLOWED_HOSTS, "testserver"]
+
 from backend.app.database import get_db, init_db
 from backend.app.services.vector_store import VectorStore
 from backend.app.services.bm25_index import BM25Service
@@ -200,9 +203,40 @@ def clean_database():
         conn.execute("DELETE FROM assessments")
         conn.execute("DELETE FROM document_chunks")
         conn.execute("DELETE FROM documents")
+        conn.execute("DELETE FROM auth_audit")
+        conn.execute("DELETE FROM users")  # cascades to sessions, identities and codes
     _clear_vector_store()
     _clear_bm25()
     HybridRetriever.clear_cache()
+
+
+# ---------------------------------------------------------------------------
+# Sign-in: every request is made by a signed-in admin, so tests written before accounts
+# existed run unchanged. Tests marked @pytest.mark.real_auth get the real checks.
+# ---------------------------------------------------------------------------
+
+TEST_ADMIN = None
+
+
+@pytest.fixture(autouse=True)
+def signed_in_admin(request):
+    global TEST_ADMIN
+    from backend.app.main import app
+    from backend.app.services.auth import deps
+    from backend.app.services.auth.accounts import User, ip_throttle
+
+    ip_throttle.clear()
+    if request.node.get_closest_marker("real_auth"):
+        yield None
+        return
+    TEST_ADMIN = User(id="test-admin", username="test-admin", display_name="Test admin", email=None,
+                      role="admin", is_owner=True, disabled=False, has_password=True,
+                      created_at="2026-01-01T00:00:00+00:00", last_login_at=None)
+    for dep in (deps.optional_user, deps.require_user, deps.require_staff, deps.require_admin):
+        app.dependency_overrides[dep] = lambda: TEST_ADMIN
+    yield TEST_ADMIN
+    for dep in (deps.optional_user, deps.require_user, deps.require_staff, deps.require_admin):
+        app.dependency_overrides.pop(dep, None)
 
 
 @pytest.fixture(autouse=True)

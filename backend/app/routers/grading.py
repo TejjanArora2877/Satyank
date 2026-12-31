@@ -5,7 +5,7 @@ import json
 import shutil
 import logging
 from typing import List, Optional
-from fastapi import APIRouter, UploadFile, File, Form, HTTPException, Query, status, Response
+from fastapi import APIRouter, Depends, UploadFile, File, Form, HTTPException, Query, status, Response
 
 logger = logging.getLogger(__name__)
 from backend.app.config import settings
@@ -24,19 +24,22 @@ from backend.app.models import (
     QuestionGradingResult,
     DeleteRecordsBatchRequest
 )
-from backend.app.routers.assessments import _fetch_assessment_by_id
+from backend.app.routers.assessments import _fetch_assessment_by_id, _fetch_visible_assessment
+from backend.app.services.auth.accounts import User
+from backend.app.services.auth.deps import may_change, owner_filter, require_staff
 from backend.app.services.text_extractor import TextExtractor
 from backend.app.services.grading import GradingEngine
 from backend.app.services.batch_manager import BatchManager
 from backend.app.services.grading_records import GradingRecordSaveError
 from backend.app.services.grading_records import save_grading_record as _save_grading_record  # re-exported for tests
 
-router = APIRouter(prefix="/grading", tags=["Grading Engine"])
+router = APIRouter(prefix="/grading", tags=["Grading Engine"], dependencies=[Depends(require_staff)])
 
-def _save_or_raise(res: GradingResponse, student_text: str, sub_type: str, sub_filename: Optional[str] = None):
+def _save_or_raise(res: GradingResponse, student_text: str, sub_type: str, sub_filename: Optional[str] = None,
+                   owner_id: Optional[str] = None):
     """Saves the record; a grade that cannot be saved is reported as an error instead of being returned unsaved."""
     try:
-        _save_grading_record(res, student_text, sub_type, sub_filename)
+        _save_grading_record(res, student_text, sub_type, sub_filename, owner_id=owner_id)
     except GradingRecordSaveError:
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
@@ -61,10 +64,29 @@ _SUMMARY_COLUMNS = """
 _NEWEST_FIRST = " ORDER BY g.created_at DESC, g.rowid DESC"
 
 
-def _records_filter(assessment_id: Optional[str]):
+def _records_filter(assessment_id: Optional[str], user: Optional[User] = None):
+    """WHERE clause for the records `user` may see (all of them without a user)."""
+    conditions, params = [], []
+    if user is not None:
+        where, owner_params = owner_filter(user, "g.owner_id")
+        conditions.append(where)
+        params += owner_params
     if assessment_id:
-        return " WHERE g.assessment_id = ?", [assessment_id]
-    return "", []
+        conditions.append("g.assessment_id = ?")
+        params.append(assessment_id)
+    return (" WHERE " + " AND ".join(conditions) if conditions else ""), params
+
+
+def _visible_batch(batch_id: str, user: User):
+    job = BatchManager.get_batch(batch_id)
+    if job is not None:
+        with get_db() as conn:
+            row = conn.execute("SELECT owner_id FROM batch_jobs WHERE batch_id = ?", (batch_id,)).fetchone()
+        if row is None or not may_change(user, row["owner_id"]):
+            job = None
+    if not job:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Batch job '{batch_id}' not found.")
+    return job
 
 
 @router.get("/records", response_model=List[GradingResponse])
@@ -73,6 +95,7 @@ def get_grading_records(
     assessment_id: Optional[str] = None,
     limit: Optional[int] = Query(None, ge=1, le=500),
     offset: int = Query(0, ge=0),
+    user: User = Depends(require_staff),
 ):
     """
     Returns full historical grading records stored in SQLite, optionally filtered by
@@ -80,7 +103,7 @@ def get_grading_records(
     one page, and the X-Total-Count header gives the number of matching records.
     For a lightweight list, use GET /grading/records/summary.
     """
-    where, params = _records_filter(assessment_id)
+    where, params = _records_filter(assessment_id, user)
     query = f"SELECT {_FULL_RECORD_COLUMNS} FROM grading_records g LEFT JOIN assessments a ON g.assessment_id = a.id{where}{_NEWEST_FIRST}"
     page_params = list(params)
     if limit is not None:
@@ -100,12 +123,13 @@ def get_grading_record_summaries(
     assessment_id: Optional[str] = None,
     limit: int = Query(25, ge=1, le=200),
     offset: int = Query(0, ge=0),
+    user: User = Depends(require_staff),
 ):
     """
     One page of the grading history for list views: scores and metadata only, most
     recent first, with the total number of matching records.
     """
-    where, params = _records_filter(assessment_id)
+    where, params = _records_filter(assessment_id, user)
     with get_db() as conn:
         total = conn.execute(f"SELECT COUNT(*) FROM grading_records g{where}", tuple(params)).fetchone()[0]
         rows = conn.execute(
@@ -132,13 +156,14 @@ def get_grading_record_summaries(
 
 
 @router.get("/records/{record_id}", response_model=GradingResponse)
-def get_grading_record(record_id: str):
+def get_grading_record(record_id: str, user: User = Depends(require_staff)):
     """One full grading record: breakdown, citations, provenance and student text."""
+    where, params = owner_filter(user, "g.owner_id")
     with get_db() as conn:
         row = conn.execute(
             f"SELECT {_FULL_RECORD_COLUMNS} FROM grading_records g "
-            "LEFT JOIN assessments a ON g.assessment_id = a.id WHERE g.id = ?",
-            (record_id,),
+            f"LEFT JOIN assessments a ON g.assessment_id = a.id WHERE g.id = ? AND {where}",
+            (record_id, *params),
         ).fetchone()
     if not row:
         raise HTTPException(status_code=404, detail="Grading record not found.")
@@ -197,13 +222,14 @@ def _row_to_grading_response(row) -> GradingResponse:
 
 
 @router.delete("/records/{record_id}")
-def delete_grading_record(record_id: str):
+def delete_grading_record(record_id: str, user: User = Depends(require_staff)):
     """
     Deletes an individual grading record from SQLite by record_id.
     """
+    where, params = owner_filter(user)
     with get_db() as conn:
         cursor = conn.cursor()
-        cursor.execute("SELECT id FROM grading_records WHERE id = ?", (record_id,))
+        cursor.execute(f"SELECT id FROM grading_records WHERE id = ? AND {where}", (record_id, *params))
         row = cursor.fetchone()
         if not row:
             raise HTTPException(
@@ -214,22 +240,23 @@ def delete_grading_record(record_id: str):
     return {"status": "deleted", "id": record_id}
 
 @router.delete("/records")
-def delete_grading_records(assessment_id: Optional[str] = None):
+def delete_grading_records(assessment_id: Optional[str] = None, user: User = Depends(require_staff)):
     """
     Deletes grading records from SQLite, optionally filtered by assessment_id.
-    If assessment_id is omitted, deletes all grading records.
+    If assessment_id is omitted, deletes all grading records (a teacher's: those they may see).
     """
+    where, params = owner_filter(user)
     with get_db() as conn:
         cursor = conn.cursor()
         if assessment_id:
-            cursor.execute("DELETE FROM grading_records WHERE assessment_id = ?", (assessment_id,))
+            cursor.execute(f"DELETE FROM grading_records WHERE assessment_id = ? AND {where}", (assessment_id, *params))
         else:
-            cursor.execute("DELETE FROM grading_records")
+            cursor.execute(f"DELETE FROM grading_records WHERE {where}", params)
         deleted_count = cursor.rowcount
     return {"status": "deleted", "deleted_count": deleted_count}
 
 @router.post("/records/delete-batch")
-def delete_grading_records_batch(payload: DeleteRecordsBatchRequest):
+def delete_grading_records_batch(payload: DeleteRecordsBatchRequest, user: User = Depends(require_staff)):
     """
     Deletes a list of grading records from SQLite by their IDs.
     """
@@ -240,14 +267,16 @@ def delete_grading_records_batch(payload: DeleteRecordsBatchRequest):
         )
 
     placeholders = ",".join("?" for _ in payload.record_ids)
+    where, params = owner_filter(user)
     with get_db() as conn:
         cursor = conn.cursor()
-        cursor.execute(f"DELETE FROM grading_records WHERE id IN ({placeholders})", tuple(payload.record_ids))
+        cursor.execute(f"DELETE FROM grading_records WHERE id IN ({placeholders}) AND {where}",
+                       (*payload.record_ids, *params))
         deleted_count = cursor.rowcount
     return {"status": "deleted", "deleted_count": deleted_count}
 
 @router.post("/grade-text", response_model=GradingResponse)
-def grade_text(payload: GradeTextRequest):
+def grade_text(payload: GradeTextRequest, user: User = Depends(require_staff)):
     if not payload.assessment_id:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="assessment_id is required.")
 
@@ -258,7 +287,7 @@ def grade_text(payload: GradeTextRequest):
             detail="Student answer text cannot be empty or whitespace only."
         )
 
-    assessment = _fetch_assessment_by_id(payload.assessment_id)
+    assessment = _fetch_visible_assessment(payload.assessment_id, user)
     student_text = payload.student_text.strip()
 
     grading_response = GradingEngine.grade_submission(
@@ -268,19 +297,20 @@ def grade_text(payload: GradeTextRequest):
         feedback_mode=payload.feedback_mode
     )
 
-    _save_or_raise(grading_response, student_text, sub_type="text")
+    _save_or_raise(grading_response, student_text, sub_type="text", owner_id=user.id)
     return grading_response
 
 @router.post("/grade-file", response_model=GradingResponse)
 def grade_file(
     assessment_id: str = Form(...),
     file: UploadFile = File(...),
-    feedback_mode: Optional[str] = Form(None)
+    feedback_mode: Optional[str] = Form(None),
+    user: User = Depends(require_staff),
 ):
     if not assessment_id:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="assessment_id is required.")
 
-    assessment = _fetch_assessment_by_id(assessment_id)
+    assessment = _fetch_visible_assessment(assessment_id, user)
 
     filename = os.path.basename(file.filename or "student_submission")
     temp_path = str(settings.UPLOADS_DIR / f"temp_sub_{uuid.uuid4()}_{filename}")
@@ -322,14 +352,15 @@ def grade_file(
         feedback_mode=feedback_mode
     )
 
-    _save_or_raise(grading_response, student_text, sub_type="file", sub_filename=filename)
+    _save_or_raise(grading_response, student_text, sub_type="file", sub_filename=filename, owner_id=user.id)
     return grading_response
 
 @router.post("/batch-zip", response_model=BatchJobResponse, status_code=status.HTTP_202_ACCEPTED)
 def grade_batch_zip(
     assessment_id: str = Form(...),
     file: UploadFile = File(...),
-    feedback_mode: Optional[str] = Form(None)
+    feedback_mode: Optional[str] = Form(None),
+    user: User = Depends(require_staff),
 ):
     """
     Accepts a ZIP archive containing student answer files (.pdf, .docx, .txt),
@@ -338,7 +369,7 @@ def grade_batch_zip(
     if not assessment_id:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="assessment_id is required.")
 
-    assessment = _fetch_assessment_by_id(assessment_id)
+    assessment = _fetch_visible_assessment(assessment_id, user)
 
     filename = file.filename or ""
     if not filename.lower().endswith(".zip"):
@@ -372,29 +403,26 @@ def grade_batch_zip(
         assessment=assessment,
         extracted_files=extracted_files,
         temp_dir=temp_extract_dir,
-        feedback_mode=feedback_mode
+        feedback_mode=feedback_mode,
+        owner_id=user.id
     )
     return batch_job
 
 @router.get("/batches", response_model=BatchJobListResponse)
-def list_batches(limit: int = 20):
+def list_batches(limit: int = 20, user: User = Depends(require_staff)):
     """Most recent batch jobs first (without per-file results), so the UI can find an unfinished batch again."""
-    return BatchJobListResponse(batches=BatchManager.list_batches(limit=max(1, min(limit, 100))))
+    return BatchJobListResponse(batches=BatchManager.list_batches(limit=max(1, min(limit, 100)),
+                                                                  owner_filter=owner_filter(user)))
 
 @router.get("/batch/{batch_id}", response_model=BatchJobResponse)
-def get_batch_status(batch_id: str):
+def get_batch_status(batch_id: str, user: User = Depends(require_staff)):
     """Returns live status, progress counters, and per-file results for a batch grading job."""
-    job = BatchManager.get_batch(batch_id)
-    if not job:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Batch job '{batch_id}' not found.")
-    return job
+    return _visible_batch(batch_id, user)
 
 @router.get("/batch/{batch_id}/csv")
-def export_batch_csv(batch_id: str):
+def export_batch_csv(batch_id: str, user: User = Depends(require_staff)):
     """Generates and downloads a CSV summary report of batch grading results."""
-    job = BatchManager.get_batch(batch_id)
-    if not job:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Batch job '{batch_id}' not found.")
+    job = _visible_batch(batch_id, user)
 
     assessment = _fetch_assessment_by_id(job.assessment_id)
     csv_content = BatchManager.generate_csv_report(batch_id, assessment)

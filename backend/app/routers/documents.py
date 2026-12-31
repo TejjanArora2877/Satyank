@@ -3,7 +3,7 @@ import uuid
 import logging
 from datetime import datetime, timezone
 from typing import Optional
-from fastapi import APIRouter, UploadFile, File, Form, HTTPException, status
+from fastapi import APIRouter, Depends, UploadFile, File, Form, HTTPException, status
 from backend.app.config import settings
 from backend.app.errors import UserFacingError, public_error_message
 from backend.app.uploads import save_upload_limited, mb_to_bytes
@@ -13,10 +13,13 @@ from backend.app.services.document_indexer import INDEX_LOCK, build_index, write
 from backend.app.services.vector_store import VectorStore
 from backend.app.services.bm25_index import BM25Service
 from backend.app.services.retriever import HybridRetriever
+from backend.app.services.auth.accounts import User
+from backend.app.services.auth.deps import may_change, require_staff
 
 logger = logging.getLogger(__name__)
 
-router = APIRouter(prefix="/documents", tags=["Reference Materials"])
+# A shared library: every teacher reads every document; only its owner or an admin deletes it
+router = APIRouter(prefix="/documents", tags=["Reference Materials"], dependencies=[Depends(require_staff)])
 
 
 def _remove_file(file_path: Optional[str]):
@@ -32,7 +35,8 @@ def _remove_file(file_path: Optional[str]):
 def upload_document(
     file: UploadFile = File(...),
     title: str = Form(...),
-    doc_type: str = Form(...)
+    doc_type: str = Form(...),
+    user: User = Depends(require_staff),
 ):
     if not title or not title.strip():
         raise HTTPException(status_code=400, detail="Document title cannot be empty.")
@@ -71,9 +75,10 @@ def upload_document(
         conn.execute("""
             INSERT INTO documents (
                 id, title, doc_type, filename, file_path, file_size,
-                total_pages, total_chunks, status, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        """, (doc_id, title.strip(), doc_type.strip(), clean_filename, file_path, file_size, None, 0, "processing", now_iso))
+                total_pages, total_chunks, status, created_at, owner_id
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """, (doc_id, title.strip(), doc_type.strip(), clean_filename, file_path, file_size, None, 0, "processing",
+              now_iso, user.id))
 
     # Process and index document
     try:
@@ -176,19 +181,21 @@ def get_document_status(doc_id: str):
         )
 
 @router.delete("/{doc_id}", status_code=status.HTTP_200_OK)
-def delete_document(doc_id: str):
+def delete_document(doc_id: str, user: User = Depends(require_staff)):
     # Held so a re-index of this document cannot write its chunks back after the delete
     with INDEX_LOCK:
-        return _delete_document(doc_id)
+        return _delete_document(doc_id, user)
 
 
-def _delete_document(doc_id: str):
+def _delete_document(doc_id: str, user: Optional[User] = None):
     with get_db() as conn:
         cursor = conn.cursor()
         cursor.execute("SELECT * FROM documents WHERE id = ?", (doc_id,))
         doc = cursor.fetchone()
     if not doc:
         raise HTTPException(status_code=404, detail="Document not found.")
+    if user is not None and not may_change(user, doc["owner_id"]):
+        raise HTTPException(status_code=403, detail="Only the teacher who added this document, or an admin, can delete it.")
 
     file_path = doc["file_path"]
 

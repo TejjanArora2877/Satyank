@@ -7,7 +7,7 @@ import html
 import logging
 from typing import Literal, Optional
 
-from fastapi import APIRouter, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, status
 from fastapi.responses import HTMLResponse
 
 from backend.app.errors import UserFacingError, public_error_message
@@ -25,12 +25,18 @@ from backend.app.models import (
 )
 from backend.app.routers.assessments import _fetch_assessment_by_id
 from backend.app.services import school_import
+from backend.app.services.auth.accounts import User
+from backend.app.services.auth.deps import require_admin
 from backend.app.services.connectors import CONNECTORS, get_connector
 from backend.app.services.connectors.base import SignInRequired
 
 logger = logging.getLogger(__name__)
 
-router = APIRouter(prefix="/connections", tags=["School connections"])
+# One school account per installation, so only admins (in Individual mode, the owner) use it
+router = APIRouter(prefix="/connections", tags=["School connections"], dependencies=[Depends(require_admin)])
+# The provider sends the system browser here after sign-in: no Satyank session, guarded by
+# the PKCE state instead
+callback_router = APIRouter(prefix="/connections", tags=["School connections"])
 
 Provider = Literal["classroom", "teams"]
 
@@ -97,7 +103,7 @@ h1{{font-size:19px;margin:0 0 8px;color:{color}}}p{{margin:0 0 8px;line-height:1
     return HTMLResponse(body, status_code=200 if ok else 400)
 
 
-@router.get("/{provider}/callback", response_class=HTMLResponse, include_in_schema=False)
+@callback_router.get("/{provider}/callback", response_class=HTMLResponse, include_in_schema=False)
 def sign_in_callback(
     provider: Provider,
     code: Optional[str] = None,
@@ -155,9 +161,10 @@ def list_assignments(provider: Provider, class_id: str):
 
 
 @router.post("/{provider}/import", response_model=ImportSubmissionsResponse, status_code=status.HTTP_202_ACCEPTED)
-def import_submissions(provider: Provider, body: ImportSubmissionsRequest):
+def import_submissions(provider: Provider, body: ImportSubmissionsRequest, user: User = Depends(require_admin)):
     assessment = _fetch_assessment_by_id(body.assessment_id)  # 404 if it doesn't exist
-    return _run(lambda: school_import.import_submissions(provider, body, assessment), "Importing answers failed")
+    return _run(lambda: school_import.import_submissions(provider, body, assessment, owner_id=user.id),
+                "Importing answers failed")
 
 
 @router.post("/batches/{batch_id}/send-grades", response_model=SendGradesResponse)
