@@ -255,6 +255,58 @@ def check_json_struct(expected: bytes, output: bytes, float_abs: float = 1e-6, f
     return CheckResult.ok() if problem is None else CheckResult.wrong(problem[0].upper() + problem[1:] + ".")
 
 
+def _sql_cell_equal(e: Any, o: Any, opts: Dict[str, Any]) -> bool:
+    if e is None or o is None:
+        return e is None and o is None
+    if isinstance(e, (int, float)) and isinstance(o, (int, float)) and not isinstance(e, bool) and not isinstance(o, bool):
+        if isinstance(e, int) and isinstance(o, int):
+            return e == o
+        return numbers_match(float(e), float(o), opts["float_abs"], opts["float_rel"])
+    return type(e) is type(o) and e == o
+
+
+def _sql_row_key(row: List[Any]) -> str:
+    # Sorting key for unordered comparison: floats rounded so tiny differences sort together
+    return json.dumps([round(v, 6) if isinstance(v, float) else v for v in row], ensure_ascii=False,
+                      allow_nan=True, sort_keys=True, default=str)
+
+
+def check_sql_resultset(expected: bytes, output: bytes, ordered: bool = False, check_names: bool = False,
+                        float_abs: float = 1e-6, float_rel: float = 1e-6, **_) -> CheckResult:
+    """Compares query results ({"columns": [...], "rows": [[...]]}): the same number of columns
+    (and the same names, case ignored, if check_names), the same rows, in order if ordered."""
+    try:
+        e = _json_load(expected)
+    except (ValueError, UnicodeDecodeError) as exc:
+        raise ValueError(f"The expected result is not valid JSON: {exc}") from exc
+    if not isinstance(e, dict) or "rows" not in e:
+        raise ValueError("The expected result has no rows.")
+    try:
+        o = _json_load(output)
+    except (ValueError, UnicodeDecodeError):
+        return CheckResult.wrong("The query's result could not be read.")
+    if not isinstance(o, dict) or not isinstance(o.get("rows"), list):
+        return CheckResult.wrong("The query returned no rows (the last statement must be a query, such as SELECT).")
+    e_cols, o_cols = e.get("columns") or [], o.get("columns") or []
+    if len(e_cols) != len(o_cols):
+        return CheckResult.wrong(f"Expected {len(e_cols)} column(s), got {len(o_cols)}.")
+    if check_names:
+        for i, (a, b) in enumerate(zip(e_cols, o_cols)):
+            if str(a).lower() != str(b).lower():
+                return CheckResult.wrong(f"Column {i + 1}: expected the name {a!r}, got {b!r}.")
+    e_rows, o_rows = e["rows"], o["rows"]
+    if len(e_rows) != len(o_rows):
+        return CheckResult.wrong(f"Expected {len(e_rows)} row(s), got {len(o_rows)}.")
+    if not ordered:
+        e_rows, o_rows = sorted(e_rows, key=_sql_row_key), sorted(o_rows, key=_sql_row_key)
+    opts = {"float_abs": float_abs, "float_rel": float_rel}
+    for i, (er, orow) in enumerate(zip(e_rows, o_rows)):
+        if len(er) != len(orow) or not all(_sql_cell_equal(a, b, opts) for a, b in zip(er, orow)):
+            where = f"Row {i + 1}" if ordered else "A row"
+            return CheckResult.wrong(f"{where}: expected {_describe(er)}, got {_describe(orow)}.")
+    return CheckResult.ok()
+
+
 # ─── Registry ────────────────────────────────────────────────────────────────
 
 CHECKERS: Dict[str, Callable[..., CheckResult]] = {
@@ -266,11 +318,13 @@ CHECKERS: Dict[str, Callable[..., CheckResult]] = {
     "unordered_lines": check_unordered_lines,
     "unordered_tokens": check_unordered_tokens,
     "json_struct": check_json_struct,
+    "sql_resultset": check_sql_resultset,
 }
 
 OPTIONS = {
     "float": {"abs_tol": float, "rel_tol": float},
     "json_struct": {"float_abs": float, "float_rel": float, "unordered": bool},
+    "sql_resultset": {"ordered": bool, "check_names": bool, "float_abs": float, "float_rel": float},
 }
 
 

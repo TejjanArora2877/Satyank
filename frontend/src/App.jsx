@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback, useRef } from 'react';
+import React, { Suspense, lazy, useState, useEffect, useCallback, useRef } from 'react';
 import { HashRouter, Navigate, useLocation, useNavigate } from 'react-router-dom';
 import Sidebar, { TopBar } from './components/Sidebar';
 import ReferenceMaterials from './components/ReferenceMaterials';
@@ -12,6 +12,12 @@ import { SignedOutRoutes, StartupScreen, useLeaveAuthPages } from './auth/SignIn
 import AccountPage from './account/AccountPage';
 import PeoplePage from './admin/PeoplePage';
 import StudentShell from './student/StudentShell';
+import { LoadingRow } from './components/ui';
+
+// The code pages bring the editor, Markdown and maths: loaded when first opened
+const ProblemsPage = lazy(() => import('./coding/ProblemsPage'));
+const PlaygroundPage = lazy(() => import('./coding/PlaygroundPage'));
+const CodeGradingPage = lazy(() => import('./coding/CodeGradingPage'));
 
 const HEALTH_POLL_MS = 30000;
 const HEALTH_TIMEOUT_MS = 10000;
@@ -36,7 +42,7 @@ function useSidebarCollapsed() {
 
 // Each section has its own address (#/materials, #/people, ...). Hash addresses, because
 // the API also answers at unprefixed paths such as /assessments.
-const STAFF_SECTIONS = ['materials', 'assessments', 'grade', 'results', 'school', 'account'];
+const STAFF_SECTIONS = ['materials', 'assessments', 'problems', 'playground', 'grade', 'results', 'code', 'school', 'account'];
 const ADMIN_SECTIONS = ['people'];
 
 export default function App() {
@@ -229,6 +235,13 @@ function StaffShell() {
             }}
             onGoTo={setActiveSection}
           />
+        )}
+        {['problems', 'playground', 'code'].includes(activeSection) && (
+          <Suspense fallback={<LoadingRow>Loading…</LoadingRow>}>
+            {activeSection === 'problems' && <ProblemsPage />}
+            {activeSection === 'playground' && <PlaygroundPage />}
+            {activeSection === 'code' && <CodeGradingPage />}
+          </Suspense>
         )}
         {activeSection === 'school' && <SchoolConnections />}
         {activeSection === 'people' && <PeoplePage />}

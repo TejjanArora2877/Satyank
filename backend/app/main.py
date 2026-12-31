@@ -29,7 +29,20 @@ async def lifespan(app: FastAPI):
     BatchManager.resume_unfinished_batches()
     # Re-index documents an older text extraction indexed (waits for running batches)
     start_background_reindex()
+    # The code judge: keep calibrations, re-queue jobs a restart interrupted, resume the queue
+    _start_code_judge()
     yield
+    from backend.app.services.coding.queue import service as judge_service
+    judge_service.stop()
+
+
+def _start_code_judge():
+    from backend.app.services.coding import calibration_store, submissions, validation  # noqa: F401 - registers job handlers
+    from backend.app.services.coding.queue import service as judge_service
+
+    calibration_store.install()
+    judge_service.recover()
+    judge_service.start_if_needed()
 
 app = FastAPI(
     title="Satyank: An Explainable RAG-based Grading System",
@@ -79,12 +92,14 @@ app.add_middleware(SecurityHeadersMiddleware, index_html=FRONTEND_DIST / "index.
 app.add_middleware(HostGuardMiddleware)
 
 from backend.app.routers import health, documents, assessments, grading, connections, auth, admin
+from backend.app.routers import coding, coding_assessments
 # Every router is served under /api (what the frontend calls) and, for existing scripts
 # and tests, also without the prefix. The school sign-in callback is reached without
 # the prefix: http://127.0.0.1:<port>/connections/<provider>/callback
 # Each router guards its own routes (see services/auth/deps.py); health, auth and the
 # school sign-in callback are the only ones open without signing in.
 for _router in (health.router, auth.router, admin.router, documents.router, assessments.router, grading.router,
+                coding.router, coding_assessments.router,
                 connections.callback_router, connections.router):
     app.include_router(_router)
     app.include_router(_router, prefix="/api")

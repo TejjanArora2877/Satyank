@@ -1,7 +1,7 @@
 // Same-origin '/api' by default: the Vite dev server (and `vite preview`) proxies it to the
 // backend, so no CORS is involved. Set VITE_API_BASE to reach a backend elsewhere,
 // e.g. VITE_API_BASE=http://127.0.0.1:8000/api
-const API_BASE = (import.meta.env.VITE_API_BASE || '/api').replace(/\/+$/, '');
+export const API_BASE = (import.meta.env.VITE_API_BASE || '/api').replace(/\/+$/, '');
 
 // True for a request cancelled through an AbortController (component unmounted, filter changed, ...)
 export function isAbortError(err) {
@@ -14,7 +14,7 @@ export const SIGNED_OUT_EVENT = 'satyank-signed-out';
 
 // Every call sends the session cookie, and unsafe methods carry the header the backend's
 // CSRF check asks for (a cross-site form can't set it).
-async function apiFetch(url, options = {}) {
+export async function apiFetch(url, options = {}) {
   const method = (options.method || 'GET').toUpperCase();
   const headers = new Headers(options.headers || {});
   if (method !== 'GET' && method !== 'HEAD') headers.set('X-Satyank-Request', '1');
@@ -25,7 +25,7 @@ async function apiFetch(url, options = {}) {
   return res;
 }
 
-function postJson(path, body, method = 'POST') {
+export function postJson(path, body, method = 'POST') {
   return apiFetch(`${API_BASE}${path}`, {
     method,
     headers: { 'Content-Type': 'application/json' },
@@ -33,7 +33,7 @@ function postJson(path, body, method = 'POST') {
   }).then(handleResponse);
 }
 
-async function handleResponse(response) {
+export async function handleResponse(response) {
   if (!response.ok) {
     let errorDetail = `HTTP Error ${response.status}: ${response.statusText}`;
     try {

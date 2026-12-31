@@ -438,6 +438,236 @@ def _m0007_ownership(conn: sqlite3.Connection):
         conn.execute(f"CREATE INDEX idx_{table}_owner ON {table}(owner_id);")
 
 
+# ---------------------------------------------------------------------------
+# Migration 8: the Code module (problems, tests, judging, code assessments)
+# ---------------------------------------------------------------------------
+
+def _m0008_coding(conn: sqlite3.Connection):
+    # Problem statements, settings and the list of tests. The test files themselves live
+    # under CODE_WORK_DIR/problems/<problem id>/tests/, named by the test's id.
+    conn.execute("""
+        CREATE TABLE code_problems (
+            id TEXT PRIMARY KEY,
+            owner_id TEXT,
+            title TEXT NOT NULL,
+            statement TEXT NOT NULL DEFAULT '',
+            difficulty TEXT NOT NULL DEFAULT '',
+            tags TEXT NOT NULL DEFAULT '[]',
+            kind TEXT NOT NULL DEFAULT 'stdio',
+            time_limit_ms INTEGER NOT NULL,
+            memory_mb INTEGER NOT NULL,
+            output_limit_mb REAL NOT NULL,
+            input_file TEXT,
+            output_file TEXT,
+            checker TEXT NOT NULL,
+            validator TEXT,
+            languages TEXT NOT NULL DEFAULT '[]',
+            time_factors TEXT NOT NULL DEFAULT '{}',
+            starter TEXT NOT NULL DEFAULT '{}',
+            signature TEXT,
+            version INTEGER NOT NULL DEFAULT 1,
+            status TEXT NOT NULL DEFAULT 'draft',
+            validation TEXT,
+            validated_version INTEGER,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+    """)
+    conn.execute("CREATE INDEX idx_code_problems_owner ON code_problems(owner_id);")
+    conn.execute("""
+        CREATE TABLE code_test_groups (
+            id TEXT PRIMARY KEY,
+            problem_id TEXT NOT NULL REFERENCES code_problems(id) ON DELETE CASCADE,
+            name TEXT NOT NULL,
+            position INTEGER NOT NULL,
+            points REAL NOT NULL,
+            scoring TEXT NOT NULL DEFAULT 'proportional',
+            is_sample INTEGER NOT NULL DEFAULT 0,
+            UNIQUE (problem_id, name)
+        );
+    """)
+    conn.execute("""
+        CREATE TABLE code_tests (
+            id TEXT PRIMARY KEY,
+            problem_id TEXT NOT NULL REFERENCES code_problems(id) ON DELETE CASCADE,
+            group_id TEXT NOT NULL REFERENCES code_test_groups(id) ON DELETE CASCADE,
+            position INTEGER NOT NULL,
+            name TEXT NOT NULL,
+            input_size INTEGER NOT NULL,
+            input_sha256 TEXT NOT NULL,
+            answer_size INTEGER,
+            answer_sha256 TEXT,
+            created_at TEXT NOT NULL,
+            UNIQUE (problem_id, name)
+        );
+    """)
+    conn.execute("CREATE INDEX idx_code_tests_problem ON code_tests(problem_id, position);")
+    conn.execute("""
+        CREATE TABLE code_solutions (
+            id TEXT PRIMARY KEY,
+            problem_id TEXT NOT NULL REFERENCES code_problems(id) ON DELETE CASCADE,
+            name TEXT NOT NULL,
+            language TEXT NOT NULL,
+            source TEXT NOT NULL,
+            expected TEXT NOT NULL,
+            is_main INTEGER NOT NULL DEFAULT 0,
+            created_at TEXT NOT NULL
+        );
+    """)
+    conn.execute("""
+        CREATE TABLE code_assessments (
+            id TEXT PRIMARY KEY,
+            owner_id TEXT,
+            title TEXT NOT NULL,
+            description TEXT NOT NULL DEFAULT '',
+            score_rule TEXT NOT NULL DEFAULT 'best',
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+    """)
+    conn.execute("CREATE INDEX idx_code_assessments_owner ON code_assessments(owner_id);")
+    conn.execute("""
+        CREATE TABLE code_assessment_problems (
+            assessment_id TEXT NOT NULL REFERENCES code_assessments(id) ON DELETE CASCADE,
+            problem_id TEXT NOT NULL REFERENCES code_problems(id),
+            key TEXT NOT NULL,
+            position INTEGER NOT NULL,
+            points REAL NOT NULL,
+            PRIMARY KEY (assessment_id, problem_id),
+            UNIQUE (assessment_id, key)
+        );
+    """)
+    conn.execute("""
+        CREATE TABLE code_batches (
+            id TEXT PRIMARY KEY,
+            owner_id TEXT,
+            assessment_id TEXT NOT NULL REFERENCES code_assessments(id) ON DELETE CASCADE,
+            source TEXT NOT NULL DEFAULT 'upload',
+            external_assignment TEXT,
+            grades_sent_at TEXT,
+            created_at TEXT NOT NULL
+        );
+    """)
+    conn.execute("""
+        CREATE TABLE code_submissions (
+            id TEXT PRIMARY KEY,
+            owner_id TEXT,
+            user_id TEXT,
+            kind TEXT NOT NULL,
+            problem_id TEXT REFERENCES code_problems(id) ON DELETE CASCADE,
+            assessment_id TEXT REFERENCES code_assessments(id) ON DELETE CASCADE,
+            batch_id TEXT REFERENCES code_batches(id) ON DELETE SET NULL,
+            student_key TEXT,
+            student_name TEXT,
+            language TEXT NOT NULL,
+            source TEXT NOT NULL,
+            source_sha256 TEXT NOT NULL,
+            filename TEXT,
+            stdin TEXT,
+            created_at TEXT NOT NULL
+        );
+    """)
+    conn.execute("CREATE INDEX idx_code_submissions_assessment ON code_submissions(assessment_id, student_key);")
+    conn.execute("CREATE INDEX idx_code_submissions_problem ON code_submissions(problem_id, kind);")
+    conn.execute("CREATE INDEX idx_code_submissions_batch ON code_submissions(batch_id);")
+    conn.execute("CREATE INDEX idx_code_submissions_owner ON code_submissions(owner_id, kind, created_at);")
+    conn.execute("""
+        CREATE TABLE code_judgments (
+            id TEXT PRIMARY KEY,
+            submission_id TEXT NOT NULL REFERENCES code_submissions(id) ON DELETE CASCADE,
+            is_current INTEGER NOT NULL DEFAULT 0,
+            reason TEXT NOT NULL DEFAULT 'submit',
+            status TEXT NOT NULL DEFAULT 'queued',
+            verdict TEXT,
+            score REAL,
+            max_score REAL,
+            compile_output TEXT,
+            message TEXT,
+            problem_version INTEGER,
+            tests_sha256 TEXT,
+            provenance TEXT,
+            created_at TEXT NOT NULL,
+            finished_at TEXT
+        );
+    """)
+    conn.execute("CREATE INDEX idx_code_judgments_submission ON code_judgments(submission_id, is_current);")
+    conn.execute("""
+        CREATE TABLE code_test_results (
+            judgment_id TEXT NOT NULL REFERENCES code_judgments(id) ON DELETE CASCADE,
+            position INTEGER NOT NULL,
+            test_id TEXT,
+            name TEXT NOT NULL,
+            group_name TEXT NOT NULL,
+            is_sample INTEGER NOT NULL DEFAULT 0,
+            verdict TEXT NOT NULL,
+            score REAL NOT NULL DEFAULT 0,
+            cpu_ms INTEGER, wall_ms INTEGER, memory_kb INTEGER, exit_code INTEGER,
+            message TEXT, stdout TEXT, stderr TEXT, runs INTEGER,
+            PRIMARY KEY (judgment_id, position)
+        );
+    """)
+    # The judge's work queue: judging, validating a problem, generating its answers
+    conn.execute("""
+        CREATE TABLE code_jobs (
+            id TEXT PRIMARY KEY,
+            kind TEXT NOT NULL,
+            ref_id TEXT NOT NULL,
+            priority INTEGER NOT NULL,
+            status TEXT NOT NULL DEFAULT 'queued',
+            attempts INTEGER NOT NULL DEFAULT 0,
+            owner_id TEXT,
+            worker INTEGER,
+            error TEXT,
+            created_at TEXT NOT NULL,
+            started_at TEXT,
+            finished_at TEXT
+        );
+    """)
+    conn.execute("CREATE INDEX idx_code_jobs_queue ON code_jobs(status, priority, created_at);")
+    conn.execute("CREATE INDEX idx_code_jobs_ref ON code_jobs(ref_id);")
+    conn.execute("""
+        CREATE TABLE code_batch_items (
+            id TEXT PRIMARY KEY,
+            batch_id TEXT NOT NULL REFERENCES code_batches(id) ON DELETE CASCADE,
+            position INTEGER NOT NULL,
+            filename TEXT NOT NULL,
+            student_key TEXT,
+            student_name TEXT,
+            problem_id TEXT,
+            language TEXT,
+            submission_id TEXT REFERENCES code_submissions(id) ON DELETE SET NULL,
+            status TEXT NOT NULL,
+            message TEXT,
+            source TEXT,
+            external_ref TEXT
+        );
+    """)
+    conn.execute("CREATE INDEX idx_code_batch_items_batch ON code_batch_items(batch_id, position);")
+    conn.execute("""
+        CREATE TABLE code_adjustments (
+            id TEXT PRIMARY KEY,
+            assessment_id TEXT NOT NULL REFERENCES code_assessments(id) ON DELETE CASCADE,
+            student_key TEXT NOT NULL,
+            problem_id TEXT NOT NULL,
+            delta REAL NOT NULL,
+            reason TEXT NOT NULL,
+            actor_id TEXT,
+            created_at TEXT NOT NULL
+        );
+    """)
+    conn.execute("CREATE INDEX idx_code_adjustments_cell ON code_adjustments(assessment_id, student_key, problem_id);")
+    # Start-up CPU time of an empty program per language, toolchain and computer
+    conn.execute("""
+        CREATE TABLE code_calibrations (
+            key TEXT PRIMARY KEY,
+            startup_cpu_ms INTEGER NOT NULL,
+            startup_memory_kb INTEGER NOT NULL,
+            samples TEXT NOT NULL,
+            measured_at TEXT NOT NULL
+        );
+    """)
+
+
 MIGRATIONS: List[Migration] = [
     Migration(1, "baseline schema", _m0001_baseline),
     Migration(2, "BM25 index tables", _m0002_bm25_tables),
@@ -446,6 +676,7 @@ MIGRATIONS: List[Migration] = [
     Migration(5, "school connections", _m0005_school_connections),
     Migration(6, "accounts", _m0006_accounts),
     Migration(7, "ownership", _m0007_ownership),
+    Migration(8, "code module", _m0008_coding),
 ]
 
 

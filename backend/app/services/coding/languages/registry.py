@@ -21,6 +21,7 @@ from .. import toolchains
 
 PROFILES_FILE = Path(__file__).with_name("profiles.toml")
 INCLUDE_DIR = Path(__file__).with_name("include")   # headers copied next to C/C++ sources
+SQL_RUNNER = Path(__file__).parent.parent / "drivers" / "sql_runner.py"
 NATIVE_STACK_BYTES = 256 * 1024 * 1024
 MIN_SYSTEM_GCC = 12
 MIN_APPLE_CLANG = 15
@@ -240,6 +241,9 @@ def source_layout(lang: Language, code: str) -> Tuple[str, Dict[str, str]]:
 def _fill(template: List[str], values: Dict[str, str]) -> List[str]:
     out = []
     for part in template:
+        if part == "{srcs}":
+            out.extend(values["srcs"].split("\0"))
+            continue
         def repl(m):
             key = m.group(1)
             if key.startswith("bin:"):
@@ -258,6 +262,7 @@ def placeholder_values(src: str, memory_mb: int, extra: Optional[Dict[str, str]]
         "exe": EXE,
         "pyexe": ".exe" if OS_KEY == "windows" else "3",
         "src": src,
+        "srcs": src,          # every source file, NUL-separated (one argv part each); compile fills it for multi-file programs
         "mem": str(memory_mb),
         "stack": str(NATIVE_STACK_BYTES),
         "class": "Main",
@@ -348,6 +353,8 @@ def support_files(lang: Language, code: str = "") -> Dict[str, str]:
         files["node-globals.d.ts"] = NODE_GLOBALS_DTS
     if lang.family == "python":
         files["check_syntax.py"] = CHECK_SYNTAX_PY
+    if lang.family == "sql":
+        files["sql_runner.py"] = SQL_RUNNER.read_text(encoding="utf-8")
     if lang.family == "cpp":
         # testlib.h for checkers and validators (MIT, include/testlib.LICENSE)
         if TESTLIB_INCLUDE.search(code):

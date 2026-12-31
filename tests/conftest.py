@@ -203,6 +203,10 @@ def clean_database():
         conn.execute("DELETE FROM assessments")
         conn.execute("DELETE FROM document_chunks")
         conn.execute("DELETE FROM documents")
+        for table in ("code_adjustments", "code_batch_items", "code_test_results", "code_judgments", "code_jobs",
+                      "code_submissions", "code_batches", "code_assessment_problems", "code_assessments",
+                      "code_solutions", "code_tests", "code_test_groups", "code_problems"):
+            conn.execute(f"DELETE FROM {table}")
         conn.execute("DELETE FROM auth_audit")
         conn.execute("DELETE FROM users")  # cascades to sessions, identities and codes
     _clear_vector_store()
@@ -216,6 +220,16 @@ def clean_database():
 # ---------------------------------------------------------------------------
 
 TEST_ADMIN = None
+
+
+@pytest.fixture(autouse=True)
+def no_judge_workers(monkeypatch):
+    """API tests queue code jobs but never judge them in the background (tests/coding runs
+    the judge with a real sandbox)."""
+    from backend.app.services.coding import queue
+
+    monkeypatch.setattr(queue.service, "start", lambda: None)
+    monkeypatch.setattr(queue.service, "wake", lambda: None)
 
 
 @pytest.fixture(autouse=True)

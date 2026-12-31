@@ -31,7 +31,7 @@ import statistics
 import threading
 import time
 import uuid
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import Callable, Dict, List, Optional, Tuple
 
@@ -49,6 +49,7 @@ RERUN_FACTOR = 1.5            # a TLE under 1.5 x the limit is run once more
 CALIBRATION_RUNS = 5
 COMPILE_OUTPUT_BYTES = 64 * 1024
 EXTRA_WRITE_BYTES = 64 * 1024 * 1024
+RESULT_FILE_PREFIX = "satyank_"   # a driver's answer file: the program's own stdout stays visible
 
 VERDICT_TEXT = {
     "AC": "Accepted", "WA": "Wrong answer", "TLE": "Time limit exceeded", "MLE": "Memory limit exceeded",
@@ -94,6 +95,18 @@ class ProblemLimits:
     time_factors: Dict[str, float] = field(default_factory=dict)   # per-language overrides
     input_file: Optional[str] = None     # file I/O problems: read this file instead of stdin
     output_file: Optional[str] = None    # ... and write the answer to this one
+
+
+@dataclass
+class Program:
+    """A program built around the student's code (function and SQL problems): the judge saves
+    `main` as the language's source file and the other files next to it, instead of saving
+    the student's code alone. A syntax check looks at `check_src` (the student's file)."""
+    main: str
+    files: Dict[str, str] = field(default_factory=dict)
+    check_src: Optional[str] = None
+    values: Dict[str, str] = field(default_factory=dict)   # placeholder overrides, e.g. {class}
+    output_file: Optional[str] = None                     # where the program writes its answer
 
 
 # ─── Results ─────────────────────────────────────────────────────────────────
@@ -161,9 +174,9 @@ def decode_source(data: bytes, max_kb: Optional[int] = None) -> str:
 
 # ─── Helpers ─────────────────────────────────────────────────────────────────
 
-def _excerpt(data: bytes, tail: bool = False) -> str:
-    if len(data) > EXCERPT_BYTES:
-        data = data[-EXCERPT_BYTES:] if tail else data[:EXCERPT_BYTES]
+def _excerpt(data: bytes, tail: bool = False, size: int = EXCERPT_BYTES) -> str:
+    if len(data) > size:
+        data = data[-size:] if tail else data[:size]
     return checkers.normalize(data).decode("utf-8", errors="replace")
 
 
@@ -218,16 +231,24 @@ def _cache_key(lang: Language, files: Dict[str, str]) -> str:
     return h.hexdigest()
 
 
-def compile_source(code: str, lang: Language, build: Path, worker: int, memory_mb: int) -> Build:
+def compile_source(code: str, lang: Language, build: Path, worker: int, memory_mb: int,
+                   program: Optional[Program] = None) -> Build:
     """Writes the source into `build` and compiles (or syntax-checks) it in the sandbox."""
     sandbox = get_sandbox()
-    try:
-        filename, extra = registry.source_layout(lang, code)
-    except SourceProblem as exc:
-        return Build(False, build, {}, output=str(exc))
+    if program is None:
+        try:
+            filename, extra = registry.source_layout(lang, code)
+        except SourceProblem as exc:
+            return Build(False, build, {}, output=str(exc))
+        files = {filename: code}
+    else:
+        filename, extra = lang.source, program.values
+        files = {filename: program.main, **program.files}
     values = registry.placeholder_values(filename, memory_mb, extra)
     values["build"] = str(build)
-    files = {filename: code, **registry.support_files(lang, code)}
+    files.update(registry.support_files(lang, "\n".join(files.values())))
+    ext = os.path.splitext(filename)[1]
+    values["srcs"] = "\0".join([filename] + sorted(n for n in files if n != filename and n.endswith(ext) and ext == ".java"))
     for name, text in files.items():
         (build / name).parent.mkdir(parents=True, exist_ok=True)
         (build / name).write_text(text, encoding="utf-8", newline="")
@@ -246,7 +267,8 @@ def compile_source(code: str, lang: Language, build: Path, worker: int, memory_m
     limits = Limits(cpu_ms=timeout_ms, wall_ms=timeout_ms * 2, memory_mb=lang.compile_memory_mb,
                     max_processes=32, max_output_bytes=COMPILE_OUTPUT_BYTES, max_stderr_bytes=COMPILE_OUTPUT_BYTES,
                     max_write_bytes=1024 * 1024 * 1024)
-    argv = _absolute_program(registry.command(lang, step, values))
+    step_values = dict(values, src=program.check_src) if program and program.check_src and step == "check" else values
+    argv = _absolute_program(registry.command(lang, step, step_values))
     started = time.perf_counter()
     rr = sandbox.run(argv, str(build), None, limits, registry.environment(lang),
                      registry.readable_dirs(lang), worker)
@@ -284,6 +306,7 @@ EMPTY_PROGRAMS = {
     "python": "pass\n",
     "javascript": "\n",
     "typescript": "const done: number = 0;\n",
+    "sql": "SELECT 1;\n",
 }
 
 
@@ -297,6 +320,15 @@ class Calibration:
 _calibrations: Dict[Tuple[str, str], Calibration] = {}
 _calibration_lock = threading.Lock()
 
+# Optional persistent store (set at start-up): an object with load(key) -> Calibration | None
+# and save(key, calibration). The key names the language, its toolchain and this computer.
+calibration_store = None
+
+
+def calibration_key(lang: Language) -> str:
+    return json.dumps({"lang": lang.id, "toolchain": registry.toolchain_versions(lang), "host": _host()},
+                      sort_keys=True)
+
 
 def calibrate(lang: Language, worker: int = 0, cpu_core: Optional[int] = None, force: bool = False) -> Calibration:
     """CPU time and memory of an empty program in `lang` on this computer (median of 5 runs)."""
@@ -304,6 +336,16 @@ def calibrate(lang: Language, worker: int = 0, cpu_core: Optional[int] = None, f
     with _calibration_lock:
         if key in _calibrations and not force:
             return _calibrations[key]
+    if calibration_store is not None and not force:
+        try:
+            stored = calibration_store.load(calibration_key(lang))
+        except Exception:  # noqa: BLE001 - a broken store only means measuring again
+            logger.exception("Could not read the stored calibration")
+            stored = None
+        if stored is not None:
+            with _calibration_lock:
+                _calibrations[key] = stored
+            return stored
     sandbox = get_sandbox()
     job = _job_dir(worker)
     try:
@@ -337,6 +379,11 @@ def calibrate(lang: Language, worker: int = 0, cpu_core: Optional[int] = None, f
         shutil.rmtree(job, ignore_errors=True)
     with _calibration_lock:
         _calibrations[key] = result
+    if calibration_store is not None:
+        try:
+            calibration_store.save(calibration_key(lang), result)
+        except Exception:  # noqa: BLE001
+            logger.exception("Could not store the calibration")
     logger.info("Calibrated %s: start-up %d ms CPU, %d KB (samples %s)", lang.id,
                 result.startup_cpu_ms, result.startup_memory_kb, result.samples)
     return result
@@ -375,6 +422,7 @@ MEMORY_ERRORS = {
     "typescript": ("JavaScript heap out of memory", "Allocation failed - "),
     "cpp": ("std::bad_alloc",),
     "c": (),
+    "sql": ("MemoryError", "SQL error: out of memory"),
 }
 
 
@@ -398,6 +446,8 @@ def _crash_message(lang: Language, rr: RunResult) -> str:
             if re.match(r"^(\w*Error|Error)\b", line):
                 detail = line
                 break
+    elif lang.family == "sql":
+        detail = next((line for line in lines if line.startswith("SQL error")), "")
     if "StackOverflowError" in stderr or "RecursionError" in stderr or "Maximum call stack size exceeded" in stderr:
         reason = "Stack overflow (recursion too deep)"
     else:
@@ -445,6 +495,8 @@ class _Context:
     work: Path
     worker: int
     cpu_core: Optional[int]
+    excerpt_bytes: int = EXCERPT_BYTES
+    keep_outputs: Optional[Path] = None
 
 
 def _run_once(ctx: _Context, test: TestCase, index: int, attempt: int) -> Tuple[RunResult, Path]:
@@ -516,8 +568,8 @@ def run_test(ctx: _Context, test: TestCase, index: int) -> TestResult:
     try:
         result.cpu_ms, result.wall_ms, result.memory_kb = rr.cpu_ms, rr.wall_ms, rr.peak_memory_kb
         result.exit_code = rr.exit_code
-        result.stdout = _excerpt(rr.stdout)
-        result.stderr = _excerpt(rr.stderr, tail=True)
+        result.stdout = _excerpt(rr.stdout, size=ctx.excerpt_bytes)
+        result.stderr = _excerpt(rr.stderr, tail=True, size=ctx.excerpt_bytes)
         if failure:
             result.verdict, result.message = failure
             return result
@@ -525,8 +577,10 @@ def run_test(ctx: _Context, test: TestCase, index: int) -> TestResult:
         if problem:
             result.verdict, result.message = problem
             return result
-        if ctx.limits.output_file:
-            result.stdout = _excerpt(output)
+        if ctx.limits.output_file and not ctx.limits.output_file.startswith(RESULT_FILE_PREFIX):
+            result.stdout = _excerpt(output, size=ctx.excerpt_bytes)
+        if ctx.keep_outputs is not None:
+            (ctx.keep_outputs / f"{test.name}.out").write_bytes(output)
         if test.answer_path is None:
             result.verdict, result.score = "OK", 0.0
             return result
@@ -551,7 +605,13 @@ def judge(
     worker: int = 0,
     cpu_core: Optional[int] = None,
     progress: Optional[Callable[[int, int], None]] = None,
+    program_builder: Optional[Callable[[str, Language], Program]] = None,
+    keep_outputs: Optional[Path] = None,
+    excerpt_bytes: int = EXCERPT_BYTES,
 ) -> Judgment:
+    """Judges `source` on `tests`. program_builder turns the student's code into the program
+    to run (function and SQL problems); keep_outputs, a folder, receives every test's full
+    output as <test name>.out (to generate answers from a reference solution)."""
     started = time.perf_counter()
     checker = checker or CheckerSpec()
     limits = limits or ProblemLimits()
@@ -572,9 +632,12 @@ def judge(
                         max_score=sum(g.points for g in groups))
     try:
         code = decode_source(source)
+        program = program_builder(code, lang) if program_builder else None
     except SourceProblem as exc:
         judgment.verdict, judgment.compile_output = "CE", str(exc)
         return judgment
+    if program and program.output_file:
+        limits = replace(limits, output_file=program.output_file)
 
     calibration = calibrate(lang, worker, cpu_core)
     eff = effective_limits(lang, limits, calibration)
@@ -586,7 +649,7 @@ def judge(
         build_dir = job / "build"
         build_dir.mkdir()
         sandbox.prepare_dir(str(build_dir), worker, writable=True)
-        build = compile_source(code, lang, build_dir, worker, eff.memory_mb)
+        build = compile_source(code, lang, build_dir, worker, eff.memory_mb, program)
         judgment.compile_output, judgment.compile_cached = build.output, build.cached
         if not build.ok:
             judgment.verdict = "CE"
@@ -604,7 +667,7 @@ def judge(
             lang=lang, argv=_absolute_program(registry.command(lang, "run", build.values)),
             env=registry.environment(lang), readable=registry.readable_dirs(lang) + [str(build_dir)],
             eff=eff, limits=limits, checker=checker, checker_build=checker_build, work=work,
-            worker=worker, cpu_core=cpu_core,
+            worker=worker, cpu_core=cpu_core, excerpt_bytes=excerpt_bytes, keep_outputs=keep_outputs,
         )
         failed_groups = set()
         for index, test in enumerate(tests):
