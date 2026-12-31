@@ -18,6 +18,7 @@ from typing import Iterable, Optional, Set
 from urllib.parse import urlsplit
 
 from backend.app.config import settings
+from backend.app.services.classroom import CLASSROOM, LISTENER_KEY
 
 LOOPBACK_NAMES = {"localhost", "127.0.0.1", "::1"}
 # Pages that carry their own inline script or style (API docs, the school sign-in callback)
@@ -46,7 +47,8 @@ class HostGuardMiddleware:
         self.extra_hosts = {h.lower() for h in (extra_hosts or ())}
 
     async def __call__(self, scope, receive, send):
-        if scope["type"] not in ("http", "websocket"):
+        if scope["type"] not in ("http", "websocket") or scope.get(LISTENER_KEY) == CLASSROOM:
+            # The classroom listener checks its own addresses (services/classroom.py)
             return await self.app(scope, receive, send)
         host = ""
         for name, value in scope.get("headers") or ():

@@ -22,9 +22,10 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from fastapi.responses import JSONResponse, RedirectResponse
 from pydantic import BaseModel, Field
 
+from backend.app.services.classroom import is_classroom
 from backend.app.config import settings
 from backend.app.errors import UserFacingError
-from backend.app.services.auth import accounts, oidc, sessions
+from backend.app.services.auth import handoff, accounts, oidc, sessions
 from backend.app.services.auth.accounts import SignInRefused, User
 from backend.app.services.auth.deps import (
     check_csrf, client_ip, is_loopback_client, optional_user, require_user,
@@ -56,6 +57,9 @@ class SetupRequest(BaseModel):
     password: str = Field(..., max_length=256)
 
 
+STAFF_ON_CLASSROOM = "Teachers sign in on the computer running Satyank, not on the classroom network."
+
+
 def _set_cookie(response: Response, request: Request, token: str) -> None:
     response.set_cookie(
         sessions.COOKIE_NAME, token, max_age=int(settings.SESSION_MAX_DAYS * 86400), path="/",
@@ -80,6 +84,7 @@ def _refused(e: SignInRefused) -> JSONResponse:
 @router.get("/state")
 def auth_state(request: Request, user: Optional[User] = Depends(optional_user)):
     no_accounts = accounts.count_users() == 0
+    classroom = is_classroom(request)
     return {
         "mode": settings.SATYANK_MODE,
         "user": user.public() if user else None,
@@ -87,7 +92,9 @@ def auth_state(request: Request, user: Optional[User] = Depends(optional_user)):
         # creates the owner's account instead.
         "needs_setup": no_accounts and settings.SATYANK_MODE == "enterprise" and is_loopback_client(request),
         "no_accounts": no_accounts,
-        "providers": oidc.public_list(),
+        # Organization sign-in needs the server's own address: not on the classroom network
+        "providers": [] if classroom else oidc.public_list(),
+        "listener": "classroom" if classroom else "main",
     }
 
 
@@ -98,6 +105,8 @@ def login(body: LoginRequest, request: Request, response: Response):
         user = accounts.authenticate(body.username, body.password, ip=client_ip(request))
     except SignInRefused as e:
         return _refused(e)
+    if user.role != "student" and is_classroom(request):
+        raise HTTPException(status.HTTP_403_FORBIDDEN, STAFF_ON_CLASSROOM)
     _start_session(request, response, user)
     return {"user": user.public()}
 
@@ -131,6 +140,10 @@ def change_password(body: PasswordChange, request: Request, user: User = Depends
 @router.post("/redeem")
 def redeem_code(body: RedeemRequest, request: Request, response: Response):
     check_csrf(request)
+    if is_classroom(request):
+        found = accounts.find_user(body.username)
+        if found is not None and found.role != "student":
+            raise HTTPException(status.HTTP_403_FORBIDDEN, STAFF_ON_CLASSROOM)
     try:
         user = accounts.redeem_password_code(body.username, body.code, body.new_password, ip=client_ip(request))
     except SignInRefused as e:
@@ -186,9 +199,10 @@ def _to_sign_in_page(message: str) -> RedirectResponse:
 
 
 @router.get("/oidc/{provider}/start", include_in_schema=False)
-def oidc_start(provider: str, request: Request, next: str = "/"):
+def oidc_start(provider: str, request: Request, next: str = "/", handoff: Optional[str] = None,
+               port: Optional[int] = None):
     try:
-        url, state = oidc.start(provider, next)
+        url, state = oidc.start(provider, next, handoff, port)
     except LookupError:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "This sign-in isn't set up on this server.")
     except UserFacingError as e:
@@ -213,10 +227,31 @@ def oidc_callback(provider: str, request: Request, code: Optional[str] = None, s
         return _to_sign_in_page("The sign-in was cancelled." if error == "access_denied"
                                 else "The sign-in service refused the sign-in. Ask an admin to check the setup.")
     try:
-        user, target = oidc.finish(provider, code, state, request.cookies.get(oidc.STATE_COOKIE), ip=client_ip(request))
+        user, target, desktop = oidc.finish(provider, code, state, request.cookies.get(oidc.STATE_COOKIE),
+                                            ip=client_ip(request))
     except UserFacingError as e:
         return _to_sign_in_page(str(e))
+    if desktop is not None:
+        # Started by the desktop app: the code goes to the app on this computer, not a session
+        # to this browser (see services/auth/handoff.py)
+        handoff_hash, port = desktop
+        app_code = handoff.create(user, handoff_hash)
+        response = RedirectResponse(f"http://127.0.0.1:{int(port)}/satyank-signin?{urlencode({'code': app_code})}",
+                                    status_code=status.HTTP_303_SEE_OTHER)
+        response.delete_cookie(oidc.STATE_COOKIE, path="/auth/oidc")
+        return response
     response = RedirectResponse(target, status_code=status.HTTP_303_SEE_OTHER)
     response.delete_cookie(oidc.STATE_COOKIE, path="/auth/oidc")
     _start_session(request, response, user, kind="oidc")
+    return response
+
+
+@router.get("/desktop/claim", include_in_schema=False)
+def desktop_claim(request: Request, code: str = "", secret: str = ""):
+    """The desktop app's window takes the session its browser sign-in made (handoff.py)."""
+    user = handoff.claim(code, secret)
+    if user is None:
+        return _to_sign_in_page("This sign-in has expired or was already used. Sign in again from the app.")
+    response = RedirectResponse("/", status_code=status.HTTP_303_SEE_OTHER)
+    _start_session(request, response, user, kind="desktop")
     return response

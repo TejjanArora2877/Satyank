@@ -1,7 +1,8 @@
 import React, { useLayoutEffect, useRef, useState } from 'react';
-import { BookCopy, ChartColumn, ClipboardList, Code2, FileCode2, PenLine, SquareTerminal, GraduationCap, ChevronRight, School, PanelLeftClose, PanelLeftOpen, Monitor, Moon, Sun, Users, CircleUser, CalendarCheck } from 'lucide-react';
+import { BookCopy, ChartColumn, ClipboardList, Code2, FileCode2, PenLine, SquareTerminal, GraduationCap, ChevronRight, School, PanelLeftClose, PanelLeftOpen, Monitor, Moon, Sun, Users, CircleUser, CalendarCheck, Wifi } from 'lucide-react';
 import WindowControls, { useDesktopWindow } from './WindowControls';
 import { THEME_ORDER, useTheme } from '../theme';
+import { useAuth } from '../auth/AuthContext';
 
 // Grouped in the order a teacher works: set up once, then grade and review.
 export const NAV_GROUPS = [
@@ -40,6 +41,7 @@ export const NAV_GROUPS = [
     adminOnly: true,
     items: [
       { id: 'people', label: 'People', icon: Users },
+      { id: 'classroom', label: 'Host a classroom', icon: Wifi, individualOnly: true },
     ],
   },
 ];
@@ -97,7 +99,9 @@ function useNavIndicator(navRef, activeSection) {
 }
 
 export default function Sidebar({ activeSection, onSelectSection, healthStatus, collapsed, user }) {
-  const groups = NAV_GROUPS.filter((g) => !g.adminOnly || user?.role === 'admin');
+  const { mode } = useAuth();
+  const groups = NAV_GROUPS.filter((g) => !g.adminOnly || user?.role === 'admin')
+    .map((g) => ({ ...g, items: g.items.filter((i) => !i.individualOnly || mode === 'individual') }));
   const health = healthOf(healthStatus);
   const navRef = useRef(null);
   const indicator = useNavIndicator(navRef, activeSection);

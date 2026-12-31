@@ -70,6 +70,9 @@ class Settings(BaseSettings):
     # Seconds to wait for Google / Microsoft before giving up on a request
     CONNECTOR_TIMEOUT_SECONDS: float = 60.0
 
+    # Seconds a database write waits for another to finish (many students at once)
+    SQLITE_BUSY_TIMEOUT_S: float = 10
+
     # ─── Deployment ──────────────────────────────────────────────────────────────
     # "individual": the teacher's laptop does all the processing (the desktop app; it can
     # host its own class on the lab network). "enterprise": a school, college or company
@@ -82,7 +85,11 @@ class Settings(BaseSettings):
     TLS_CERT_FILE: str = ""
     TLS_KEY_FILE: str = ""
     BEHIND_PROXY: bool = False
+    # Behind a proxy: the addresses whose X-Forwarded-For / -Proto headers are believed
+    FORWARDED_ALLOW_IPS: str = "127.0.0.1"
     ALLOW_INSECURE_HTTP: bool = False
+    # Threads for the written-grading models (0 = the cores the code judge doesn't use)
+    GRADING_THREADS: int = 0
     # Individual: the lab-network listener that "Host a classroom" opens for students
     CLASSROOM_PORT: int = 8443
     CLASSROOM_TLS: bool = True

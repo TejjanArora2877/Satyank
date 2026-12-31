@@ -20,6 +20,7 @@ const PlaygroundPage = lazy(() => import('./coding/PlaygroundPage'));
 const CodeGradingPage = lazy(() => import('./coding/CodeGradingPage'));
 const ClassesPage = lazy(() => import('./teaching/ClassesPage'));
 const AssignmentsPage = lazy(() => import('./teaching/AssignmentsPage'));
+const ClassroomPage = lazy(() => import('./admin/ClassroomPage'));
 
 const HEALTH_POLL_MS = 30000;
 const HEALTH_TIMEOUT_MS = 10000;
@@ -45,7 +46,7 @@ function useSidebarCollapsed() {
 // Each section has its own address (#/materials, #/people, ...). Hash addresses, because
 // the API also answers at unprefixed paths such as /assessments.
 const STAFF_SECTIONS = ['materials', 'assessments', 'problems', 'playground', 'grade', 'results', 'code', 'classes', 'assignments', 'school', 'account'];
-const ADMIN_SECTIONS = ['people'];
+const ADMIN_SECTIONS = ['people', 'classroom'];
 
 export default function App() {
   return (
@@ -72,10 +73,11 @@ function SignedIn({ student }) {
 }
 
 function StaffShell() {
-  const { user } = useAuth();
+  const { user, mode } = useAuth();
   const { pathname } = useLocation();
   const navigate = useNavigate();
-  const sections = user.role === 'admin' ? [...STAFF_SECTIONS, ...ADMIN_SECTIONS] : STAFF_SECTIONS;
+  const sections = user.role === 'admin'
+    ? [...STAFF_SECTIONS, ...ADMIN_SECTIONS.filter((s) => s !== 'classroom' || mode === 'individual')] : STAFF_SECTIONS;
   const requested = pathname.replace(/^\/+/, '').split('/')[0];
   const activeSection = sections.includes(requested) ? requested : null;
   const setActiveSection = useCallback((id) => navigate(`/${id}`), [navigate]);
@@ -238,13 +240,14 @@ function StaffShell() {
             onGoTo={setActiveSection}
           />
         )}
-        {['problems', 'playground', 'code', 'classes', 'assignments'].includes(activeSection) && (
+        {['problems', 'playground', 'code', 'classes', 'assignments', 'classroom'].includes(activeSection) && (
           <Suspense fallback={<LoadingRow>Loading…</LoadingRow>}>
             {activeSection === 'problems' && <ProblemsPage />}
             {activeSection === 'playground' && <PlaygroundPage />}
             {activeSection === 'code' && <CodeGradingPage />}
             {activeSection === 'classes' && <ClassesPage />}
             {activeSection === 'assignments' && <AssignmentsPage />}
+            {activeSection === 'classroom' && <ClassroomPage />}
           </Suspense>
         )}
         {activeSection === 'school' && <SchoolConnections />}

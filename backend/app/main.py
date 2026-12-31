@@ -35,6 +35,8 @@ async def lifespan(app: FastAPI):
     from backend.app.services.attempts import sweeper
     sweeper.start()
     yield
+    from backend.app.services.classroom import host as classroom_host
+    classroom_host.stop()
     sweeper.stop()
     from backend.app.services.coding.queue import service as judge_service
     judge_service.stop()

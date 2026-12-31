@@ -18,6 +18,8 @@ OPEN = {
     "/connections/{provider}/callback", "/",
     # Organization sign-in: a browser on its way to and back from Google or Microsoft
     "/auth/oidc/{provider}/start", "/auth/oidc/{provider}/callback",
+    # The desktop app claiming a browser sign-in: needs the single-use code and the secret
+    "/auth/desktop/claim",
 }
 # Open to any signed-in user (students included)
 ANY_USER = {"/auth/me", "/auth/password"}

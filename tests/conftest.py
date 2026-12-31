@@ -215,6 +215,7 @@ def clean_database():
         conn.execute("DELETE FROM class_members")
         conn.execute("DELETE FROM classes")
         conn.execute("DELETE FROM oidc_states")
+        conn.execute("DELETE FROM desktop_handoffs")
         conn.execute("DELETE FROM auth_audit")
         conn.execute("DELETE FROM users")  # cascades to sessions, identities and codes
     _clear_vector_store()

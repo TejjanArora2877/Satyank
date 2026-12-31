@@ -1,11 +1,37 @@
 import React, { useState } from 'react';
-import { KeyRound, LogOut } from 'lucide-react';
+import { KeyRound, LogOut, Server } from 'lucide-react';
 import { api } from '../api';
 import { ROLE_LABELS, useAuth } from '../auth/AuthContext';
 import { Field } from '../auth/SignInPages';
 import { Alert, CardHeader, PageHeader, formatDateTime } from '../components/ui';
 
 // One's own account: who you are signed in as, your password, signing out.
+// In the desktop app: where Satyank runs (this computer, or the organization's server)
+function WhereItRuns() {
+  const { mode } = useAuth();
+  const [note, setNote] = useState(null);
+  const app = window.pywebview?.api;
+  if (!app?.change_server) return null;
+  const change = async () => {
+    const r = await app.change_server();
+    if (r?.restart) setNote('Close Satyank and open it again to choose.');
+  };
+  return (
+    <section className="card">
+      <h2 className="card-title"><Server size={17} aria-hidden="true" /> Where Satyank runs</h2>
+      <p className="muted">
+        {mode === 'enterprise' ? 'This app shows your organization’s Satyank server. Nothing is stored on this computer.'
+          : 'Satyank runs on this computer: your materials, grading and classes are stored here.'}
+      </p>
+      {note ? <Alert tone="info">{note}</Alert> : (
+        <button type="button" className="btn btn-secondary" onClick={change}>
+          {mode === 'enterprise' ? 'Use another server or this computer' : 'Connect to an organization’s server'}
+        </button>
+      )}
+    </section>
+  );
+}
+
 export default function AccountPage() {
   const { user, signedIn, signOut, mode } = useAuth();
   const [current, setCurrent] = useState('');
@@ -93,6 +119,7 @@ export default function AccountPage() {
           </button>
         </form>
       </section>
+      <WhereItRuns />
     </div>
   );
 }

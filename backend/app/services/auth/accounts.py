@@ -438,11 +438,16 @@ def redeem_password_code(username: str, code: str, new_password: str, ip: str = 
             raise refused
         user = _row_to_user(row)
         passwords.check_new_password(new_password, user.username)
+        # Hashed before the first write: argon2 is slow on purpose, and the write lock is held
+        # from the first UPDATE to the commit, so a class setting passwords at once would queue
+        new_hash = passwords.hash_password(new_password)
         now = _iso(_now())
-        conn.execute("UPDATE account_codes SET used_at = ? WHERE id = ?", (now, row["code_id"]))
+        conn.execute("UPDATE account_codes SET used_at = ? WHERE id = ? AND used_at IS NULL", (now, row["code_id"]))
+        if conn.execute("SELECT changes()").fetchone()[0] != 1:
+            raise refused                   # the same code, used at the same moment elsewhere
         conn.execute("UPDATE users SET password_hash = ?, password_changed_at = ?, failed_logins = 0, "
                      "locked_until = NULL, last_login_at = ?, updated_at = ? WHERE id = ?",
-                     (passwords.hash_password(new_password), now, now, now, user.id))
+                     (new_hash, now, now, now, user.id))
         conn.execute("DELETE FROM sessions WHERE user_id = ?", (user.id,))
         audit("code_redeemed", user, ip=ip, conn=conn)
     return get_user(user.id)

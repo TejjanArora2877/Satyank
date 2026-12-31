@@ -208,3 +208,61 @@ def test_cancelling_and_individual_mode(enterprise, monkeypatch):
     monkeypatch.setattr(settings, "SATYANK_MODE", "individual")
     assert TestClient(app).get("/api/auth/state").json()["providers"] == []
     assert TestClient(app).get("/auth/oidc/google/start", follow_redirects=False).status_code == 404
+
+
+# ─── The desktop app signs in through the system browser ────────────────────
+
+def _app_secret():
+    import hashlib
+    import secrets
+    secret = secrets.token_urlsafe(32)
+    return secret, hashlib.sha256(secret.encode()).hexdigest()
+
+
+def test_desktop_app_gets_the_session_and_the_browser_does_not(enterprise):
+    student = accounts.create_user("asha", "Asha Rao", "student", email="asha@school.edu")
+    secret, digest = _app_secret()
+    browser = TestClient(app)
+    r = browser.get("/auth/oidc/google/start", params={"handoff": digest, "port": 51234}, follow_redirects=False)
+    assert r.status_code == 303
+    q = {k: v[0] for k, v in parse_qs(urlparse(r.headers["location"]).query).items()}
+    r = _finish(browser, enterprise, q)
+    loc = urlparse(r.headers["location"])
+    assert r.status_code == 303 and (loc.scheme, loc.hostname, loc.port, loc.path) == ("http", "127.0.0.1", 51234, "/satyank-signin")
+    code = parse_qs(loc.query)["code"][0]
+    assert browser.get("/api/auth/me").status_code == 401          # no session in the browser
+
+    window = TestClient(app)
+    assert window.get("/auth/desktop/claim", params={"code": code, "secret": "wrong"}, follow_redirects=False).status_code == 303
+    # A wrong secret used the code up: the real app must start again
+    r = window.get("/auth/desktop/claim", params={"code": code, "secret": secret}, follow_redirects=False)
+    assert "sign-in" in r.headers["location"]
+    assert window.get("/api/auth/me").status_code == 401
+
+    browser = TestClient(app)
+    r = browser.get("/auth/oidc/google/start", params={"handoff": digest, "port": 51234}, follow_redirects=False)
+    q = {k: v[0] for k, v in parse_qs(urlparse(r.headers["location"]).query).items()}
+    code = parse_qs(urlparse(_finish(browser, enterprise, q).headers["location"]).query)["code"][0]
+    r = window.get("/auth/desktop/claim", params={"code": code, "secret": secret}, follow_redirects=False)
+    assert r.status_code == 303 and r.headers["location"] == "/"
+    assert window.get("/api/auth/me").json()["user"]["id"] == student.id
+    # Once only
+    other = TestClient(app)
+    other.get("/auth/desktop/claim", params={"code": code, "secret": secret}, follow_redirects=False)
+    assert other.get("/api/auth/me").status_code == 401
+
+
+def test_desktop_codes_expire(enterprise, monkeypatch):
+    from backend.app.services.auth import handoff
+    user = accounts.create_user("asha", "Asha Rao", "student")
+    secret, digest = _app_secret()
+    code = handoff.create(user, digest)
+    monkeypatch.setattr(handoff, "CODE_SECONDS", -1)
+    assert handoff.claim(code, secret) is None
+
+
+@pytest.mark.parametrize("params", [{"handoff": "a" * 64}, {"port": 5000}, {"handoff": "not-hex", "port": 5000},
+                                    {"handoff": "a" * 64, "port": 80}])
+def test_malformed_desktop_sign_in_is_refused(enterprise, params):
+    r = TestClient(app).get("/auth/oidc/google/start", params=params, follow_redirects=False)
+    assert "Satyank app" in _error(r)

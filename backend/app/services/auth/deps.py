@@ -21,6 +21,7 @@ from urllib.parse import urlsplit
 
 from fastapi import Depends, HTTPException, Request, status
 
+from backend.app.services.classroom import is_classroom
 from backend.app.config import settings
 
 from .accounts import User
@@ -73,6 +74,8 @@ def optional_user(request: Request) -> Optional[User]:
     """The signed-in user, or None (read once per request)."""
     if not hasattr(request.state, "user"):
         found = session_user(request.cookies.get(COOKIE_NAME))
+        if found and found[0].role != "student" and is_classroom(request):
+            found = None    # the classroom network serves students only
         request.state.user, request.state.session_id = (found if found else (None, None))
     return request.state.user
 

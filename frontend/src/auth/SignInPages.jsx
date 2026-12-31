@@ -50,9 +50,20 @@ function useAutofocus() {
 
 // The organization's own sign-in (Enterprise): the server sends the browser to the
 // provider and back, and comes back here with ?error=... if it didn't work
+// The desktop app opens organization sign-in in the system browser: Google and Microsoft
+// refuse it inside an app's web view (backend/desktop_client.py)
+const desktopSignIn = () => window.pywebview?.api?.sign_in_with_browser;
+
 function ProviderButtons({ providers, disabled }) {
+  const [inBrowser, setInBrowser] = useState(null);
   if (!providers?.length) return null;
-  const go = (p) => {
+  const go = async (p) => {
+    if (desktopSignIn()) {
+      if (await window.pywebview.api.sign_in_with_browser(p.id)) {
+        setInBrowser(p.name);
+        return;
+      }
+    }
     const next = window.location.hash && !window.location.hash.startsWith('#/sign-in') ? `/${window.location.hash}` : '/';
     window.location.assign(`${p.start_url}?next=${encodeURIComponent(next)}`);
   };
@@ -65,13 +76,15 @@ function ProviderButtons({ providers, disabled }) {
           </button>
         ))}
       </div>
+      {inBrowser && <Alert tone="info">Finish signing in with {inBrowser} in your browser. Satyank opens by itself when you’re done.</Alert>}
       <div className="auth-divider"><span>or with a Satyank password</span></div>
     </>
   );
 }
 
 function SignIn() {
-  const { signedIn, mode, providers } = useAuth();
+  const { signedIn, mode, providers, listener } = useAuth();
+  const classroom = listener === 'classroom';
   const location = useLocation();
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
@@ -96,11 +109,12 @@ function SignIn() {
 
   return (
     <AuthLayout
-      title="Sign in"
-      subtitle={providers?.length
-        ? "Use your school or college account, or a Satyank username and password."
-        : 'Use the username and password from your school or college.'}
-      footer={mode === 'individual'
+      title={classroom ? 'Sign in to your class' : 'Sign in'}
+      subtitle={classroom ? 'Use the username and password from your class’s sign-in sheet. First time? Use the code from the sheet below.'
+        : providers?.length
+          ? "Use your school or college account, or a Satyank username and password."
+          : 'Use the username and password from your school or college.'}
+      footer={mode === 'individual' && !classroom
         ? 'On the computer that runs Satyank, open the Satyank app instead: it signs you in by itself.'
         : null}
     >

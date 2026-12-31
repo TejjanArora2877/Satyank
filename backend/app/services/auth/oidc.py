@@ -197,8 +197,17 @@ def safe_next(value: Optional[str]) -> str:
     return value
 
 
-def start(provider_id: str, next_path: str = "/") -> Tuple[str, str]:
-    """(the provider's sign-in URL, the state to put in the browser's cookie)."""
+HANDOFF_HASH = re.compile(r"^[0-9a-f]{64}$")
+
+
+def start(provider_id: str, next_path: str = "/", handoff_hash: Optional[str] = None,
+          handoff_port: Optional[int] = None) -> Tuple[str, str]:
+    """(the provider's sign-in URL, the state to put in the browser's cookie). With a handoff
+    (the desktop app's secret's SHA-256 and its loopback port), the session goes to the app."""
+    if (handoff_hash is None) != (handoff_port is None):
+        raise OidcRefused("This sign-in from the Satyank app is incomplete. Start it again from the app.")
+    if handoff_hash is not None and (not HANDOFF_HASH.match(handoff_hash) or not 1024 <= int(handoff_port) <= 65535):
+        raise OidcRefused("This sign-in from the Satyank app is malformed. Start it again from the app.")
     p = get_provider(provider_id)
     meta = metadata(p)
     state = secrets.token_urlsafe(32)
@@ -207,9 +216,10 @@ def start(provider_id: str, next_path: str = "/") -> Tuple[str, str]:
     now = _now()
     with get_db() as conn:
         conn.execute("DELETE FROM oidc_states WHERE created_at < ?", ((now - timedelta(seconds=STATE_SECONDS)).isoformat(),))
-        conn.execute("INSERT INTO oidc_states (state_hash, provider, verifier, nonce, next, created_at) "
-                     "VALUES (?, ?, ?, ?, ?, ?)", (_sha256(state), p.id, verifier, nonce, safe_next(next_path),
-                                                    now.isoformat()))
+        conn.execute("INSERT INTO oidc_states (state_hash, provider, verifier, nonce, next, created_at, "
+                     "handoff_hash, handoff_port) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                     (_sha256(state), p.id, verifier, nonce, safe_next(next_path), now.isoformat(),
+                      handoff_hash, int(handoff_port) if handoff_port is not None else None))
     challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode("ascii")).digest()).rstrip(b"=").decode("ascii")
     params = {
         "response_type": "code", "client_id": p.client_id, "redirect_uri": redirect_uri(p.id),
@@ -321,8 +331,8 @@ def resolve_user(p: Provider, claims: Dict[str, Any], email: str, ip: str = "") 
 
 
 def finish(provider_id: str, code: Optional[str], state: Optional[str], cookie_state: Optional[str],
-           ip: str = "") -> Tuple[User, str]:
-    """(the signed-in user, the path to go to)."""
+           ip: str = "") -> Tuple[User, str, Optional[Tuple[str, int]]]:
+    """(the signed-in user, the path to go to, the desktop app's (handoff hash, port) or None)."""
     p = get_provider(provider_id)
     pending = _take_state(provider_id, state, cookie_state)
     if not code:
@@ -335,7 +345,8 @@ def finish(provider_id: str, code: Optional[str], state: Optional[str], cookie_s
     email = _email_from(p, claims)
     user = resolve_user(p, claims, email, ip)
     accounts.mark_signed_in(user, ip, f"{p.name} sign-in")
-    return user, pending["next"]
+    handoff = (pending["handoff_hash"], pending["handoff_port"]) if pending.get("handoff_hash") else None
+    return user, pending["next"], handoff
 
 
 def public_list() -> List[Dict[str, str]]:

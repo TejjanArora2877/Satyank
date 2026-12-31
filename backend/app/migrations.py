@@ -825,6 +825,21 @@ def _m0011_timed_tests(conn: sqlite3.Connection) -> None:
     conn.execute("CREATE INDEX idx_attempt_events ON attempt_events(attempt_id, at);")
 
 
+def _m0012_desktop_signin(conn: sqlite3.Connection) -> None:
+    """Organization sign-in for the desktop app (M7): the system browser signs in, then hands
+    the session back to the app through its loopback address (RFC 8252)."""
+    conn.execute("ALTER TABLE oidc_states ADD COLUMN handoff_hash TEXT;")
+    conn.execute("ALTER TABLE oidc_states ADD COLUMN handoff_port INTEGER;")
+    conn.execute("""
+        CREATE TABLE desktop_handoffs (
+            code_hash TEXT PRIMARY KEY,
+            handoff_hash TEXT NOT NULL,
+            user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            created_at TEXT NOT NULL
+        );
+    """)
+
+
 MIGRATIONS: List[Migration] = [
     Migration(1, "baseline schema", _m0001_baseline),
     Migration(2, "BM25 index tables", _m0002_bm25_tables),
@@ -837,6 +852,7 @@ MIGRATIONS: List[Migration] = [
     Migration(9, "classes and organization sign-in", _m0009_classes),
     Migration(10, "assignments", _m0010_assignments),
     Migration(11, "timed tests", _m0011_timed_tests),
+    Migration(12, "desktop sign-in", _m0012_desktop_signin),
 ]
 
 

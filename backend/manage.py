@@ -9,6 +9,7 @@ Satyank administration commands.
     python -m backend.manage signin-link [USERNAME] [--dev]
     python -m backend.manage issue-code USERNAME
     python -m backend.manage users
+    python -m backend.manage backup [--to DIR] [--keep N]
 """
 from __future__ import annotations
 
@@ -60,6 +61,13 @@ def cmd_selftest(args) -> int:
 
     result = selftest.run_selftest()
     print(f"Sandbox: {result.sandbox}")
+    try:
+        from backend.app.services.coding.sandbox import get_sandbox
+
+        # Linux: bwrap+cgroup is accurate mode (a delegated cgroup), bwrap+rlimit basic mode
+        print(f"Mode: {get_sandbox().mode()}")
+    except Exception:  # noqa: BLE001 - the self-test result above already says what failed
+        pass
     for check in result.checks:
         print(f"  {'pass' if check.passed else 'FAIL'}  {check.name:<38} {check.detail}")
     if result.error:
@@ -143,6 +151,14 @@ def cmd_users(args) -> int:
     return 0
 
 
+def cmd_backup(args) -> int:
+    from backend.app.services import backup
+
+    path = backup.create(args.to, keep=args.keep)
+    print(f"Backed up to {path}")
+    return 0
+
+
 def main(argv=None) -> int:
     logging.basicConfig(level=logging.WARNING, format="%(levelname)s %(message)s")
     parser = argparse.ArgumentParser(prog="python -m backend.manage", description="Satyank administration")
@@ -175,6 +191,11 @@ def main(argv=None) -> int:
 
     us = sub.add_parser("users", help="List accounts")
     us.set_defaults(func=cmd_users)
+
+    bk = sub.add_parser("backup", help="Copy the database and stored files while Satyank runs")
+    bk.add_argument("--to", help="Folder for the backups (default: DATA_DIR/backups)")
+    bk.add_argument("--keep", type=int, default=14, help="How many backups to keep (default 14; 0 keeps all)")
+    bk.set_defaults(func=cmd_backup)
 
     args = parser.parse_args(argv)
     return args.func(args)

@@ -11,6 +11,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, Field
 
 from backend.app.errors import UserFacingError
+from backend.app.services import classroom
 from backend.app.services.auth import accounts, oidc, sessions
 from backend.app.services.auth.accounts import SET_PASSWORD_CODE_DAYS, User
 from backend.app.services.auth.deps import require_admin
@@ -104,3 +105,28 @@ def audit_log(limit: int = Query(100, ge=1, le=1000)):
 def sign_in_setup():
     """Which organization sign-ins are set up, and the redirect URIs to register (no secrets)."""
     return oidc.describe()
+
+
+# ─── Host a classroom (Individual mode) ──────────────────────────────────────
+
+class HostRequest(BaseModel):
+    port: Optional[int] = Field(None, ge=1024, le=65535)
+    https: Optional[bool] = None
+
+
+@router.get("/classroom")
+def classroom_status():
+    return classroom.host.status()
+
+
+@router.post("/classroom/start")
+def classroom_start(body: HostRequest):
+    try:
+        return classroom.host.start(body.port, body.https)
+    except UserFacingError as e:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, str(e))
+
+
+@router.post("/classroom/stop")
+def classroom_stop():
+    return classroom.host.stop()
