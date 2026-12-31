@@ -5,7 +5,8 @@ import { codingApi } from './codingApi';
 const POLL_MS = 750;
 
 // Follows a judgment until it is done: { judgment, error }. A new id starts over.
-export function useJudgment(judgmentId) {
+// fetch loads one judgment (students read theirs through the student routes).
+export function useJudgment(judgmentId, fetch = codingApi.judgment) {
   const [judgment, setJudgment] = useState(null);
   const [error, setError] = useState(null);
   const timer = useRef(null);
@@ -17,7 +18,7 @@ export function useJudgment(judgmentId) {
     const controller = new AbortController();
     const poll = async () => {
       try {
-        const j = await codingApi.judgment(judgmentId, controller.signal);
+        const j = await fetch(judgmentId, controller.signal);
         setJudgment(j);
         if (j.status === 'queued' || j.status === 'running') timer.current = setTimeout(poll, POLL_MS);
       } catch (err) {
@@ -29,7 +30,7 @@ export function useJudgment(judgmentId) {
       controller.abort();
       clearTimeout(timer.current);
     };
-  }, [judgmentId]);
+  }, [judgmentId]); // eslint-disable-line react-hooks/exhaustive-deps
 
   return { judgment, error, pending: Boolean(judgmentId) && (!judgment || ['queued', 'running'].includes(judgment.status)) };
 }

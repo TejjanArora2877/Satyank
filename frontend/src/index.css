@@ -2597,3 +2597,58 @@ fieldset.form-group > legend { margin-bottom: 8px; }
   .slip { border-color: #999; color: #000; }
 }
 .section-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px; }
+
+/* Assignments (teachers) */
+.plain-fieldset { border: 0; margin: 0; padding: 0; min-width: 0; display: flex; flex-direction: column; gap: 14px; }
+.form-grid-3 { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 10px 14px; }
+.form-grid-3 .form-group { margin: 0; }
+.text-warning { color: var(--warn); }
+.text-danger { color: var(--fail); }
+.plain-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.pre-wrap { white-space: pre-wrap; overflow-wrap: anywhere; }
+.gradebook th.num, .gradebook td.num { text-align: right; white-space: nowrap; }
+.grade-cell {
+  display: inline-flex; align-items: baseline; gap: 4px; min-width: 44px; justify-content: flex-end;
+  padding: 2px 6px; border: 1px solid transparent; border-radius: 6px; background: none; color: inherit;
+  font: inherit; font-variant-numeric: tabular-nums; cursor: pointer;
+}
+.grade-cell:hover:not(:disabled) { background: var(--hover); }
+.grade-cell.selected { border-color: var(--accent); background: var(--accent-soft); }
+.grade-cell:disabled { cursor: default; }
+.late-mark { font-size: 11px; color: var(--warn); }
+.cell-panel { display: flex; flex-direction: column; gap: 12px; }
+.inline-form .adjust-points { flex: 0 0 96px; }
+
+/* Students */
+.back-link { display: inline-flex; align-items: center; gap: 4px; font-size: 13.5px; color: var(--ink-2); margin-bottom: 6px; text-decoration: none; }
+.back-link:hover { color: var(--accent); }
+.assignment-list { gap: 2px; }
+.assignment-row { padding: 10px 8px; border-radius: 8px; color: inherit; text-decoration: none; }
+.assignment-row:hover { background: var(--hover); }
+.assignment-row .record-name { white-space: normal; }
+.assignment-progress { display: flex; flex-direction: column; align-items: flex-end; gap: 2px; font-size: 13px; flex: none; text-align: right; }
+.clickable-row { cursor: pointer; }
+.clickable-row:hover { background: var(--hover); }
+.question-list { margin: 0; padding-left: 1.4em; display: flex; flex-direction: column; gap: 8px; }
+.handin-list > li { padding: 8px 0; border-top: 1px solid var(--line); }
+.handin-list > li:first-child { border-top: 0; }
+.written-result { margin-top: 10px; }
+
+/* Solving a problem: statement beside the code, one at a time in narrow windows */
+.main-content.main-wide { max-width: none; }
+.solve-top { display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: 12px; margin-bottom: 12px; }
+.solve-top .back-link { grid-column: 1 / -1; }
+.solve-title { font-size: 20px; font-weight: 650; margin: 0; }
+.solve-meta { grid-column: 1; margin: 2px 0 0; font-size: 13px; }
+.solve-switch { grid-column: 2; grid-row: 2 / span 2; align-self: center; display: none; }
+.solve-split { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.25fr); gap: var(--gap); align-items: start; }
+.solve-split > .card { margin-bottom: 0; min-width: 0; }
+.solve-statement { position: sticky; top: 0; max-height: calc(100dvh - 120px); overflow: auto; display: flex; flex-direction: column; gap: 16px; }
+.solve-count { margin: -4px 0 0; font-size: 13px; }
+.sample-io { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 10px; }
+@media (max-width: 1100px) {
+  .solve-switch { display: block; }
+  .solve-split { grid-template-columns: minmax(0, 1fr); }
+  .solve-split.show-problem .solve-code, .solve-split.show-code .solve-statement { display: none; }
+  .solve-statement { position: static; max-height: none; }
+}

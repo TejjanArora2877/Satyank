@@ -1,0 +1,28 @@
+// Students' own routes (see backend/app/routers/student.py)
+import { API_BASE, apiFetch, handleResponse, postJson } from '../api';
+
+const a = (id) => `/student/assignments/${encodeURIComponent(id)}`;
+const p = (id, pid) => `${a(id)}/problems/${encodeURIComponent(pid)}`;
+const get = async (path, signal) => handleResponse(await apiFetch(`${API_BASE}${path}`, { signal }));
+
+export const studentApi = {
+  classes: (signal) => get('/student/classes', signal),
+  assignments: (signal) => get('/student/assignments', signal),
+  grades: (signal) => get('/student/grades', signal),
+  assignment: (id, signal) => get(a(id), signal),
+  problem: (id, pid, signal) => get(p(id, pid), signal),
+  starter: (id, pid, language, signal) => get(`${p(id, pid)}/starter?language=${encodeURIComponent(language)}`, signal),
+  saveDraft: (id, pid, body) => postJson(`${p(id, pid)}/draft`, body, 'PUT'),
+  run: (id, pid, body) => postJson(`${p(id, pid)}/run`, body),
+  submit: (id, pid, body) => postJson(`${p(id, pid)}/submit`, body),
+  history: (id, pid, signal) => get(`${p(id, pid)}/submissions`, signal),
+  source: (sid, signal) => get(`/student/submissions/${encodeURIComponent(sid)}/source`, signal),
+  judgment: (jid, signal) => get(`/student/judgments/${encodeURIComponent(jid)}`, signal),
+  async handIn(id, { file, text }) {
+    const form = new FormData();
+    if (file) form.append('file', file);
+    else form.append('text', text);
+    return handleResponse(await apiFetch(`${API_BASE}${a(id)}/written`, { method: 'POST', body: form }));
+  },
+  writtenResult: (id, wid, signal) => get(`${a(id)}/written/${encodeURIComponent(wid)}`, signal),
+};

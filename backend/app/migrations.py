@@ -711,6 +711,85 @@ def _m0009_classes(conn: sqlite3.Connection) -> None:
     """)
 
 
+def _m0010_assignments(conn: sqlite3.Connection) -> None:
+    """Assignments for a class (M5): coding work in Satyank's editor, or written work
+    uploaded by students and graded by the written engine; drafts, written submissions
+    and grade adjustments."""
+    conn.execute("""
+        CREATE TABLE assignments (
+            id TEXT PRIMARY KEY,
+            class_id TEXT NOT NULL REFERENCES classes(id) ON DELETE CASCADE,
+            owner_id TEXT REFERENCES users(id) ON DELETE SET NULL,
+            title TEXT NOT NULL,
+            instructions TEXT NOT NULL DEFAULT '',
+            kind TEXT NOT NULL CHECK (kind IN ('coding', 'written')),
+            mode TEXT NOT NULL DEFAULT 'homework',
+            code_assessment_id TEXT REFERENCES code_assessments(id) ON DELETE SET NULL,
+            written_assessment_id TEXT REFERENCES assessments(id) ON DELETE SET NULL,
+            opens_at TEXT,
+            due_at TEXT,
+            closes_at TEXT,
+            late_penalty_pct REAL NOT NULL DEFAULT 0,
+            late_penalty_cap_pct REAL NOT NULL DEFAULT 100,
+            max_submissions INTEGER NOT NULL DEFAULT 0,
+            score_rule TEXT NOT NULL DEFAULT 'best',
+            feedback_policy TEXT NOT NULL DEFAULT 'counts',
+            release_policy TEXT NOT NULL DEFAULT 'immediate',
+            released_at TEXT,
+            languages TEXT,
+            status TEXT NOT NULL DEFAULT 'draft',
+            published_at TEXT,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+    """)
+    conn.execute("CREATE INDEX idx_assignments_class ON assignments(class_id, status);")
+    conn.execute("ALTER TABLE code_submissions ADD COLUMN assignment_id TEXT "
+                 "REFERENCES assignments(id) ON DELETE CASCADE;")
+    conn.execute("CREATE INDEX idx_code_submissions_assignment ON code_submissions(assignment_id, user_id, problem_id);")
+    conn.execute("""
+        CREATE TABLE code_drafts (
+            assignment_id TEXT NOT NULL REFERENCES assignments(id) ON DELETE CASCADE,
+            user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            problem_id TEXT NOT NULL,
+            language TEXT NOT NULL,
+            source TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            PRIMARY KEY (assignment_id, user_id, problem_id, language)
+        );
+    """)
+    conn.execute("""
+        CREATE TABLE written_submissions (
+            id TEXT PRIMARY KEY,
+            assignment_id TEXT NOT NULL REFERENCES assignments(id) ON DELETE CASCADE,
+            user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            filename TEXT NOT NULL,
+            batch_id TEXT,
+            status TEXT NOT NULL,
+            record_id TEXT,
+            total_score REAL,
+            max_score REAL,
+            message TEXT,
+            submitted_at TEXT NOT NULL,
+            graded_at TEXT
+        );
+    """)
+    conn.execute("CREATE INDEX idx_written_submissions_student ON written_submissions(assignment_id, user_id);")
+    conn.execute("""
+        CREATE TABLE assignment_adjustments (
+            id TEXT PRIMARY KEY,
+            assignment_id TEXT NOT NULL REFERENCES assignments(id) ON DELETE CASCADE,
+            user_id TEXT NOT NULL,
+            problem_id TEXT NOT NULL DEFAULT '',
+            delta REAL NOT NULL,
+            reason TEXT NOT NULL,
+            actor_id TEXT,
+            created_at TEXT NOT NULL
+        );
+    """)
+    conn.execute("CREATE INDEX idx_assignment_adjustments ON assignment_adjustments(assignment_id, user_id);")
+
+
 MIGRATIONS: List[Migration] = [
     Migration(1, "baseline schema", _m0001_baseline),
     Migration(2, "BM25 index tables", _m0002_bm25_tables),
@@ -721,6 +800,7 @@ MIGRATIONS: List[Migration] = [
     Migration(7, "ownership", _m0007_ownership),
     Migration(8, "code module", _m0008_coding),
     Migration(9, "classes and organization sign-in", _m0009_classes),
+    Migration(10, "assignments", _m0010_assignments),
 ]
 
 

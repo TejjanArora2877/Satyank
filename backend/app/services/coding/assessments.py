@@ -155,6 +155,10 @@ def save_assessment(data: Dict[str, Any], user, assessment_id: Optional[str] = N
 def delete_assessment(assessment_id: str, user) -> None:
     with get_db() as conn:
         _load(conn, assessment_id, user)
+        used = conn.execute("SELECT title FROM assignments WHERE code_assessment_id = ? LIMIT 1",
+                            (assessment_id,)).fetchone()
+        if used:
+            raise UserFacingError(f"The assignment “{used['title']}” uses this assessment. Delete the assignment first.")
         jobs = [r["id"] for r in conn.execute(
             "SELECT j.id FROM code_judgments j JOIN code_submissions s ON s.id = j.submission_id WHERE s.assessment_id = ?",
             (assessment_id,))]

@@ -90,6 +90,12 @@ def require_staff(user: User = Depends(require_user)) -> User:
     return user
 
 
+def require_student(user: User = Depends(require_user)) -> User:
+    if user.role != "student":
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "This page is for students.")
+    return user
+
+
 def require_admin(user: User = Depends(require_user)) -> User:
     if not user.is_admin:
         raise HTTPException(status.HTTP_403_FORBIDDEN, "Only an admin can do this.")

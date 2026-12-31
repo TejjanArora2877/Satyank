@@ -92,14 +92,14 @@ app.add_middleware(SecurityHeadersMiddleware, index_html=FRONTEND_DIST / "index.
 app.add_middleware(HostGuardMiddleware)
 
 from backend.app.routers import health, documents, assessments, grading, connections, auth, admin
-from backend.app.routers import classes, coding, coding_assessments
+from backend.app.routers import assignments, classes, coding, coding_assessments, student
 # Every router is served under /api (what the frontend calls) and, for existing scripts
 # and tests, also without the prefix. The school sign-in callback is reached without
 # the prefix: http://127.0.0.1:<port>/connections/<provider>/callback
 # Each router guards its own routes (see services/auth/deps.py); health, auth and the
 # school sign-in callback are the only ones open without signing in.
 for _router in (health.router, auth.router, admin.router, documents.router, assessments.router, grading.router,
-                classes.router, coding.router, coding_assessments.router,
+                classes.router, assignments.router, student.router, coding.router, coding_assessments.router,
                 connections.callback_router, connections.router):
     app.include_router(_router)
     app.include_router(_router, prefix="/api")

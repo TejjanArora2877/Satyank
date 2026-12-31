@@ -18,7 +18,7 @@ from backend.app.config import settings
 from backend.app.errors import UserFacingError, public_error_message
 from backend.app.services.auth.accounts import User
 from backend.app.services.auth.deps import require_admin, require_staff
-from backend.app.services.coding import functions, packages, queue, store, submissions, validation
+from backend.app.services.coding import functions, packages, queue, starters, store, submissions, validation
 from backend.app.services.coding.languages import registry
 from backend.app.uploads import mb_to_bytes, save_upload_limited
 
@@ -52,18 +52,6 @@ def _save_upload(upload: UploadFile, max_mb: float, label: str) -> Path:
 
 # ─── Languages and the judge ─────────────────────────────────────────────────
 
-STDIO_TEMPLATES = {
-    "c": "#include <stdio.h>\n\nint main(void) {\n    \n    return 0;\n}\n",
-    "cpp": "#include <bits/stdc++.h>\nusing namespace std;\n\nint main() {\n    ios::sync_with_stdio(false);\n"
-           "    cin.tie(nullptr);\n    \n    return 0;\n}\n",
-    "java": "import java.util.*;\nimport java.io.*;\n\npublic class Main {\n    public static void main(String[] args) "
-            "throws IOException {\n        BufferedReader in = new BufferedReader(new InputStreamReader(System.in));\n"
-            "        \n    }\n}\n",
-    "python": "import sys\n\n\ndef main():\n    data = sys.stdin.read().split()\n    \n\n\nmain()\n",
-    "javascript": "const lines = require(\"fs\").readFileSync(0, \"utf8\").split(\"\\n\");\n\n",
-    "typescript": "const lines: string[] = require(\"fs\").readFileSync(0, \"utf8\").split(\"\\n\");\n\n",
-    "sql": "-- Write one query; its result is compared with the expected rows\nSELECT\n",
-}
 
 
 @router.get("/languages")
@@ -73,7 +61,7 @@ def list_languages() -> List[Dict[str, Any]]:
         out.append({"id": lid, "name": lang.name, "family": lang.family, "extensions": lang.extensions,
                     "editor": lang.editor, "available": registry.availability(lang) is None,
                     "unavailable_reason": registry.availability(lang), "functions": lid in functions.LANGUAGES,
-                    "template": STDIO_TEMPLATES.get(lang.family, "")})
+                    "template": starters.STDIO_TEMPLATES.get(lang.family, "")})
     return out
 
 
@@ -230,11 +218,7 @@ def starter_code(problem_id: str, language: str, user: User = Depends(require_st
         p = store.get_problem(problem_id, user)
         if language not in store.allowed_languages(p):
             raise UserFacingError("This problem can't be solved in that language.")
-        if p["starter"].get(language):
-            return {"source": p["starter"][language]}
-        if p["kind"] == "function":
-            return {"source": functions.starter(functions.parse_signature(p["signature"]), language)}
-        return {"source": STDIO_TEMPLATES.get(registry.get(language).family, "")}
+        return {"source": starters.for_problem(p, language)}
 
 
 class GroupsRequest(BaseModel):

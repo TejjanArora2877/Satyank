@@ -366,8 +366,10 @@ def calibrate(lang: Language, worker: int = 0, cpu_core: Optional[int] = None, f
         for i in range(CALIBRATION_RUNS + 1):
             folder = work / str(i)
             folder.mkdir()
+            # The program is in the build folder, which only the bind mounts (Linux) or the
+            # profile (macOS) make readable: it must be listed, as when judging
             rr = sandbox.run(argv, str(folder), None, limits, registry.environment(lang),
-                             registry.readable_dirs(lang), worker)
+                             registry.readable_dirs(lang) + [str(build)], worker)
             if rr.status != "ok" or rr.exit_code != 0:
                 raise JudgeError(f"An empty {lang.name} program failed here ({rr.status}, exit code "
                                  f"{rr.exit_code}): {_excerpt(rr.stderr, tail=True)}")

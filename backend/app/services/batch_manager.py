@@ -282,11 +282,13 @@ class BatchManager:
     @classmethod
     def list_batches(cls, limit: int = 20, owner_filter: Tuple[str, list] = ("1=1", [])) -> List[BatchJobResponse]:
         """Most recent batches first, without per-file results (`owner_filter`: a condition
-        from auth.deps.owner_filter)."""
+        from auth.deps.owner_filter). A student's own upload to an assignment is a batch of
+        one file, listed with the assignment instead."""
         where, params = owner_filter
         with get_db() as conn:
             jobs = conn.execute(
-                f"SELECT * FROM batch_jobs WHERE {where} ORDER BY created_at DESC LIMIT ?", (*params, limit)
+                f"SELECT * FROM batch_jobs WHERE {where} AND COALESCE(source, '') != 'student' "
+                "ORDER BY created_at DESC LIMIT ?", (*params, limit)
             ).fetchall()
             return [cls._job_from_row(conn, j, include_results=False) for j in jobs]
 
@@ -487,7 +489,8 @@ class BatchManager:
             stage_durations=stage_durations,
             extraction_ms=round(ext_ms, 2),
             persistence_ms=round(persist_ms, 2),
-            question_results=getattr(grading_response, "question_results", None)
+            question_results=getattr(grading_response, "question_results", None),
+            record_id=grading_response.id
         )
 
     @classmethod

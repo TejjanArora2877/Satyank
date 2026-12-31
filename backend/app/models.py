@@ -225,6 +225,7 @@ class BatchItemResult(BaseModel):
     extraction_ms: Optional[float] = None
     persistence_ms: Optional[float] = None
     question_results: Optional[List[QuestionGradingResult]] = None
+    record_id: Optional[str] = None  # the grading record a completed file was saved as
 
 class BatchJobResponse(BaseModel):
     batch_id: str

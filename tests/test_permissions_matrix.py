@@ -22,6 +22,8 @@ OPEN = {
 # Open to any signed-in user (students included)
 ANY_USER = {"/auth/me", "/auth/password"}
 ADMIN_ONLY_PREFIXES = ("/admin", "/connections")
+# Students' own pages: teachers and admins are refused (they have the staff pages)
+STUDENT_PREFIX = "/student/"
 
 
 def _api_routes(routes, prefix=""):
@@ -63,7 +65,7 @@ def test_anonymous(full, path, method):
 
 @pytest.mark.parametrize("full,path,method", ROUTES)
 def test_student(full, path, method):
-    if path in OPEN or path in ANY_USER or path.startswith(("/docs", "/openapi", "/redoc")):
+    if path in OPEN or path in ANY_USER or path.startswith(("/docs", "/openapi", "/redoc", STUDENT_PREFIX)):
         return
     accounts.create_user("pupil", "Pupil", "student", password="pupil password 1")
     client = TestClient(app, headers=H)
@@ -80,3 +82,25 @@ def test_teacher_on_admin_routes(full, path, method):
     client.post("/api/auth/login", json={"username": "teach", "password": "teach password 1"})
     r = client.request(method, _concrete(full))
     assert r.status_code == 403, f"{method} {full} answered {r.status_code} to a teacher"
+
+
+@pytest.mark.parametrize("full,path,method", [r for r in ROUTES if r[1].startswith(STUDENT_PREFIX)])
+def test_teacher_on_student_routes(full, path, method):
+    accounts.create_user("teach", "Teach", "teacher", password="teach password 1")
+    client = TestClient(app, headers=H)
+    client.post("/api/auth/login", json={"username": "teach", "password": "teach password 1"})
+    r = client.request(method, _concrete(full))
+    assert r.status_code == 403, f"{method} {full} answered {r.status_code} to a teacher"
+
+
+@pytest.mark.parametrize("full,path,method", [r for r in ROUTES if r[1].startswith(STUDENT_PREFIX)
+                                              and "{" in r[1]])
+def test_student_on_someone_elses_work(full, path, method):
+    # Ids that aren't the student's own are simply not found
+    accounts.create_user("pupil", "Pupil", "student", password="pupil password 1")
+    client = TestClient(app, headers=H)
+    client.post("/api/auth/login", json={"username": "pupil", "password": "pupil password 1"})
+    body = {"language": "python", "source": "print(1)"} if method in ("POST", "PUT") else None
+    r = client.request(method, _concrete(full) + ("?language=python" if full.endswith("/starter") else ""),
+                       json=body if "written" not in full else None)
+    assert r.status_code == 404, f"{method} {full} answered {r.status_code}"

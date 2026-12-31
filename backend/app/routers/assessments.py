@@ -475,6 +475,11 @@ def delete_assessment(assessment_id: str, user: User = Depends(require_staff)):
         row = cursor.fetchone()
         if not row:
             raise HTTPException(status_code=404, detail="Assessment not found.")
+        used = cursor.execute("SELECT title FROM assignments WHERE written_assessment_id = ? LIMIT 1",
+                              (assessment_id,)).fetchone()
+        if used:
+            raise HTTPException(status_code=400, detail=f"The assignment “{used['title']}” uses this assessment. "
+                                                        "Delete the assignment first.")
 
         # Cascades to rubric_criteria and assessment_questions; grading_records are kept
         # (their assessment_id becomes NULL and they keep the stored assessment_title)

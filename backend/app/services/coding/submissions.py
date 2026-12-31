@@ -88,7 +88,7 @@ def check_language(lang_id: str, problem: Optional[Dict[str, Any]]) -> None:
 def create(kind: str, user, language: str, source: bytes, problem: Optional[Dict[str, Any]] = None,
            stdin: Optional[str] = None, assessment_id: Optional[str] = None, batch_id: Optional[str] = None,
            student_key: Optional[str] = None, student_name: Optional[str] = None, filename: Optional[str] = None,
-           owner_id: Optional[str] = None, conn=None) -> Dict[str, str]:
+           owner_id: Optional[str] = None, assignment_id: Optional[str] = None, conn=None) -> Dict[str, str]:
     """Stores a submission with its first judgment and queues it: {submission_id, judgment_id}."""
     check_language(language, problem if kind != "solution" else None)
     try:
@@ -103,11 +103,13 @@ def create(kind: str, user, language: str, source: bytes, problem: Optional[Dict
     def write(c):
         _check_rate(c, user, kind)
         c.execute("""INSERT INTO code_submissions (id, owner_id, user_id, kind, problem_id, assessment_id, batch_id,
-                         student_key, student_name, language, source, source_sha256, filename, stdin, created_at)
-                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                         student_key, student_name, language, source, source_sha256, filename, stdin, created_at,
+                         assignment_id)
+                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                   (sid, owner_id if owner_id is not None else (user.id if user else None), user.id if user else None,
                    kind, problem["id"] if problem else None, assessment_id, batch_id, student_key, student_name,
-                   language, text, hashlib.sha256(text.encode("utf-8")).hexdigest(), filename, stdin, ts))
+                   language, text, hashlib.sha256(text.encode("utf-8")).hexdigest(), filename, stdin, ts,
+                   assignment_id))
         c.execute("INSERT INTO code_judgments (id, submission_id, is_current, reason, status, created_at) "
                   "VALUES (?, ?, 1, 'submit', 'queued', ?)", (jid, sid, ts))
         queue.enqueue(c, "judge", jid, queue.PRIORITY[kind], owner_id)
@@ -300,5 +302,15 @@ def get_submission(sid: str) -> Optional[Dict[str, Any]]:
 
 
 def visible(submission: Dict[str, Any], user) -> bool:
-    return (user is None or user.is_admin or submission["owner_id"] in (None, user.id)
-            or submission["user_id"] == user.id)
+    """Staff see their own and shared submissions, and those made for an assignment of a
+    class they teach. (Students read their work through the student routes.)"""
+    if (user is None or user.is_admin or submission["owner_id"] in (None, user.id)
+            or submission["user_id"] == user.id):
+        return True
+    if submission.get("assignment_id") and user.is_staff:
+        with get_db() as conn:
+            return conn.execute("""SELECT 1 FROM assignments a JOIN classes c ON c.id = a.class_id
+                                   WHERE a.id = ? AND (c.owner_id = ? OR EXISTS (SELECT 1 FROM class_members m
+                                         WHERE m.class_id = c.id AND m.user_id = ? AND m.role = 'teacher'))""",
+                                (submission["assignment_id"], user.id, user.id)).fetchone() is not None
+    return False

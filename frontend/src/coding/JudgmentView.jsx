@@ -6,6 +6,7 @@ import { Alert, LoadingRow, ProgressBar } from '../components/ui';
 import { codingApi, verdictOf } from './codingApi';
 
 export function VerdictChip({ verdict, small }) {
+  if (!verdict) return <span className={`verdict verdict-neutral${small ? ' verdict-sm' : ''}`} title="Submitted">{small ? '—' : 'Submitted'}</span>;
   const v = verdictOf(verdict);
   return (
     <span className={`verdict verdict-${v.tone}${small ? ' verdict-sm' : ''}`} title={v.label}>
@@ -34,10 +35,11 @@ function OutputBlock({ label, text }) {
   );
 }
 
-// Expected answer vs the program's output, line by line (teachers see their own tests)
+// Expected answer vs the program's output, line by line. Teachers' tests are loaded by id;
+// a student's result already carries the texts it may show (samples).
 function AnswerDiff({ problemId, test }) {
-  const [expected, setExpected] = useState(null);
-  const [input, setInput] = useState(null);
+  const [expected, setExpected] = useState(test.answer_text || null);
+  const [input, setInput] = useState(test.input_text || null);
   useEffect(() => {
     if (!problemId || !test.test_id) return undefined;
     const controller = new AbortController();
@@ -75,7 +77,8 @@ function AnswerDiff({ problemId, test }) {
 
 function TestRow({ test, index, problemId, defaultOpen }) {
   const [open, setOpen] = useState(defaultOpen);
-  const hasDetail = test.message || test.stdout || test.stderr || problemId;
+  const preloaded = test.input_text || test.answer_text;
+  const hasDetail = test.message || test.stdout || test.stderr || preloaded || (problemId && test.test_id);
   return (
     <li className={`test-row${open ? ' open' : ''}`}>
       <button type="button" className="test-head" onClick={() => setOpen((o) => !o)} disabled={!hasDetail}
@@ -83,7 +86,7 @@ function TestRow({ test, index, problemId, defaultOpen }) {
         {hasDetail ? (open ? <ChevronDown size={15} aria-hidden="true" /> : <ChevronRight size={15} aria-hidden="true" />)
           : <span style={{ width: 15 }} />}
         <span className="test-name">
-          {test.is_sample ? 'Sample' : 'Test'} {test.name || index + 1}
+          {test.name?.startsWith('Hidden test') ? test.name : `${test.is_sample ? 'Sample' : 'Test'} ${test.name || index + 1}`}
           {test.group_name && test.group_name !== 'main' && test.group_name !== 'samples' && (
             <span className="muted"> · {test.group_name}</span>
           )}
@@ -95,7 +98,8 @@ function TestRow({ test, index, problemId, defaultOpen }) {
       {open && (
         <div className="test-body">
           {test.message && <p className="test-message">{test.message}</p>}
-          {problemId && test.test_id && <AnswerDiff problemId={problemId} test={test} />}
+          {test.revealed && <p className="muted">Your teacher shows the first failing hidden test in full.</p>}
+          {((problemId && test.test_id) || preloaded) && <AnswerDiff problemId={problemId} test={test} />}
           <OutputBlock label="Output" text={test.stdout} />
           <OutputBlock label="Error output" text={test.stderr} />
         </div>
@@ -129,18 +133,30 @@ export default function JudgmentView({ judgment, error, pending, problemId, comp
   const passed = tests.filter((t) => t.verdict === 'AC').length;
   const graded = tests.filter((t) => t.verdict !== 'OK').length;
   const firstFail = tests.findIndex((t) => !['AC', 'OK', 'SK'].includes(t.verdict));
+  const hiddenListed = tests.some((t) => !t.is_sample && t.name?.startsWith('Hidden test'));
   return (
     <div className="judgment">
       <div className="judgment-head">
         <VerdictChip verdict={judgment.verdict} />
-        {judgment.max_score > 0 && judgment.verdict !== 'IE' && judgment.verdict !== 'OK' && (
+        {judgment.score != null && judgment.max_score > 0 && judgment.verdict !== 'IE' && judgment.verdict !== 'OK' && (
           <span className="judgment-score">{Number(judgment.score ?? 0).toFixed(judgment.score % 1 ? 1 : 0)} / {judgment.max_score}</span>
         )}
-        {graded > 0 && <span className="muted">{passed} of {graded} tests passed</span>}
+        {graded > 0 && !judgment.hidden && <span className="muted">{passed} of {graded} tests passed</span>}
+        {judgment.hidden?.shown && (
+          <span className="muted">
+            {hiddenListed ? `${passed} of ${graded} tests passed` : `Samples ${passed} of ${graded} · hidden tests ${judgment.hidden.passed} of ${judgment.hidden.total} passed`}
+          </span>
+        )}
         {judgment.provenance?.limits?.time_ms && !compact && (
           <span className="muted judgment-limit">Time limit {formatMs(judgment.provenance.limits.time_ms)}</span>
         )}
       </div>
+      {judgment.hidden && !judgment.hidden.shown && judgment.verdict !== 'IE' && (
+        <Alert tone="info">Submitted. Your teacher shows the sample tests only, so the hidden tests' results stay private.</Alert>
+      )}
+      {judgment.score_hidden && judgment.verdict !== 'IE' && (
+        <p className="muted">Points appear when your teacher releases the grades.</p>
+      )}
       {judgment.message && <Alert tone={judgment.verdict === 'IE' ? 'warning' : 'info'}>{judgment.message}</Alert>}
       {judgment.compile_output && (
         <div className="io-block">

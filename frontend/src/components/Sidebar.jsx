@@ -1,5 +1,5 @@
 import React, { useLayoutEffect, useRef, useState } from 'react';
-import { BookCopy, ChartColumn, ClipboardList, Code2, FileCode2, PenLine, SquareTerminal, GraduationCap, ChevronRight, School, PanelLeftClose, PanelLeftOpen, Monitor, Moon, Sun, Users, CircleUser } from 'lucide-react';
+import { BookCopy, ChartColumn, ClipboardList, Code2, FileCode2, PenLine, SquareTerminal, GraduationCap, ChevronRight, School, PanelLeftClose, PanelLeftOpen, Monitor, Moon, Sun, Users, CircleUser, CalendarCheck } from 'lucide-react';
 import WindowControls, { useDesktopWindow } from './WindowControls';
 import { THEME_ORDER, useTheme } from '../theme';
 
@@ -26,6 +26,7 @@ export const NAV_GROUPS = [
     label: 'Teaching',
     items: [
       { id: 'classes', label: 'Classes', icon: GraduationCap },
+      { id: 'assignments', label: 'Assignments', icon: CalendarCheck },
     ],
   },
   {
