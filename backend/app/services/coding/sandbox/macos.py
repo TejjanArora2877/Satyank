@@ -269,6 +269,8 @@ class MacSandbox(Sandbox):
                 wall_ms = int((time.perf_counter() - start) * 1000)
                 if footprint > limits.memory_mb * 1024:
                     status = "memory_limit"
+                elif limits.cap_processes and len(pids) > limits.max_processes:
+                    status = "process_limit"
                 elif cpu_live > limits.cpu_ms:
                     status = "cpu_limit"
                 elif wall_ms > limits.wall_ms:

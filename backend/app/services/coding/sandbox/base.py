@@ -34,6 +34,12 @@ class Limits:
     # Linux basic mode only: also cap the address space at memory_mb. Right for native code;
     # wrong for the JVM and V8, which reserve far more address space than they use.
     limit_address_space: bool = False
+    # A student's program that may start processes (Bash, R): its process count is capped in
+    # every mode. Windows' job and Linux's cgroup cap every run already; Linux basic mode adds
+    # RLIMIT_NPROC inside the sandbox (counted per user namespace), and both basic Linux and
+    # macOS stop the run when the watchdog sees more processes. Compilers are trusted and
+    # left out: their threads would count against RLIMIT_NPROC.
+    cap_processes: bool = False
 
 
 @dataclass

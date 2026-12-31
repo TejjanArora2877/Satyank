@@ -30,7 +30,8 @@ export default function PlaygroundPage() {
   const { judgment, error: judgeError, pending } = useJudgment(judgmentId);
   const consoleRef = useRef(null);
 
-  const runnable = (languages || []).filter((l) => l.family !== 'sql');
+  // SQL needs a problem's tables and web pages a browser: neither runs here
+  const runnable = (languages || []).filter((l) => l.family !== 'sql' && l.family !== 'web');
   const current = runnable.find((l) => l.id === language);
   const source = sources[language] ?? current?.template ?? '';
 
@@ -71,7 +72,7 @@ export default function PlaygroundPage() {
                     onChange={(e) => { setLanguage(e.target.value); setResetKey((k) => k + 1); }}>
               {runnable.map((l) => (
                 <option key={l.id} value={l.id} disabled={!l.available}>
-                  {l.name}{l.available ? '' : ' (not installed)'}
+                  {l.name}{l.available ? '' : (l.installable ? ' (not installed)' : ' (not offered here)')}
                 </option>
               ))}
             </select>

@@ -248,7 +248,8 @@ def compile_source(code: str, lang: Language, build: Path, worker: int, memory_m
     values["build"] = str(build)
     files.update(registry.support_files(lang, "\n".join(files.values())))
     ext = os.path.splitext(filename)[1]
-    values["srcs"] = "\0".join([filename] + sorted(n for n in files if n != filename and n.endswith(ext) and ext == ".java"))
+    values["srcs"] = "\0".join([filename] + sorted(n for n in files if n != filename and n.endswith(ext)
+                                                   and ext in (".java", ".cs", ".kt")))
     for name, text in files.items():
         (build / name).parent.mkdir(parents=True, exist_ok=True)
         (build / name).write_text(text, encoding="utf-8", newline="")
@@ -268,12 +269,17 @@ def compile_source(code: str, lang: Language, build: Path, worker: int, memory_m
                     max_processes=32, max_output_bytes=COMPILE_OUTPUT_BYTES, max_stderr_bytes=COMPILE_OUTPUT_BYTES,
                     max_write_bytes=1024 * 1024 * 1024)
     step_values = dict(values, src=program.check_src) if program and program.check_src and step == "check" else values
-    argv = _absolute_program(registry.command(lang, step, step_values))
+    steps = registry.commands(lang, step_values) if step == "compile" else [registry.command(lang, step, step_values)]
     started = time.perf_counter()
-    rr = sandbox.run(argv, str(build), None, limits, registry.environment(lang),
-                     registry.readable_dirs(lang), worker)
+    raw = b""
+    for argv in steps:
+        rr = sandbox.run(_absolute_program(argv), str(build), None, limits, registry.environment(lang, step_values),
+                         registry.readable_dirs(lang), worker)
+        raw += rr.stdout + rr.stderr
+        if rr.status != "ok" or rr.exit_code != 0:
+            break
     seconds = time.perf_counter() - started
-    output = _clean_paths((rr.stdout + rr.stderr).decode("utf-8", errors="replace"), build)
+    output = _clean_paths(raw.decode("utf-8", errors="replace"), build)
     output = checkers.normalize(output.encode()).decode().strip()
     if rr.status in ("cpu_limit", "wall_limit"):
         return Build(False, build, values, output=f"Compilation took longer than {settings.CODE_COMPILE_TIMEOUT_S} s.\n{output}".strip(), seconds=seconds)
@@ -307,6 +313,14 @@ EMPTY_PROGRAMS = {
     "javascript": "\n",
     "typescript": "const done: number = 0;\n",
     "sql": "SELECT 1;\n",
+    "csharp": "class Program { static void Main() { } }\n",
+    "go": "package main\n\nfunc main() {}\n",
+    "rust": "fn main() {}\n",
+    "kotlin": "fun main() {}\n",
+    "php": "<?php\n",
+    "ruby": "\n",
+    "r": "invisible(0)\n",
+    "bash": ":\n",
 }
 
 
@@ -360,7 +374,8 @@ def calibrate(lang: Language, worker: int = 0, cpu_core: Optional[int] = None, f
         work.mkdir()
         sandbox.prepare_dir(str(work), worker, writable=True)
         argv = _absolute_program(registry.command(lang, "run", b.values))
-        limits = Limits(cpu_ms=10_000, wall_ms=20_000,
+        limits = Limits(cpu_ms=10_000, wall_ms=20_000, max_processes=lang.run_processes,
+                        cap_processes=lang.run_processes > 1,
                         memory_mb=settings.CODE_DEFAULT_MEMORY_MB + lang.memory_extra_mb, cpu_core=cpu_core)
         cpu, mem = [], []
         for i in range(CALIBRATION_RUNS + 1):
@@ -368,7 +383,7 @@ def calibrate(lang: Language, worker: int = 0, cpu_core: Optional[int] = None, f
             folder.mkdir()
             # The program is in the build folder, which only the bind mounts (Linux) or the
             # profile (macOS) make readable: it must be listed, as when judging
-            rr = sandbox.run(argv, str(folder), None, limits, registry.environment(lang),
+            rr = sandbox.run(argv, str(folder), None, limits, registry.environment(lang, b.values),
                              registry.readable_dirs(lang) + [str(build)], worker)
             if rr.status != "ok" or rr.exit_code != 0:
                 raise JudgeError(f"An empty {lang.name} program failed here ({rr.status}, exit code "
@@ -425,6 +440,15 @@ MEMORY_ERRORS = {
     "cpp": ("std::bad_alloc",),
     "c": (),
     "sql": ("MemoryError", "SQL error: out of memory"),
+    # At its heap limit .NET may fail fast with just "Out of memory." (exit 0xE0434352)
+    "csharp": ("System.OutOfMemoryException", "Out of memory."),
+    "go": ("runtime: out of memory", "fatal error: out of memory"),
+    "rust": ("memory allocation of",),
+    "kotlin": ("java.lang.OutOfMemoryError",),
+    "php": ("Allowed memory size of",),
+    "ruby": ("failed to allocate memory (NoMemoryError)",),
+    "r": ("cannot allocate vector of size",),
+    "bash": (),
 }
 
 
@@ -450,7 +474,30 @@ def _crash_message(lang: Language, rr: RunResult) -> str:
                 break
     elif lang.family == "sql":
         detail = next((line for line in lines if line.startswith("SQL error")), "")
-    if "StackOverflowError" in stderr or "RecursionError" in stderr or "Maximum call stack size exceeded" in stderr:
+    elif lang.family == "kotlin":
+        for line in lines:
+            m = re.search(r"(?:Exception in thread \"\S+\" )?((?:java|javax|kotlin)\.[\w.$]+(?:Exception|Error)\b.*)", line)
+            if m:
+                detail = m.group(1)
+                break
+    elif lang.family == "csharp":
+        detail = next((m.group(1) for line in lines if (m := re.match(r"^Unhandled exception\. (System\.\S+.*)", line))), "")
+    elif lang.family == "go":
+        detail = next((line for line in lines if line.startswith(("panic:", "fatal error:"))), "")
+    elif lang.family == "rust":
+        detail = next((line for line in lines if "panicked at" in line or line.startswith("memory allocation of")), "")
+        idx = next((i for i, line in enumerate(lines) if "panicked at" in line), None)
+        if idx is not None and idx + 1 < len(lines):
+            detail = lines[idx + 1]   # the panic message follows the location line
+    elif lang.family == "php":
+        detail = next((line for line in lines if line.startswith(("PHP Fatal error", "Fatal error", "PHP Warning"))), "")
+    elif lang.family == "ruby":
+        detail = next((line for line in lines if re.search(r"\(\w*(Error|Exception)\)", line)), "")
+    elif lang.family == "r":
+        detail = next((line for line in lines if line.startswith("Error")), "")
+    if any(sign in stderr for sign in ("StackOverflowError", "RecursionError", "Maximum call stack size exceeded",
+                                       "Stack overflow.", "has overflowed its stack", "goroutine stack exceeds",
+                                       "stack level too deep", "infinite recursion", "Maximum function nesting level")):
         reason = "Stack overflow (recursion too deep)"
     else:
         reason = rr.crash_reason or (f"The program exited with code {rr.exit_code}" if rr.exit_code is not None else "The program crashed")
@@ -473,6 +520,8 @@ def _classify(lang: Language, rr: RunResult, eff: EffectiveLimits) -> Optional[T
     if rr.status == "output_limit":
         return "OLE", f"The program wrote more than {eff.output_bytes // (1024 * 1024)} MB."
     if rr.status == "process_limit":
+        if lang.run_processes > 1:
+            return "RE", f"The program started more than {lang.run_processes} processes at once, which isn't allowed."
         return "RE", "The program tried to start another program, which isn't allowed."
     if rr.status != "ok":
         return "IE", f"Unexpected sandbox status {rr.status}"
@@ -511,9 +560,10 @@ def _run_once(ctx: _Context, test: TestCase, index: int, attempt: int) -> Tuple[
             shutil.copyfile(test.input_path, folder / ctx.limits.input_file)
         stdin_path = None
     limits = Limits(cpu_ms=ctx.eff.kill_ms, wall_ms=ctx.eff.wall_ms, memory_mb=ctx.eff.sandbox_memory_mb,
+                    max_processes=ctx.lang.run_processes, cap_processes=ctx.lang.run_processes > 1,
                     max_output_bytes=ctx.eff.output_bytes,
                     max_write_bytes=ctx.eff.output_bytes + EXTRA_WRITE_BYTES, cpu_core=ctx.cpu_core,
-                    limit_address_space=ctx.lang.family in ("c", "cpp"))
+                    limit_address_space=ctx.lang.family in ("c", "cpp", "rust"))
     rr = sandbox.run(ctx.argv, str(folder), stdin_path, limits, ctx.env, ctx.readable, ctx.worker)
     return rr, folder
 
@@ -545,7 +595,7 @@ def _check(ctx: _Context, test: TestCase, index: int, output: bytes) -> checkers
     argv += [str(folder / "input.txt"), str(folder / "output.txt"), str(folder / "answer.txt")]
     limits = Limits(cpu_ms=10_000, wall_ms=20_000, memory_mb=1024 + clang.memory_extra_mb, cpu_core=ctx.cpu_core)
     # The checker's build folder is outside the run folder: it must be made readable, as for the program
-    rr = sandbox.run(argv, str(folder), None, limits, registry.environment(clang),
+    rr = sandbox.run(argv, str(folder), None, limits, registry.environment(clang, ctx.checker_build.values),
                      registry.readable_dirs(clang) + [str(ctx.checker_build.folder)], ctx.worker)
     shutil.rmtree(folder, ignore_errors=True)
     if rr.status != "ok":
@@ -668,7 +718,7 @@ def judge(
         sandbox.prepare_dir(str(work), worker, writable=True)
         ctx = _Context(
             lang=lang, argv=_absolute_program(registry.command(lang, "run", build.values)),
-            env=registry.environment(lang), readable=registry.readable_dirs(lang) + [str(build_dir)],
+            env=registry.environment(lang, build.values), readable=registry.readable_dirs(lang) + [str(build_dir)],
             eff=eff, limits=limits, checker=checker, checker_build=checker_build, work=work,
             worker=worker, cpu_core=cpu_core, excerpt_bytes=excerpt_bytes, keep_outputs=keep_outputs,
         )

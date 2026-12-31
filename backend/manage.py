@@ -35,8 +35,15 @@ def cmd_runtimes(args) -> int:
     if args.action == "list":
         print(f"Platform: {toolchains.platform_key()}")
         for row in toolchains.status():
-            state = "installed" if row["installed"] else ("not installed" if row["available"] else "not available here")
-            print(f"  {row['name']:<11} {row['version'] or '-':<14} {state:<19} {row['path'] or ''}")
+            if row["installed"]:
+                state = "installed"
+            elif row["available"]:
+                state = "not installed"
+            elif row["system"]:
+                state = "from this computer"
+            else:
+                state = "not available here"
+            print(f"  {row['name']:<11} {row['version'] or '-':<14} {state:<19} {row['path'] or row['note'] or ''}")
         return 0
 
     names = args.names or [r["name"] for r in toolchains.status() if r["available"]]

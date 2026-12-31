@@ -49,11 +49,19 @@ class Language:
     time_factor: float = 1.0
     memory_extra_mb: int = 0
     compile_memory_mb: int = 1024
+    run_processes: int = 1    # processes a test run may have (Bash runs other programs; Rscript starts R)
     editor: str = ""
 
     @property
     def compiled(self) -> bool:
         return self.compile is not None
+
+    @property
+    def compile_steps(self) -> List[List[str]]:
+        """The compile commands, run in order (Go compiles, then links)."""
+        if self.compile is None:
+            return []
+        return self.compile if self.compile and isinstance(self.compile[0], list) else [self.compile]
 
 
 @lru_cache(maxsize=1)
@@ -135,26 +143,60 @@ def _macos_sdk() -> str:
         return ""
 
 
+@lru_cache(maxsize=None)
+def _system_runtime(name: str) -> Tuple[Path, str]:
+    """(bin folder, version) of a runtime this OS provides (PHP, Ruby, R, Bash on Linux/macOS)."""
+    spec = toolchains.system_runtime(name)
+    for folder in spec.paths:
+        if all(os.access(os.path.join(folder, prog), os.X_OK) for prog in spec.programs):
+            break
+    else:
+        raise LanguageUnavailable(f"{spec.title} isn't installed: {spec.hint}")
+    try:
+        done = subprocess.run([os.path.join(folder, spec.programs[0]), *spec.version_args],
+                              capture_output=True, text=True, timeout=60)
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise LanguageUnavailable(f"{spec.title} didn't start: {exc}")
+    text = (done.stdout + "\n" + done.stderr).strip()
+    first = next((line.strip() for line in text.splitlines() if line.strip()), "")
+    ver = _version_tuple(text)
+    if spec.min_version and (not ver or ver < _version_tuple(spec.min_version)):
+        raise LanguageUnavailable(f"{spec.title} {spec.min_version} or later is needed (found {first or 'unknown'}).")
+    return Path(folder), first[:120]
+
+
+def _is_system(name: str) -> bool:
+    if name == "gcc":
+        return OS_KEY != "windows"
+    return toolchains.artifact(name) is None and toolchains.system_runtime(name) is not None
+
+
 def runtime_bin(name: str) -> Path:
     """Folder holding runtime `name`'s programs."""
     if name == "gcc" and OS_KEY != "windows":
         return _system_compiler()[0]
+    art = toolchains.artifact(name)
+    if art is None:
+        if toolchains.system_runtime(name) is not None:
+            return _system_runtime(name)[0]
+        raise LanguageUnavailable(toolchains.unavailable_reason(name)
+                                  or f"{name} is not available on {toolchains.platform_key()}.")
     home = toolchains.runtime_home(name)
     if home is None:
-        art = toolchains.artifact(name)
-        if art is None:
-            raise LanguageUnavailable(f"{name} is not available on {toolchains.platform_key()}.")
+        missing = art.title
         raise LanguageUnavailable(
-            f"{art.title} is not installed. Run `python -m backend.manage runtimes install {name}`."
+            f"{missing} is not installed. Run `python -m backend.manage runtimes install {name}`."
         )
     if name in ("python", "node") and OS_KEY == "windows":
         return home  # python.exe / node.exe sit at the top of the Windows builds
-    return home / "bin"
+    return home / art.bin if art.bin else home
 
 
 def runtime_home(name: str) -> Path:
     if name == "gcc" and OS_KEY != "windows":
         return _system_compiler()[0].parent
+    if _is_system(name):
+        return _system_runtime(name)[0].parent
     runtime_bin(name)  # raises a helpful error when missing
     return toolchains.runtime_home(name)
 
@@ -162,6 +204,8 @@ def runtime_home(name: str) -> Path:
 def runtime_version(name: str) -> str:
     if name == "gcc" and OS_KEY != "windows":
         return _system_compiler()[1]
+    if _is_system(name):
+        return _system_runtime(name)[1]
     art = toolchains.artifact(name)
     return f"{name} {art.version}" if art else name
 
@@ -172,8 +216,19 @@ def readable_dirs(lang: Language) -> List[str]:
     for name in lang.runtimes:
         if name == "gcc" and OS_KEY != "windows":
             continue  # system folders are readable in the Linux/macOS sandboxes already
+        if _is_system(name):
+            spec = toolchains.system_runtime(name)
+            folder = _system_runtime(name)[0]
+            extra = [d for d in spec.readable if os.path.isdir(d)]
+            if not str(folder).startswith(("/usr/", "/bin")):
+                # Homebrew: the prefix (/opt/homebrew, /usr/local) holds the program's own
+                # libraries; its real Cellar folder is under the same prefix
+                real = Path(os.path.realpath(folder / spec.programs[0]))
+                extra += [str(folder.parent), str(real.parent.parent)]
+            dirs.extend(extra)
+            continue
         dirs.append(str(runtime_home(name)))
-    return dirs
+    return list(dict.fromkeys(dirs))
 
 
 def availability(lang: Language) -> Optional[str]:
@@ -187,6 +242,19 @@ def availability(lang: Language) -> Optional[str]:
     except LanguageUnavailable as exc:
         return str(exc)
     return None
+
+
+def installable(lang: Language) -> bool:
+    """Whether every runtime the language needs can be installed (or found) on this OS, so
+    an unavailable language is only waiting for `runtimes install`, not impossible here."""
+    if lang.family == "web":
+        return True
+    for name in lang.runtimes:
+        if name == "gcc" and OS_KEY != "windows":
+            continue
+        if toolchains.artifact(name) is None and toolchains.system_runtime(name) is None:
+            return False
+    return True
 
 
 def toolchain_versions(lang: Language) -> Dict[str, str]:
@@ -259,13 +327,17 @@ def _fill(template: List[str], values: Dict[str, str]) -> List[str]:
             if key not in values:
                 raise KeyError(f"Unknown placeholder {{{key}}} in a language profile")
             return values[key]
-        out.append(re.sub(r"\{([a-z:]+)\}", repl, part))
+        out.append(re.sub(r"\{([a-z][a-z:-]*)\}", repl, part))
     return out
 
 
 def placeholder_values(src: str, memory_mb: int, extra: Optional[Dict[str, str]] = None) -> Dict[str, str]:
+    goarch = "arm64" if toolchains.platform_key().endswith("arm64") else "amd64"
     values = {
         "exe": EXE,
+        "cpsep": os.pathsep,                                   # Java class path separator
+        "goplat": f"{ {'macos': 'darwin'}.get(OS_KEY, OS_KEY)}_{goarch}",   # Go's tool folder
+        "memhex": f"{memory_mb * 1024 * 1024:x}",              # .NET's heap limit is hexadecimal
         "pyexe": ".exe" if OS_KEY == "windows" else "3",
         "src": src,
         "srcs": src,          # every source file, NUL-separated (one argv part each); compile fills it for multi-file programs
@@ -278,14 +350,23 @@ def placeholder_values(src: str, memory_mb: int, extra: Optional[Dict[str, str]]
 
 
 def command(lang: Language, which: str, values: Dict[str, str]) -> Optional[List[str]]:
+    if which == "compile":
+        steps = commands(lang, values)
+        return steps[0] if steps else None
     template = getattr(lang, which)
     if template is None:
         return None
     return _fill(template, values)
 
 
-def environment(lang: Language) -> Dict[str, str]:
-    """The program's whole environment (Satyank's own is never passed on)."""
+def commands(lang: Language, values: Dict[str, str]) -> List[List[str]]:
+    """Every compile command, filled in."""
+    return [_fill(step, values) for step in lang.compile_steps]
+
+
+def environment(lang: Language, values: Optional[Dict[str, str]] = None) -> Dict[str, str]:
+    """The program's whole environment (Satyank's own is never passed on). Values may use the
+    same placeholders as commands, given `values` (a variable that needs one is left out without)."""
     env = {"TZ": "UTC", "LANG": "C.UTF-8", "LC_ALL": "C.UTF-8"}
     if OS_KEY != "windows":
         env["PATH"] = "/usr/bin:/bin"
@@ -296,9 +377,13 @@ def environment(lang: Language) -> Dict[str, str]:
             env["PATH"] = str(runtime_bin("gcc"))
         except LanguageUnavailable:
             pass
-    if lang.family in ("c", "cpp") and OS_KEY == "macos" and _macos_sdk():
+    if lang.family in ("c", "cpp", "rust") and OS_KEY == "macos" and _macos_sdk():
         env["SDKROOT"] = _macos_sdk()
-    env.update(lang.env)
+    for key, value in lang.env.items():
+        if "{" not in value:
+            env[key] = value
+        elif values is not None:
+            env[key] = _fill([value], values)[0]
     return env
 
 
@@ -362,9 +447,44 @@ NODE_STDIO_CJS = """for (const s of [process.stdout, process.stderr]) {
 """
 
 
+# Compiled with every C# program (its own file, so the student's line numbers don't move):
+# UTF-8 standard streams on every OS (Windows would use the OEM code page when they are
+# redirected), and buffered output, flushed at exit, as Java and C++ programs get.
+CSHARP_CONSOLE_CS = """\
+namespace SatyankJudge
+{
+    internal static class ConsoleSetup
+    {
+        [System.Runtime.CompilerServices.ModuleInitializer]
+        internal static void Init()
+        {
+            var utf8 = new System.Text.UTF8Encoding(false);
+            System.Console.SetIn(new System.IO.StreamReader(System.Console.OpenStandardInput(), utf8, false, 1 << 16));
+            var output = new System.IO.StreamWriter(System.Console.OpenStandardOutput(), utf8, 1 << 16) { AutoFlush = false };
+            System.Console.SetOut(output);
+            System.AppDomain.CurrentDomain.ProcessExit += (s, e) => output.Flush();
+        }
+    }
+}
+"""
+
+
+def _dotnet_runtimeconfig() -> str:
+    """Tells `dotnet main.dll` which runtime to use: the pinned one."""
+    art = toolchains.artifact("dotnet")
+    version = art.version if art else "10.0.0"
+    major = version.split(".")[0]
+    return ('{"runtimeOptions": {"tfm": "net%s.0", "framework": {"name": "Microsoft.NETCore.App", "version": "%s"}, '
+            '"configProperties": {"System.GC.Server": false, "System.GC.Concurrent": false, '
+            '"System.Globalization.Invariant": true}}}\n') % (major, version)
+
+
 def support_files(lang: Language, code: str = "") -> Dict[str, str]:
     """Extra files the judge writes next to the source (name -> text)."""
     files: Dict[str, str] = {}
+    if lang.family == "csharp":
+        files["main.runtimeconfig.json"] = _dotnet_runtimeconfig()
+        files["satyank-console.cs"] = CSHARP_CONSOLE_CS
     if lang.family == "typescript":
         files["node-globals.d.ts"] = NODE_GLOBALS_DTS
     if lang.family in ("javascript", "typescript"):

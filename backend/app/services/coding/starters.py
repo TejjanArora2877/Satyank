@@ -20,6 +20,21 @@ STDIO_TEMPLATES = {
     "javascript": "const lines = require(\"fs\").readFileSync(0, \"utf8\").split(\"\\n\");\n\n",
     "typescript": "const lines: string[] = require(\"fs\").readFileSync(0, \"utf8\").split(\"\\n\");\n\n",
     "sql": "-- Write one query; its result is compared with the expected rows\nSELECT\n",
+    "csharp": "using System;\nusing System.IO;\nusing System.Linq;\nusing System.Collections.Generic;\n\n"
+              "class Program\n{\n    static void Main()\n    {\n        var input = Console.In.ReadToEnd()"
+              ".Split((char[])null, StringSplitOptions.RemoveEmptyEntries);\n        \n    }\n}\n",
+    "go": "package main\n\nimport (\n\t\"bufio\"\n\t\"fmt\"\n\t\"os\"\n)\n\nfunc main() {\n"
+          "\tin := bufio.NewReader(os.Stdin)\n\tout := bufio.NewWriter(os.Stdout)\n\tdefer out.Flush()\n\n"
+          "\tvar n int\n\tfmt.Fscan(in, &n)\n\t\n}\n",
+    "rust": "use std::io::{self, Read, Write};\n\nfn main() {\n    let mut input = String::new();\n"
+            "    io::stdin().read_to_string(&mut input).unwrap();\n    let mut it = input.split_ascii_whitespace();\n"
+            "    let out = io::stdout();\n    let mut out = io::BufWriter::new(out.lock());\n    \n}\n",
+    "kotlin": "import java.io.*\nimport java.util.*\n\nfun main() {\n    val reader = BufferedReader(InputStreamReader(System.`in`))\n"
+              "    \n}\n",
+    "php": "<?php\n$input = stream_get_contents(STDIN);\n$tokens = preg_split('/\\s+/', trim($input));\n\n",
+    "ruby": "input = $stdin.read.split\n\n",
+    "r": "con <- file(\"stdin\")\nlines <- readLines(con)\nclose(con)\n\n",
+    "bash": "#!/bin/bash\nread -r n\n\n",
 }
 
 

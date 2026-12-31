@@ -71,7 +71,7 @@ export default function ProblemTry({ problem }) {
       <div className="workspace-bar">
         <label className="visually-hidden" htmlFor="try-lang">Language</label>
         <select id="try-lang" className="form-select form-select-sm" value={language || ''} onChange={(e) => { setLanguage(e.target.value); rememberLanguage(e.target.value); }}>
-          {allowed.map((l) => <option key={l.id} value={l.id} disabled={!l.available}>{l.name}{l.available ? '' : ' (not installed)'}</option>)}
+          {allowed.map((l) => <option key={l.id} value={l.id} disabled={!l.available}>{l.name}{l.available ? '' : (l.installable ? ' (not installed)' : ' (not offered here)')}</option>)}
         </select>
         <span className="muted workspace-hint">Ctrl+Enter runs · Ctrl+Shift+Enter submits</span>
         <button type="button" className="btn btn-secondary btn-sm" onClick={() => send(false)} disabled={pending || !lang?.available}>

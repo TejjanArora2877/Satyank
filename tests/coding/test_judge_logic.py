@@ -48,8 +48,9 @@ def test_every_profile_resolves_its_placeholders():
     for lang in registry.all_languages().values():
         values = registry.placeholder_values(lang.source, 256, {"class": "Main"})
         values["build"] = "/build"
-        for step in ("compile", "check", "run"):
-            template = getattr(lang, step)
+        templates = [("compile", t) for t in lang.compile_steps] + [(s, getattr(lang, s)) for s in ("check", "run")]
+        templates.append(("env", list(lang.env.values())))
+        for step, template in templates:
             if not template:
                 continue
             for part in template:

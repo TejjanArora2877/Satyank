@@ -62,7 +62,7 @@ jobs:
       matrix:
         os: [ubuntu-24.04, windows-latest, macos-latest]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 40
+    timeout-minutes: 60
     env:
       PIP_DISABLE_PIP_VERSION_CHECK: "1"
       CODE_RUNTIMES_DIR: ${{ github.workspace }}/.runtimes
@@ -81,12 +81,23 @@ jobs:
 
       # bubblewrap for the sandbox, GCC (with static libc) for C and C++. Ubuntu 24.04 blocks
       # unprivileged user namespaces through AppArmor by default; bubblewrap needs them.
-      - name: Install bubblewrap and GCC (Linux)
+      # PHP, Ruby, R and Bash come from the system on Linux and macOS (Tier 2)
+      - name: Install bubblewrap, GCC, PHP, Ruby and R (Linux)
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y bubblewrap build-essential
+          sudo apt-get install -y bubblewrap build-essential php-cli ruby r-base-core
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+
+      # Tier 2 languages that must pass on this OS (others are tested where they are found)
+      - name: Choose the required Tier 2 languages
+        shell: bash
+        run: |
+          case "${{ runner.os }}" in
+            Linux) echo "SATYANK_REQUIRE_LANGS=csharp,go,rust,kotlin,php,ruby,r,bash" >> "$GITHUB_ENV" ;;
+            Windows) echo "SATYANK_REQUIRE_LANGS=csharp,go,rust,kotlin,php" >> "$GITHUB_ENV" ;;
+            macOS) echo "SATYANK_REQUIRE_LANGS=csharp,go,rust,kotlin,bash" >> "$GITHUB_ENV" ;;
+          esac
 
       - name: Cache language runtimes
         uses: actions/cache@v6

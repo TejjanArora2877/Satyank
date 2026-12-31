@@ -1,12 +1,16 @@
 """
-Every Tier 1 language, in the real sandbox: the same programs must get the same verdicts
-on Windows, Linux and macOS.
+Every language, in the real sandbox: the same programs must get the same verdicts on
+Windows, Linux and macOS. A Tier 2 language is offered on an OS only where this passes.
 """
 import pytest
 
 from backend.app.services.coding import judge as J
+from backend.app.services.coding import starters
 
-from .conftest import TIER1
+from . import tier2_programs as T2
+from .conftest import TIER1, TIER2
+
+LANGS = TIER1 + TIER2
 
 # Sum all integers on stdin
 SUM = {
@@ -91,11 +95,15 @@ FLOOD = {
     "typescript": 'const s: string = "spam ".repeat(2000) + "\\n";\nfor (;;) process.stdout.write(s);\n',
 }
 
+for _table, _extra in ((SUM, T2.SUM), (ECHO, T2.ECHO), (EXIT3, T2.EXIT3), (CE_LINE3, T2.CE_LINE3),
+                       (CE_MARKER, T2.CE_MARKER), (BUSY, T2.BUSY), (ALLOC, T2.ALLOC), (FLOOD, T2.FLOOD)):
+    _table.update(_extra)
+
 FAST = J.ProblemLimits(time_limit_ms=1000, memory_mb=256, output_limit_mb=1,
-                       time_factors={lang: 1.0 for lang in TIER1})
+                       time_factors={lang: 1.0 for lang in LANGS})
 
 
-@pytest.fixture(params=TIER1)
+@pytest.fixture(params=LANGS)
 def lang(request, language):
     return language(request.param).id
 
@@ -109,6 +117,8 @@ def test_accepts_correct_answers(lang, make_tests):
 
 
 def test_large_input(lang, make_tests):
+    if lang == "bash":
+        pytest.skip("Bash reads a million lines far too slowly for any time limit: that is the language, not the judge.")
     numbers = "\n".join(str(i) for i in range(1, 1_000_001)) + "\n"   # ~6.9 MB
     tests = make_tests([(numbers, f"{1_000_000 * 1_000_001 // 2}\n")])
     j = J.judge(SUM[lang].encode(), lang, tests)
@@ -129,6 +139,8 @@ def test_exit_code_is_a_runtime_error(lang, make_tests):
 
 
 def test_compile_error_points_at_the_line(lang, make_tests):
+    if lang not in CE_LINE3:
+        pytest.skip("R has no syntax check before it runs: a syntax error is a runtime error.")
     j = J.judge(CE_LINE3[lang].encode(), lang, make_tests([("", "")]))
     assert j.verdict == "CE"
     assert CE_MARKER[lang] in j.compile_output, j.compile_output
@@ -156,3 +168,29 @@ def test_same_verdict_every_time(lang, make_tests):
     runs = [J.judge(SUM[lang].encode(), lang, tests) for _ in range(3)]
     assert {r.verdict for r in runs} == {"WA"}
     assert len({tuple((t.verdict, t.stdout) for t in r.tests) for r in runs}) == 1
+
+
+def test_the_starter_compiles(lang, make_tests):
+    """The template a student starts from must build, and run on a small input."""
+    j = J.judge(starters.STDIO_TEMPLATES[lang].encode(), lang, make_tests([("1\n", "")]))
+    assert j.verdict not in ("CE", "IE"), (j.compile_output, [(t.verdict, t.message) for t in j.tests])
+
+
+@pytest.mark.parametrize("tier2", TIER2)
+def test_standard_library_loads(tier2, language, make_tests):
+    """A program that imports from the standard library: its files must load in the sandbox."""
+    lang = language(tier2).id
+    j = J.judge(T2.STDLIB[lang].encode(), lang, make_tests([("1 2\n", "3\n")]))
+    assert j.verdict == "AC", (j.compile_output, [(t.verdict, t.message, t.stderr[-300:]) for t in j.tests])
+
+
+def test_a_fork_bomb_is_contained(language, make_tests):
+    """Bash may run other programs, but only a few at once: a fork bomb must end as a
+    runtime error or a time limit, inside the sandbox, never as a judge failure."""
+    lang = language("bash").id
+    bomb = "f() { f | f & }\nf\nwait\n"
+    j = J.judge(bomb.encode(), lang, make_tests([("", "")]), limits=FAST)
+    assert j.verdict in ("RE", "TLE", "WA"), (j.verdict, [(t.verdict, t.message) for t in j.tests])
+    # and the judge still works afterwards
+    ok = J.judge(SUM[lang].encode(), lang, make_tests([("1 2\n", "3\n")]))
+    assert ok.verdict == "AC"

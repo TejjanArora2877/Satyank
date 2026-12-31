@@ -212,7 +212,7 @@ export default function Workspace() {
             <label className="visually-hidden" htmlFor="ws-lang">Language</label>
             <select id="ws-lang" className="form-select form-select-sm" value={language || ''}
                     onChange={(e) => { setLanguage(e.target.value); rememberLanguage(e.target.value); }}>
-              {data.languages.map((l) => <option key={l.id} value={l.id} disabled={!l.available}>{l.name}{l.available ? '' : ' (not installed)'}</option>)}
+              {data.languages.map((l) => <option key={l.id} value={l.id} disabled={!l.available}>{l.name}{l.available ? '' : ' (not available)'}</option>)}
             </select>
             <span className="muted workspace-hint">{saved ? `Saved ${formatDateTime(saved)}` : 'Saved as you type'}{a.block_paste ? ' · paste only from this editor' : ''}</span>
             <button type="button" className="btn btn-secondary btn-sm" onClick={() => send(false)} disabled={pending || !lang?.available || a.status !== 'published' || (timed && !working)}

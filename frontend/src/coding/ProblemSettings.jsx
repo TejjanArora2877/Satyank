@@ -331,7 +331,7 @@ export function ProblemSettings({ problem, onSaved }) {
               <label key={l.id} className="check-row">
                 <input type="checkbox" checked={langs.includes(l.id)}
                        onChange={(e) => setLangs(e.target.checked ? [...langs, l.id] : langs.filter((x) => x !== l.id))} />
-                <span>{l.name}{l.available ? '' : <span className="muted"> (not installed)</span>}</span>
+                <span>{l.name}{l.available ? '' : <span className="muted">{l.installable ? ' (not installed)' : ' (not offered here)'}</span>}</span>
               </label>
             ))}
           </div>

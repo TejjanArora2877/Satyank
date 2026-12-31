@@ -32,7 +32,7 @@ from typing import Any, List, Optional
 from .judge import RESULT_FILE_PREFIX, Program
 from .languages.registry import JAVA_PACKAGE, Language, SourceProblem, _strip_java_comments_and_strings
 
-LANGUAGES = ("python", "java", "cpp", "javascript", "typescript")
+LANGUAGES = ("python", "java", "cpp", "javascript", "typescript", "csharp", "kotlin")
 SCALARS = ("int", "long", "double", "bool", "char", "string")
 NODES = ("ListNode", "TreeNode")
 RESULT_FILE = RESULT_FILE_PREFIX + "result.json"
@@ -340,6 +340,16 @@ def starter(sig: Signature, lang_id: str) -> str:
         ret = "void" if sig.returns == "void" else _ts_type(sig.returns)
         head = TS_NODES if nodes else ""
         return f"{head}function {f}({args}): {ret} {{\n    \n}}\n"
+    if lang_id == "csharp":
+        args = ", ".join(f"{_cs_type(p.type)} {p.name}" for p in sig.params)
+        ret = "void" if sig.returns == "void" else _cs_type(sig.returns)
+        head = "using System;\nusing System.Collections.Generic;\nusing System.Linq;\n\n" + (CS_NODES if nodes else "")
+        return f"{head}public class Solution {{\n    public {ret} {_cs_method(f)}({args}) {{\n        \n    }}\n}}\n"
+    if lang_id == "kotlin":
+        args = ", ".join(f"{p.name}: {_kt_type(p.type)}" for p in sig.params)
+        ret = "" if sig.returns == "void" else f": {_kt_type(sig.returns)}"
+        head = KT_NODES if nodes else ""
+        return f"{head}class Solution {{\n    fun {f}({args}){ret} {{\n        \n    }}\n}}\n"
     raise SignatureError(f"Function problems can't be solved in {lang_id}.")
 
 
@@ -999,7 +1009,474 @@ def _cpp(code: str, sig: Signature) -> Program:
     return Program(main=main, output_file=RESULT_FILE)
 
 
-BUILDERS = {"python": _python, "javascript": _javascript, "typescript": _typescript, "java": _java, "cpp": _cpp}
+# ─── C# ──────────────────────────────────────────────────────────────────────
+
+CS_TYPES = {"int": "int", "long": "long", "double": "double", "bool": "bool", "char": "char", "string": "string",
+            "ListNode": "ListNode", "TreeNode": "TreeNode"}
+KT_TYPES = {"int": "Int", "long": "Long", "double": "Double", "bool": "Boolean", "char": "Char", "string": "String",
+            "ListNode": "ListNode?", "TreeNode": "TreeNode?"}
+KT_ARRAYS = {"int": "IntArray", "long": "LongArray", "double": "DoubleArray", "bool": "BooleanArray", "char": "CharArray",
+             "string": "Array<String>"}
+
+
+def _cs_type(t: str) -> str:
+    return CS_TYPES[_base(t)] + "[]" * _depth(t)
+
+
+def _kt_type(t: str) -> str:
+    if t in NODES or _depth(t) == 0:
+        return KT_TYPES[t]
+    inner = KT_ARRAYS[_base(t)]
+    return inner if _depth(t) == 1 else f"Array<{inner}>"
+
+
+def _cs_method(name: str) -> str:
+    """C# methods are PascalCase (as LeetCode writes them): twoSum -> TwoSum."""
+    return name[:1].upper() + name[1:]
+
+
+CS_NODES = '''/*
+ * Given:
+ * public class ListNode { public int val; public ListNode next;
+ *     public ListNode(int val = 0, ListNode next = null) { ... } }
+ * public class TreeNode { public int val; public TreeNode left; public TreeNode right;
+ *     public TreeNode(int val = 0, TreeNode left = null, TreeNode right = null) { ... } }
+ */
+'''
+KT_NODES = '''/*
+ * Given:
+ * class ListNode(var `val`: Int) { var next: ListNode? = null }
+ * class TreeNode(var `val`: Int) { var left: TreeNode? = null; var right: TreeNode? = null }
+ */
+'''
+
+CS_LIST_NODE = """public class ListNode {
+    public int val;
+    public ListNode next;
+    public ListNode(int val = 0, ListNode next = null) { this.val = val; this.next = next; }
+}
+"""
+CS_TREE_NODE = """public class TreeNode {
+    public int val;
+    public TreeNode left;
+    public TreeNode right;
+    public TreeNode(int val = 0, TreeNode left = null, TreeNode right = null) { this.val = val; this.left = left; this.right = right; }
+}
+"""
+KT_LIST_NODE = "class ListNode(var `val`: Int) {\n    var next: ListNode? = null\n}\n"
+KT_TREE_NODE = "class TreeNode(var `val`: Int) {\n    var left: TreeNode? = null\n    var right: TreeNode? = null\n}\n"
+
+CS_DRIVER = r'''using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using System.Text;
+
+static class SatyankDriver
+{
+    sealed class P
+    {
+        readonly string s; int i;
+        public P(string s) { this.s = s; }
+        void Ws() { while (i < s.Length && char.IsWhiteSpace(s[i])) i++; }
+        public object Value()
+        {
+            Ws();
+            char c = s[i];
+            if (c == '[')
+            {
+                i++; var o = new List<object>(); Ws();
+                if (s[i] == ']') { i++; return o; }
+                while (true) { o.Add(Value()); Ws(); char d = s[i++]; if (d == ']') return o; }
+            }
+            if (c == '"')
+            {
+                i++; var b = new StringBuilder();
+                while (true)
+                {
+                    char d = s[i++];
+                    if (d == '"') return b.ToString();
+                    if (d != '\\') { b.Append(d); continue; }
+                    char e = s[i++];
+                    switch (e)
+                    {
+                        case 'n': b.Append('\n'); break; case 't': b.Append('\t'); break;
+                        case 'r': b.Append('\r'); break; case 'b': b.Append('\b'); break;
+                        case 'f': b.Append('\f'); break;
+                        case 'u': b.Append((char)Convert.ToInt32(s.Substring(i, 4), 16)); i += 4; break;
+                        default: b.Append(e); break;
+                    }
+                }
+            }
+            if (string.CompareOrdinal(s, i, "true", 0, 4) == 0) { i += 4; return true; }
+            if (string.CompareOrdinal(s, i, "false", 0, 5) == 0) { i += 5; return false; }
+            if (string.CompareOrdinal(s, i, "null", 0, 4) == 0) { i += 4; return null; }
+            int start = i;
+            while (i < s.Length && "+-0123456789.eE".IndexOf(s[i]) >= 0) i++;
+            string num = s.Substring(start, i - start);
+            if (num.IndexOfAny(new[] { '.', 'e', 'E' }) >= 0) return double.Parse(num, CultureInfo.InvariantCulture);
+            return long.Parse(num, CultureInfo.InvariantCulture);
+        }
+    }
+
+    static Type Elem(string t)
+    {
+        switch (t)
+        {
+            case "int": return typeof(int); case "long": return typeof(long); case "double": return typeof(double);
+            case "bool": return typeof(bool); case "char": return typeof(char); case "string": return typeof(string);
+            case "int[]": return typeof(int[]); case "long[]": return typeof(long[]); case "double[]": return typeof(double[]);
+            case "bool[]": return typeof(bool[]); case "char[]": return typeof(char[]); default: return typeof(string[]);
+        }
+    }
+
+    static object Conv(object v, string t)
+    {
+        if (t == "ListNode")
+        {
+            var l = (List<object>)v; ListNode head = null;
+            for (int k = l.Count - 1; k >= 0; k--) head = new ListNode((int)(long)l[k], head);
+            return head;
+        }
+        if (t == "TreeNode")
+        {
+            var l = (List<object>)v;
+            if (l.Count == 0) return null;
+            var nodes = new TreeNode[l.Count];
+            for (int k = 0; k < l.Count; k++) if (l[k] != null) nodes[k] = new TreeNode((int)(long)l[k]);
+            var queue = new Queue<TreeNode>(); queue.Enqueue(nodes[0]); int j = 1;
+            while (queue.Count > 0 && j < nodes.Length)
+            {
+                var node = queue.Dequeue();
+                if (j < nodes.Length) { node.left = nodes[j++]; if (node.left != null) queue.Enqueue(node.left); }
+                if (j < nodes.Length) { node.right = nodes[j++]; if (node.right != null) queue.Enqueue(node.right); }
+            }
+            return nodes[0];
+        }
+        if (t.EndsWith("[]"))
+        {
+            var l = (List<object>)v; string inner = t.Substring(0, t.Length - 2);
+            Array a = Array.CreateInstance(Elem(inner), l.Count);
+            for (int k = 0; k < l.Count; k++) a.SetValue(Conv(l[k], inner), k);
+            return a;
+        }
+        switch (t)
+        {
+            case "int": return (int)(long)v;
+            case "long": return (long)v;
+            case "double": return Convert.ToDouble(v, CultureInfo.InvariantCulture);
+            case "bool": return (bool)v;
+            case "char": return ((string)v)[0];
+            default: return (string)v;
+        }
+    }
+
+    static void Str(StringBuilder b, string s)
+    {
+        b.Append('"');
+        foreach (char c in s)
+        {
+            if (c == '"' || c == '\\') b.Append('\\').Append(c);
+            else if (c < 0x20) b.Append("\\u").Append(((int)c).ToString("x4"));
+            else b.Append(c);
+        }
+        b.Append('"');
+    }
+
+    static void Num(StringBuilder b, double d)
+    {
+        if (double.IsNaN(d)) b.Append("NaN");
+        else if (double.IsInfinity(d)) b.Append(d > 0 ? "Infinity" : "-Infinity");
+        else
+        {
+            string r = d.ToString("R", CultureInfo.InvariantCulture);
+            b.Append(r);
+            if (r.IndexOfAny(new[] { '.', 'E', 'e' }) < 0) b.Append(".0");
+        }
+    }
+
+    static void Out(StringBuilder b, object v, string t)
+    {
+        if (t == "ListNode")
+        {
+            b.Append('['); int n = 0;
+            for (var p = (ListNode)v; p != null; p = p.next)
+            {
+                if (++n > %(max_nodes)d) throw new InvalidOperationException("the returned list is too long or has a cycle");
+                if (n > 1) b.Append(',');
+                b.Append(p.val.ToString(CultureInfo.InvariantCulture));
+            }
+            b.Append(']');
+            return;
+        }
+        if (t == "TreeNode")
+        {
+            var vals = new List<string>(); var level = new List<TreeNode> { (TreeNode)v }; int head = 0, n = 0;
+            while (head < level.Count)
+            {
+                var node = level[head++];
+                if (node == null) { vals.Add("null"); continue; }
+                if (++n > %(max_nodes)d) throw new InvalidOperationException("the returned tree is too large or has a cycle");
+                vals.Add(node.val.ToString(CultureInfo.InvariantCulture)); level.Add(node.left); level.Add(node.right);
+            }
+            int end = vals.Count;
+            while (end > 0 && vals[end - 1] == "null") end--;
+            b.Append('[').Append(string.Join(",", vals.GetRange(0, end))).Append(']');
+            return;
+        }
+        if (t.EndsWith("[]"))
+        {
+            if (v == null) throw new NullReferenceException("the function returned null instead of an array");
+            var a = (Array)v; string inner = t.Substring(0, t.Length - 2);
+            b.Append('[');
+            for (int k = 0; k < a.Length; k++) { if (k > 0) b.Append(','); Out(b, a.GetValue(k), inner); }
+            b.Append(']');
+            return;
+        }
+        switch (t)
+        {
+            case "int": case "long": b.Append(Convert.ToInt64(v).ToString(CultureInfo.InvariantCulture)); return;
+            case "double": Num(b, Convert.ToDouble(v)); return;
+            case "bool": b.Append((bool)v ? "true" : "false"); return;
+            case "char": Str(b, ((char)v).ToString()); return;
+            default:
+                if (v == null) throw new NullReferenceException("the function returned null instead of a string");
+                Str(b, (string)v); return;
+        }
+    }
+
+    public static void Main()
+    {
+        string satyank_text = Console.In.ReadToEnd().Replace("\r\n", "\n");
+        var satyank_lines = new List<string>();
+        foreach (var l in satyank_text.Split('\n')) if (l.Trim().Length > 0) satyank_lines.Add(l);
+        string[] satyank_types = %(types)s;
+        var satyank_raw = new object[satyank_types.Length];
+        for (int k = 0; k < satyank_types.Length; k++) satyank_raw[k] = Conv(new P(satyank_lines[k]).Value(), satyank_types[k]);
+%(locals)s
+        var satyank_solution = new Solution();
+        %(call)s
+        var satyank_out = new StringBuilder();
+        Out(satyank_out, satyank_result, %(result_type)s);
+        File.WriteAllText(%(result_file)s, satyank_out.ToString(), new UTF8Encoding(false));
+    }
+}
+'''
+
+
+def _csharp(code: str, sig: Signature) -> Program:
+    plain = _strip_java_comments_and_strings(code)
+    if not re.search(r"\bclass\s+Solution\b", plain):
+        raise SourceProblem("Your code must define `class Solution`.")
+    locals_ = [f"        {_cs_type(p.type)} {p.name} = ({_cs_type(p.type)}) satyank_raw[{k}];"
+               for k, p in enumerate(sig.params)]
+    method = _cs_method(sig.function)
+    call_args = ", ".join(p.name for p in sig.params)
+    if sig.returns == "void":
+        call = f"satyank_solution.{method}({call_args});\n        object satyank_result = {sig.output};"
+    else:
+        call = f"object satyank_result = satyank_solution.{method}({call_args});"
+    main = CS_DRIVER % {"max_nodes": MAX_NODES,
+                        "types": "{ " + ", ".join(json.dumps(p.type) for p in sig.params) + " }",
+                        "locals": "\n".join(locals_), "call": call,
+                        "result_type": json.dumps(sig.result_type), "result_file": json.dumps(RESULT_FILE)}
+    files = {"Solution.cs": code}
+    if not re.search(r"\bclass\s+ListNode\b", plain):
+        files["ListNode.cs"] = CS_LIST_NODE
+    if not re.search(r"\bclass\s+TreeNode\b", plain):
+        files["TreeNode.cs"] = CS_TREE_NODE
+    return Program(main=main, files=files, output_file=RESULT_FILE)
+
+
+# ─── Kotlin ──────────────────────────────────────────────────────────────────
+
+KT_DRIVER = r'''import java.io.File
+
+private class SatyankParser(val s: String) {
+    var i = 0
+    fun ws() { while (i < s.length && s[i].isWhitespace()) i++ }
+    fun value(): Any? {
+        ws()
+        val c = s[i]
+        if (c == '[') {
+            i++; val out = ArrayList<Any?>(); ws()
+            if (s[i] == ']') { i++; return out }
+            while (true) { out.add(value()); ws(); val d = s[i++]; if (d == ']') return out }
+        }
+        if (c == '"') {
+            i++; val b = StringBuilder()
+            while (true) {
+                val d = s[i++]
+                if (d == '"') return b.toString()
+                if (d != '\\') { b.append(d); continue }
+                when (val e = s[i++]) {
+                    'n' -> b.append('\n'); 't' -> b.append('\t'); 'r' -> b.append('\r')
+                    'b' -> b.append('\b'); 'f' -> b.append('\u000c')
+                    'u' -> { b.append(s.substring(i, i + 4).toInt(16).toChar()); i += 4 }
+                    else -> b.append(e)
+                }
+            }
+        }
+        if (s.startsWith("true", i)) { i += 4; return true }
+        if (s.startsWith("false", i)) { i += 5; return false }
+        if (s.startsWith("null", i)) { i += 4; return null }
+        val start = i
+        while (i < s.length && "+-0123456789.eE".indexOf(s[i]) >= 0) i++
+        val num = s.substring(start, i)
+        return if (num.any { it == '.' || it == 'e' || it == 'E' }) num.toDouble() else num.toLong()
+    }
+}
+
+@Suppress("UNCHECKED_CAST")
+private fun satyankConv(v: Any?, t: String): Any? {
+    if (t == "ListNode") {
+        val l = v as List<Any?>; var head: ListNode? = null
+        for (k in l.indices.reversed()) { val node = ListNode((l[k] as Long).toInt()); node.next = head; head = node }
+        return head
+    }
+    if (t == "TreeNode") {
+        val l = v as List<Any?>
+        if (l.isEmpty()) return null
+        val nodes = arrayOfNulls<TreeNode>(l.size)
+        for (k in l.indices) if (l[k] != null) nodes[k] = TreeNode((l[k] as Long).toInt())
+        val queue = ArrayDeque<TreeNode?>(); queue.add(nodes[0]); var k = 1
+        while (queue.isNotEmpty() && k < nodes.size) {
+            val node = queue.removeFirst()!!
+            if (k < nodes.size) { node.left = nodes[k++]; if (node.left != null) queue.add(node.left) }
+            if (k < nodes.size) { node.right = nodes[k++]; if (node.right != null) queue.add(node.right) }
+        }
+        return nodes[0]
+    }
+    if (t.endsWith("[][]")) {
+        val l = v as List<Any?>; val inner = t.dropLast(2)
+        return when (inner) {
+            "int[]" -> Array(l.size) { satyankConv(l[it], inner) as IntArray }
+            "long[]" -> Array(l.size) { satyankConv(l[it], inner) as LongArray }
+            "double[]" -> Array(l.size) { satyankConv(l[it], inner) as DoubleArray }
+            "bool[]" -> Array(l.size) { satyankConv(l[it], inner) as BooleanArray }
+            "char[]" -> Array(l.size) { satyankConv(l[it], inner) as CharArray }
+            else -> Array(l.size) { satyankConv(l[it], inner) as Array<String> }
+        }
+    }
+    if (t.endsWith("[]")) {
+        val l = v as List<Any?>
+        return when (t.dropLast(2)) {
+            "int" -> IntArray(l.size) { (l[it] as Long).toInt() }
+            "long" -> LongArray(l.size) { l[it] as Long }
+            "double" -> DoubleArray(l.size) { (l[it] as Number).toDouble() }
+            "bool" -> BooleanArray(l.size) { l[it] as Boolean }
+            "char" -> CharArray(l.size) { (l[it] as String)[0] }
+            else -> Array(l.size) { l[it] as String }
+        }
+    }
+    return when (t) {
+        "int" -> (v as Long).toInt()
+        "long" -> v as Long
+        "double" -> (v as Number).toDouble()
+        "bool" -> v as Boolean
+        "char" -> (v as String)[0]
+        else -> v as String
+    }
+}
+
+private fun satyankStr(b: StringBuilder, s: String) {
+    b.append('"')
+    for (c in s) {
+        if (c == '"' || c == '\\') b.append('\\').append(c)
+        else if (c.code < 0x20) b.append(String.format("\\u%%04x", c.code))
+        else b.append(c)
+    }
+    b.append('"')
+}
+
+private fun satyankNum(b: StringBuilder, d: Double) {
+    if (d.isNaN()) b.append("NaN")
+    else if (d.isInfinite()) b.append(if (d > 0) "Infinity" else "-Infinity")
+    else b.append(d.toString())
+}
+
+private fun satyankOut(b: StringBuilder, v: Any?, t: String) {
+    if (t == "ListNode") {
+        b.append('['); var p = v as ListNode?; var n = 0
+        while (p != null) {
+            if (++n > %(max_nodes)d) throw IllegalStateException("the returned list is too long or has a cycle")
+            if (n > 1) b.append(',')
+            b.append(p.`val`); p = p.next
+        }
+        b.append(']'); return
+    }
+    if (t == "TreeNode") {
+        val vals = ArrayList<String>(); val level = ArrayList<TreeNode?>(); level.add(v as TreeNode?)
+        var head = 0; var n = 0
+        while (head < level.size) {
+            val node = level[head++]
+            if (node == null) { vals.add("null"); continue }
+            if (++n > %(max_nodes)d) throw IllegalStateException("the returned tree is too large or has a cycle")
+            vals.add(node.`val`.toString()); level.add(node.left); level.add(node.right)
+        }
+        var end = vals.size
+        while (end > 0 && vals[end - 1] == "null") end--
+        b.append('[').append(vals.subList(0, end).joinToString(",")).append(']'); return
+    }
+    if (t.endsWith("[]")) {
+        if (v == null) throw NullPointerException("the function returned null instead of an array")
+        val inner = t.dropLast(2); val n = java.lang.reflect.Array.getLength(v)
+        b.append('[')
+        for (k in 0 until n) { if (k > 0) b.append(','); satyankOut(b, java.lang.reflect.Array.get(v, k), inner) }
+        b.append(']'); return
+    }
+    when (t) {
+        "int", "long" -> b.append((v as Number).toLong())
+        "double" -> satyankNum(b, (v as Number).toDouble())
+        "bool" -> b.append(if (v as Boolean) "true" else "false")
+        "char" -> satyankStr(b, (v as Char).toString())
+        else -> {
+            if (v == null) throw NullPointerException("the function returned null instead of a string")
+            satyankStr(b, v as String)
+        }
+    }
+}
+
+fun main() {
+    val satyankText = System.`in`.readBytes().toString(Charsets.UTF_8).replace("\r\n", "\n")
+    val satyankLines = satyankText.split("\n").filter { it.isNotBlank() }
+    val satyankTypes = arrayOf(%(types)s)
+    val satyankRaw = Array<Any?>(satyankTypes.size) { satyankConv(SatyankParser(satyankLines[it]).value(), satyankTypes[it]) }
+%(locals)s
+    val satyankSolution = Solution()
+    %(call)s
+    val satyankOutText = StringBuilder()
+    satyankOut(satyankOutText, satyankResult, %(result_type)s)
+    File(%(result_file)s).writeBytes(satyankOutText.toString().toByteArray(Charsets.UTF_8))
+}
+'''
+
+
+def _kotlin(code: str, sig: Signature) -> Program:
+    plain = _strip_java_comments_and_strings(code)
+    if re.search(r"^\s*package\s", plain, re.MULTILINE):
+        raise SourceProblem("Remove the `package` line at the top of the file.")
+    if not re.search(r"\bclass\s+Solution\b", plain):
+        raise SourceProblem("Your code must define `class Solution`.")
+    locals_ = [f"    val {p.name} = satyankRaw[{k}] as {_kt_type(p.type)}" for k, p in enumerate(sig.params)]
+    call_args = ", ".join(p.name for p in sig.params)
+    if sig.returns == "void":
+        call = f"satyankSolution.{sig.function}({call_args})\n    val satyankResult: Any? = {sig.output}"
+    else:
+        call = f"val satyankResult: Any? = satyankSolution.{sig.function}({call_args})"
+    main = KT_DRIVER % {"max_nodes": MAX_NODES, "types": ", ".join(json.dumps(p.type) for p in sig.params),
+                        "locals": "\n".join(locals_), "call": call,
+                        "result_type": json.dumps(sig.result_type), "result_file": json.dumps(RESULT_FILE)}
+    files = {"Solution.kt": code}
+    if not re.search(r"\bclass\s+ListNode\b", plain):
+        files["ListNode.kt"] = KT_LIST_NODE
+    if not re.search(r"\bclass\s+TreeNode\b", plain):
+        files["TreeNode.kt"] = KT_TREE_NODE
+    return Program(main=main, files=files, output_file=RESULT_FILE)
+
+
+BUILDERS = {"python": _python, "javascript": _javascript, "typescript": _typescript, "java": _java, "cpp": _cpp,
+            "csharp": _csharp, "kotlin": _kotlin}
 
 
 def program_builder(sig: Signature):

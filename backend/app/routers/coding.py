@@ -60,7 +60,8 @@ def list_languages() -> List[Dict[str, Any]]:
     for lid, lang in registry.all_languages().items():
         out.append({"id": lid, "name": lang.name, "family": lang.family, "extensions": lang.extensions,
                     "editor": lang.editor, "available": registry.availability(lang) is None,
-                    "unavailable_reason": registry.availability(lang), "functions": lid in functions.LANGUAGES,
+                    "unavailable_reason": registry.availability(lang), "installable": registry.installable(lang),
+                    "functions": lid in functions.LANGUAGES,
                     "template": starters.web_bundle(lid) if lid in starters.WEB_FILES
                     else starters.STDIO_TEMPLATES.get(lang.family, "")})
     return out

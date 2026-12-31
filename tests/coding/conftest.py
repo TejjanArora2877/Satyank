@@ -18,10 +18,14 @@ import pytest
 
 REQUIRE = os.getenv("SATYANK_REQUIRE_SANDBOX") == "1"
 TIER1 = ["c", "cpp", "java", "python", "javascript", "typescript"]
+TIER2 = ["csharp", "go", "rust", "kotlin", "php", "ruby", "r", "bash"]
+# Tier 2 languages are offered where their runtime is there; CI names the ones it installed
+# (SATYANK_REQUIRE_LANGS=go,rust,...), and only those turn a missing runtime into a failure.
+REQUIRED_TIER2 = {x.strip() for x in os.getenv("SATYANK_REQUIRE_LANGS", "").split(",") if x.strip()}
 
 
-def _unavailable(reason: str):
-    if REQUIRE:
+def _unavailable(reason: str, required: bool = True):
+    if REQUIRE and required:
         pytest.fail(reason)
     pytest.skip(reason)
 
@@ -49,7 +53,8 @@ def language(sandbox):
         lang = registry.get(lang_id)
         reason = registry.availability(lang)
         if reason:
-            _unavailable(f"{lang.name} is not available: {reason}")
+            _unavailable(f"{lang.name} is not available: {reason}",
+                         required=lang_id not in TIER2 or lang_id in REQUIRED_TIER2)
         return lang
     return get
 

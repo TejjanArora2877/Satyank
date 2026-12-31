@@ -7,13 +7,20 @@
 #   {exe}      ".exe" on Windows, "" elsewhere
 #   {src}      the source file name (main.cpp, or Solution.java after class detection)
 #   {srcs}     every source file written (one argument each; javac can't list folders in
-#              the Windows sandbox, so it is given all the files of a program)
+#              the Windows sandbox, so it is given all the files of a program): Java, C#
+#              and Kotlin
 #   {class}    Java: the class whose main() runs
 #   {mem}      the problem's memory limit in MB
 #   {stack}    stack size in bytes for native programs (256 MB)
 #   {build}    the folder the source was compiled in (read-only while tests run; each test
 #              runs in a fresh, empty working folder)
+#   {cpsep}    the class path separator (";" on Windows, ":" elsewhere)
+#   {goplat}   Go's name for this platform (windows_amd64, linux_arm64, ...)
+#   {memhex}   the memory limit in bytes, in hexadecimal (.NET's heap limit)
 #
+# compile may be a list of commands, run in order (Go compiles, then links). env values may
+# use the placeholders too. run_processes is how many processes a test run may have (1
+# unless the language itself starts more: Bash runs other programs, Rscript starts R).
 # time_factor multiplies the problem's base time limit (set for C/C++); the measured CPU time
 # of an empty program in that language is added on top (calibration), so start-up time is
 # never charged to the student. memory_extra_mb is added to the sandbox's memory cap for
@@ -136,6 +143,164 @@ run = ["{bin:python}/python{pyexe}", "-B", "-s", "-P", "-X", "utf8", "{build}/sq
 env = { PYTHONHASHSEED = "0", PYTHONIOENCODING = "utf-8", PYTHONNOUSERSITE = "1" }
 time_factor = 5.0
 editor = "sql"
+
+# ── Tier 2 ─────────────────────────────────────────────────────────────────
+
+[languages.csharp]
+name = "C# 14 (.NET 10)"
+family = "csharp"
+extensions = [".cs"]
+source = "main.cs"
+runtimes = ["dotnet", "roslyn", "dotnet-ref"]
+# Roslyn's csc directly (no MSBuild): one fast step, and nothing fetched from NuGet
+compile = ["{bin:dotnet}/dotnet{exe}", "{home:roslyn}/tasks/netcore/bincore/csc.dll", "-nologo", "-noconfig",
+           "-nostdlib", "-langversion:latest", "-optimize+", "-deterministic", "-nullable:disable",
+           "-define:ONLINE_JUDGE", "-target:exe", "-out:main.dll", "@{home:dotnet-ref}/satyank-csc.rsp", "{srcs}"]
+run = ["{bin:dotnet}/dotnet{exe}", "{build}/main.dll"]
+time_factor = 2.0
+memory_extra_mb = 256
+compile_memory_mb = 1536
+editor = "csharp"
+
+[languages.csharp.env]
+DOTNET_gcServer = "0"
+DOTNET_gcConcurrent = "0"
+DOTNET_GCHeapHardLimit = "{memhex}"
+DOTNET_EnableDiagnostics = "0"
+DOTNET_CLI_TELEMETRY_OPTOUT = "1"
+DOTNET_NOLOGO = "1"
+DOTNET_SYSTEM_GLOBALIZATION_INVARIANT = "1"
+DOTNET_TieredPGO = "0"
+DOTNET_TC_QuickJitForLoops = "1"
+DOTNET_ROLL_FORWARD = "Major"
+# W^X double-maps JIT code (memfd), which a seccomp-filtered sandbox may refuse; the sandbox
+# is the boundary here, and startup is faster without it
+DOTNET_EnableWriteXorExecute = "0"
+
+[languages.go]
+name = "Go 1.27"
+family = "go"
+extensions = [".go"]
+source = "main.go"
+runtimes = ["go"]
+# The compiler and linker alone, with the standard library built once at install time
+# (satyank-importcfg): no build cache shared between submissions
+compile = [["{home:go}/pkg/tool/{goplat}/compile{exe}", "-p", "main", "-complete", "-importcfg",
+            "{home:go}/satyank-importcfg", "-trimpath", "{build}", "-o", "main.a", "-pack", "{src}"],
+           ["{home:go}/pkg/tool/{goplat}/link{exe}", "-importcfg", "{home:go}/satyank-importcfg",
+            "-buildmode=pie", "-s", "-w", "-o", "main{exe}", "main.a"]]
+run = ["{build}/main{exe}"]
+time_factor = 2.0
+editor = "go"
+
+[languages.go.linux]
+# Windows and macOS need position-independent programs (as `go build` makes them there)
+compile = [["{home:go}/pkg/tool/{goplat}/compile{exe}", "-p", "main", "-complete", "-importcfg",
+            "{home:go}/satyank-importcfg", "-trimpath", "{build}", "-o", "main.a", "-pack", "{src}"],
+           ["{home:go}/pkg/tool/{goplat}/link{exe}", "-importcfg", "{home:go}/satyank-importcfg",
+            "-buildmode=exe", "-s", "-w", "-o", "main{exe}", "main.a"]]
+
+[languages.go.env]
+GOROOT = "{home:go}"
+GOMAXPROCS = "1"
+GOMEMLIMIT = "{mem}MiB"
+GOTRACEBACK = "single"
+GOTELEMETRY = "off"
+GOTOOLCHAIN = "local"
+
+[languages.rust]
+name = "Rust 1.101"
+family = "rust"
+extensions = [".rs"]
+source = "main.rs"
+runtimes = ["rust"]
+compile = ["{bin:rust}/rustc{exe}", "--edition=2024", "-O", "-C", "debuginfo=0", "--crate-name", "main",
+           "--crate-type", "bin", "--cfg", "online_judge", "-C", "link-arg=-Wl,--stack,{stack}", "-o", "main{exe}", "{src}"]
+run = ["{build}/main{exe}"]
+env = { TMP = "{build}", TEMP = "{build}", RUST_BACKTRACE = "0" }
+time_factor = 1.5
+compile_memory_mb = 1536
+editor = "rust"
+
+[languages.rust.linux]
+runtimes = ["rust", "gcc"]
+# Linux sets the stack with RLIMIT_STACK; gcc is the linker
+compile = ["{bin:rust}/rustc", "--edition=2024", "-O", "-C", "debuginfo=0", "--crate-name", "main",
+           "--crate-type", "bin", "--cfg", "online_judge", "-C", "linker={bin:gcc}/gcc", "-o", "main", "{src}"]
+
+[languages.rust.macos]
+runtimes = ["rust", "gcc"]
+compile = ["{bin:rust}/rustc", "--edition=2024", "-O", "-C", "debuginfo=0", "--crate-name", "main",
+           "--crate-type", "bin", "--cfg", "online_judge", "-C", "linker={bin:gcc}/clang",
+           "-C", "link-arg=-Wl,-stack_size,0x10000000", "-o", "main", "{src}"]
+
+[languages.kotlin]
+name = "Kotlin 2.5 (JVM)"
+family = "kotlin"
+extensions = [".kt"]
+source = "main.kt"
+runtimes = ["jdk", "kotlin"]
+compile = ["{bin:jdk}/java{exe}", "-Xmx1g", "-Xss16m", "-XX:+UseSerialGC", "-XX:-UsePerfData", "-XX:TieredStopAtLevel=1",
+           "-Djava.io.tmpdir=.", "-Duser.home=.", "-Dfile.encoding=UTF-8", "-cp", "{home:kotlin}/lib/kotlin-compiler.jar",
+           "org.jetbrains.kotlin.cli.jvm.K2JVMCompiler", "-kotlin-home", "{home:kotlin}", "-no-reflect",
+           "-jvm-target", "21", "-nowarn", "-d", ".", "{srcs}"]
+run = ["{bin:jdk}/java{exe}", "-Xmx{mem}m", "-Xms32m", "-Xss64m", "-XX:+UseSerialGC", "-XX:ActiveProcessorCount=1",
+       "-XX:TieredStopAtLevel=4", "-XX:-UsePerfData", "-Xshare:auto", "-Dfile.encoding=UTF-8",
+       "-Dstdout.encoding=UTF-8", "-Dstderr.encoding=UTF-8", "-Duser.timezone=UTC",
+       "-cp", "{build}{cpsep}{home:kotlin}/lib/kotlin-stdlib.jar", "MainKt"]
+time_factor = 2.0
+memory_extra_mb = 256
+compile_memory_mb = 1536
+editor = "kotlin"
+
+[languages.php]
+name = "PHP 8"
+family = "php"
+extensions = [".php"]
+source = "main.php"
+runtimes = ["php"]
+check = ["{bin:php}/php{exe}", "-n", "-l", "{src}"]
+# No php.ini; the sandbox enforces memory (memory_limit=-1), so running out is MLE, not a PHP error
+run = ["{bin:php}/php{exe}", "-n", "-d", "memory_limit=-1", "-d", "display_errors=stderr", "-d", "log_errors=0",
+       "-d", "error_reporting=32767", "-d", "max_execution_time=0", "-d", "output_buffering=0", "{build}/{src}"]
+time_factor = 4.5
+editor = "php"
+
+[languages.ruby]
+name = "Ruby"
+family = "ruby"
+extensions = [".rb"]
+source = "main.rb"
+runtimes = ["ruby"]
+check = ["{bin:ruby}/ruby{exe}", "--disable-gems", "-c", "{src}"]
+run = ["{bin:ruby}/ruby{exe}", "--disable-gems", "{build}/{src}"]
+time_factor = 5.0
+editor = "ruby"
+
+[languages.r]
+name = "R"
+family = "r"
+extensions = [".r", ".R"]
+source = "main.R"
+runtimes = ["r"]
+run = ["{bin:r}/Rscript", "--vanilla", "{build}/{src}"]
+env = { R_LIBS_USER = "", R_ENVIRON_USER = "", R_PROFILE_USER = "" }
+run_processes = 8
+time_factor = 5.0
+memory_extra_mb = 64
+editor = "r"
+
+[languages.bash]
+name = "Bash"
+family = "bash"
+extensions = [".sh", ".bash"]
+source = "main.sh"
+runtimes = ["bash"]
+check = ["{bin:bash}/bash", "-n", "{src}"]
+run = ["{bin:bash}/bash", "{build}/{src}"]
+run_processes = 16
+time_factor = 5.0
+editor = "shell"
 
 [languages.html]
 # Web problems: the files of a page (HTML, CSS, JavaScript), graded in headless Chromium by

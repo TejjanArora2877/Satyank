@@ -366,6 +366,11 @@ class LinuxSandbox(Sandbox):
             os.close(seccomp_w)
         # One process (a run, not a compile): nothing else to reap, so no reaper is needed
         as_pid_1 = limits.max_processes <= 1
+        if limits.cap_processes and limits.max_processes > 1 and not self.cgroups:
+            # Set inside the sandbox, after bwrap made its user namespace, the limit counts only
+            # the sandbox's own processes (Linux 5.14+; older kernels count all of the user's,
+            # so forks fail: safe, if unhelpful)
+            argv = [self.prlimit, f"--nproc={limits.max_processes}", "--"] + list(argv)
         command = self._prlimit_args(limits) + self._bwrap_args(argv, workdir, readable_dirs, env, seccomp_r, as_pid_1)
         group = self.cgroups.create(limits) if self.cgroups else None
         if group is not None:
@@ -426,6 +431,8 @@ class LinuxSandbox(Sandbox):
                     peak_rss = max(peak_rss, rss)
                     if rss > limits.memory_mb * 1024:
                         status = "memory_limit"
+                    elif limits.cap_processes and len(pids) > limits.max_processes + 3:  # + prlimit, bwrap, its init
+                        status = "process_limit"
                     cpu_ms = self._tree_cpu_ms(pids)
                 watched_cpu_ms = max(watched_cpu_ms, cpu_ms)
                 if tick % TREE_SCAN_EVERY == 0 and status == "ok":

@@ -6,7 +6,7 @@ import {
 } from '@codemirror/view';
 import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirror/commands';
 import {
-  bracketMatching, foldGutter, indentOnInput, indentUnit, syntaxHighlighting, HighlightStyle,
+  bracketMatching, foldGutter, indentOnInput, indentUnit, syntaxHighlighting, HighlightStyle, StreamLanguage,
 } from '@codemirror/language';
 import { closeBrackets, closeBracketsKeymap } from '@codemirror/autocomplete';
 import { highlightSelectionMatches, searchKeymap } from '@codemirror/search';
@@ -18,6 +18,13 @@ import { javascript } from '@codemirror/lang-javascript';
 import { sql } from '@codemirror/lang-sql';
 import { html } from '@codemirror/lang-html';
 import { css } from '@codemirror/lang-css';
+import { go } from '@codemirror/lang-go';
+import { rust } from '@codemirror/lang-rust';
+import { php } from '@codemirror/lang-php';
+import { csharp, kotlin } from '@codemirror/legacy-modes/mode/clike';
+import { ruby } from '@codemirror/legacy-modes/mode/ruby';
+import { r } from '@codemirror/legacy-modes/mode/r';
+import { shell } from '@codemirror/legacy-modes/mode/shell';
 
 // The profile's `editor` name -> CodeMirror language
 const LANGUAGES = {
@@ -32,6 +39,14 @@ const LANGUAGES = {
   jsx: () => javascript({ jsx: true }),
   tsx: () => javascript({ jsx: true, typescript: true }),
   json: () => javascript(),
+  go: () => go(),
+  rust: () => rust(),
+  php: () => php({ plain: false }),
+  csharp: () => StreamLanguage.define(csharp),
+  kotlin: () => StreamLanguage.define(kotlin),
+  ruby: () => StreamLanguage.define(ruby),
+  r: () => StreamLanguage.define(r),
+  shell: () => StreamLanguage.define(shell),
 };
 
 // Colours come from the page's tokens, so the editor follows light and dark mode

@@ -61,7 +61,7 @@ def test_starter_code_mentions_every_parameter():
                                                              {"name": "head", "type": "ListNode"}], "returns": "string"})
     for lang in LANGS:
         code = F.starter(sig, lang)
-        assert "solve" in code and "grid" in code and "head" in code
+        assert "solve" in code.lower() and "grid" in code and "head" in code   # C# writes Solve
 
 
 # ─── Drivers (sandboxed) ─────────────────────────────────────────────────────
@@ -72,6 +72,8 @@ IDENTITY = {
     "cpp": "class Solution {\npublic:\n    {T} echo({T} a, int b) {\n        return a;\n    }\n};\n",
     "javascript": "var echo = function(a, b) {\n    return a;\n};\n",
     "typescript": "function echo(a: any, b: number): any {\n    return a;\n}\n",
+    "csharp": "public class Solution {\n    public {T} Echo({T} a, int b) {\n        return a;\n    }\n}\n",
+    "kotlin": "class Solution {\n    fun echo(a: {T}, b: Int): {T} {\n        return a\n    }\n}\n",
 }
 
 # type -> inputs (each one test); the output must equal the input
@@ -91,6 +93,10 @@ def _type_in(lang: str, t: str) -> str:
         return F._java_type(t)
     if lang == "cpp":
         return F._cpp_type(t)
+    if lang == "csharp":
+        return F._cs_type(t)
+    if lang == "kotlin":
+        return F._kt_type(t)
     return ""
 
 
@@ -118,6 +124,8 @@ IN_PLACE = {
     "cpp": "class Solution {\npublic:\n    void rev(vector<char>& s) {\n        reverse(s.begin(), s.end());\n    }\n};\n",
     "javascript": "var rev = function(s) {\n    s.reverse();\n};\n",
     "typescript": "function rev(s: string[]): void {\n    s.reverse();\n}\n",
+    "csharp": "public class Solution {\n    public void Rev(char[] s) {\n        System.Array.Reverse(s);\n    }\n}\n",
+    "kotlin": "class Solution {\n    fun rev(s: CharArray) {\n        s.reverse()\n    }\n}\n",
 }
 
 TWO_SUM = {
@@ -141,6 +149,13 @@ TWO_SUM = {
                   "    for (let i = 0; i < nums.length; i++) {\n"
                   "        if (seen.has(target - nums[i])) return [seen.get(target - nums[i])!, i];\n"
                   "        seen.set(nums[i], i);\n    }\n    return [];\n}\n",
+    "csharp": "using System.Collections.Generic;\npublic class Solution {\n    public int[] TwoSum(int[] nums, int target) {\n"
+              "        var seen = new Dictionary<int, int>();\n        for (int i = 0; i < nums.Length; i++) {\n"
+              "            if (seen.TryGetValue(target - nums[i], out int j)) return new[] { j, i };\n"
+              "            seen[nums[i]] = i;\n        }\n        return new int[0];\n    }\n}\n",
+    "kotlin": "class Solution {\n    fun twoSum(nums: IntArray, target: Int): IntArray {\n        val seen = HashMap<Int, Int>()\n"
+              "        for (i in nums.indices) {\n            seen[target - nums[i]]?.let { return intArrayOf(it, i) }\n"
+              "            seen[nums[i]] = i\n        }\n        return intArrayOf()\n    }\n}\n",
 }
 
 WRONG = {
@@ -149,6 +164,8 @@ WRONG = {
     "cpp": "class Solution {\npublic:\n    vector<int> twoSum(vector<int>& nums, int target) { return {0, 0}; }\n};\n",
     "javascript": "var twoSum = function(nums, target) { return [0, 0]; };\n",
     "typescript": "function twoSum(nums: number[], target: number): number[] { return [0, 0]; }\n",
+    "csharp": "public class Solution {\n    public int[] TwoSum(int[] nums, int target) { return new[] { 0, 0 }; }\n}\n",
+    "kotlin": "class Solution {\n    fun twoSum(nums: IntArray, target: Int): IntArray = intArrayOf(0, 0)\n}\n",
 }
 
 # A runtime error on line 3 of the student's code
@@ -161,6 +178,8 @@ COMPILE_LINE_3 = {
     "java": "class Solution {\n    public int[] twoSum(int[] nums, int target) {\n        return nope;\n    }\n}\n",
     "cpp": "class Solution {\npublic:\n    vector<int> twoSum(vector<int>& nums, int target) { return nope; }\n};\n",
     "typescript": "function twoSum(nums: number[], target: number): number[] {\n    const n: number = 1;\n    return nope;\n}\n",
+    "csharp": "public class Solution {\n    public int[] TwoSum(int[] nums, int target) {\n        return nope;\n    }\n}\n",
+    "kotlin": "class Solution {\n    fun twoSum(nums: IntArray, target: Int): IntArray {\n        return nope\n    }\n}\n",
 }
 
 
@@ -188,7 +207,8 @@ def test_in_place_two_sum_and_line_numbers(lang, language, make_tests):
     if lang in COMPILE_LINE_3:
         r = _judge_function(lang, two, COMPILE_LINE_3[lang], cases[:1], make_tests)
         assert r.verdict == "CE"
-        marker = {"java": "Solution.java:3", "cpp": "solution.cpp:3", "typescript": "main.ts(3,"}[lang]
+        marker = {"java": "Solution.java:3", "cpp": "solution.cpp:3", "typescript": "main.ts(3,",
+                  "csharp": "Solution.cs(3,", "kotlin": "Solution.kt:3"}[lang]
         assert marker in r.compile_output, r.compile_output
 
 

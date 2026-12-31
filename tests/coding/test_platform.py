@@ -165,13 +165,13 @@ def test_grading_an_upload_end_to_end(platform, language):
         "chen/A.py": WRONG_PY,                      # wrong answer
         "dev/A.py": "print(\n",                     # syntax error
         "notes.txt": "not code",                    # ignored
-        "misc/helper.rb": "puts 1",                 # unknown language: unmatched
+        "misc/helper.cob": "DISPLAY 1.",            # unknown language (COBOL): unmatched
         "emma.bin": b"\x00\x01\x02MZ",              # binary: refused
     })
     batch = A.grade_uploads(a["id"], TEACHER, [("lab1.zip", zip_path)])
     statuses = {i["filename"]: i["status"] for i in batch["items"]}
     assert statuses["asha/A.cpp"] == statuses["ben_A.java"] == "judging"
-    assert statuses["misc/helper.rb"] == "unmatched" and statuses["emma.bin"] in ("failed", "unmatched")
+    assert statuses["misc/helper.cob"] == "unmatched" and statuses["emma.bin"] in ("failed", "unmatched")
     assert "notes.txt" not in statuses
     drain()
     res = A.results(a["id"], TEACHER)
@@ -197,8 +197,8 @@ def test_grading_an_upload_end_to_end(platform, language):
     s = submissions.get_submission(sid)
     assert len(s["judgments"]) == 2 and s["judgments"][1]["is_current"] and s["current"]["verdict"] == "AC"
 
-    # The unmatched file is assigned by hand (Ruby isn't judged: refused clearly)
-    item = next(i for i in batch["items"] if i["filename"] == "misc/helper.rb")
+    # The unmatched file is assigned by hand (COBOL isn't judged: refused clearly)
+    item = next(i for i in batch["items"] if i["filename"] == "misc/helper.cob")
     with pytest.raises(Exception):
         A.assign_item(item["id"], TEACHER, "misc", p["id"])
 
