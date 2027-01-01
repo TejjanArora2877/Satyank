@@ -675,7 +675,8 @@ def run_test(ctx: _Context, test: TestCase, index: int) -> TestResult:
         if ctx.limits.output_file and not ctx.limits.output_file.startswith(RESULT_FILE_PREFIX):
             result.stdout = _excerpt(output, size=ctx.excerpt_bytes)
         if ctx.keep_outputs is not None:
-            (ctx.keep_outputs / f"{test.name}.out").write_bytes(output)
+            # By position: a test's name is free text, never a path
+            (ctx.keep_outputs / output_name(index)).write_bytes(output)
         if test.answer_path is None:
             result.verdict, result.score = "OK", 0.0
             return result
@@ -706,7 +707,7 @@ def judge(
 ) -> Judgment:
     """Judges `source` on `tests`. program_builder turns the student's code into the program
     to run (function and SQL problems); keep_outputs, a folder, receives every test's full
-    output as <test name>.out (to generate answers from a reference solution)."""
+    output as output_name(<its position>) (to generate answers from a reference solution)."""
     started = time.perf_counter()
     checker = checker or CheckerSpec()
     limits = limits or ProblemLimits()
@@ -802,11 +803,19 @@ def _build_checker(checker: CheckerSpec, job: Path, worker: int) -> Build:
     return build
 
 
+def output_name(index: int) -> str:
+    """The file keep_outputs gives the output of the test at `index` (its position in the list)."""
+    return f"{index % RETRY_INDEX:05d}.out"
+
+
+RETRY_INDEX = 100_000   # a retried test runs in folder index + RETRY_INDEX
+
+
 def _run_with_retry(ctx: _Context, test: TestCase, index: int) -> TestResult:
     last_error = ""
     for attempt in range(2):
         try:
-            result = run_test(ctx, test, index if attempt == 0 else index + 100_000)
+            result = run_test(ctx, test, index if attempt == 0 else index + RETRY_INDEX)
             if result.verdict != "IE":
                 return result
             last_error = result.message

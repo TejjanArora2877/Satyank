@@ -149,6 +149,46 @@ def test_time_up_submits_the_latest_changed_draft_once(setup):
     assert s["asha"].get(_url(aid, s["problem_id"])).status_code == 400
 
 
+def test_an_interrupted_finish_is_retried_and_loses_no_work(setup, monkeypatch):
+    """Finishing and submitting the last draft are one step: if submitting fails (here a
+    locked database), the attempt stays open for the next sweep, which submits it."""
+    import sqlite3
+
+    from backend.app.services.coding import submissions
+
+    s = setup
+    aid = _timed(s)
+    s["asha"].post(f"{_url(aid)}/attempt")
+    s["asha"].put(f"{_url(aid, s['problem_id'])}/draft", json=_code("print(7)"))
+    _expire(aid, "asha")
+    real = submissions.create
+
+    def locked(*args, **kwargs):
+        raise sqlite3.OperationalError("database is locked")
+    monkeypatch.setattr(submissions, "create", locked)
+    assert T.sweep() == 0
+    with get_db() as conn:
+        assert conn.execute("SELECT finished_at FROM assignment_attempts WHERE assignment_id = ?",
+                            (aid,)).fetchone()[0] is None
+    monkeypatch.setattr(submissions, "create", real)
+    assert T.sweep() == 1
+    with get_db() as conn:
+        rows = conn.execute("SELECT source, auto_submitted FROM code_submissions WHERE assignment_id = ? "
+                            "AND kind = 'submit'", (aid,)).fetchall()
+    assert [(r["source"], r["auto_submitted"]) for r in rows] == [("print(7)", 1)]
+
+
+def test_a_draft_that_cant_be_submitted_doesnt_block_the_finish(setup):
+    s = setup
+    aid = _timed(s)
+    s["asha"].post(f"{_url(aid)}/attempt")
+    s["asha"].put(f"{_url(aid, s['problem_id'])}/draft", json=_code("print(8)"))
+    with get_db() as conn:   # the language was taken away after the draft was saved
+        conn.execute("UPDATE code_drafts SET language = 'cobol' WHERE assignment_id = ?", (aid,))
+    _expire(aid, "asha")
+    assert T.sweep() == 1 and T.sweep() == 0
+
+
 def test_finishing_early_hands_in_and_problems_show_after_the_close(setup):
     s = setup
     aid = _timed(s, closes_at=_iso(2))

@@ -199,9 +199,9 @@ def handle_generate_job(job: dict, worker: int, core: Optional[int]) -> None:
                                       f"{J.VERDICT_TEXT.get(t.verdict, t.verdict)}. {t.message}"[:800])
         answers: Dict[str, bytes] = {}
         differ = []
-        for t in tests:
-            a = (outputs[0] / f"{t['name']}.out").read_bytes()
-            b = (outputs[1] / f"{t['name']}.out").read_bytes()
+        for index, t in enumerate(tests):
+            a = (outputs[0] / J.output_name(index)).read_bytes()
+            b = (outputs[1] / J.output_name(index)).read_bytes()
             if a != b:
                 differ.append(t["name"])
             answers[t["id"]] = a

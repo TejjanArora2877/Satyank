@@ -71,6 +71,18 @@ def test_languages_list(client):
     assert langs["python"]["functions"] and not langs["c"]["functions"]
 
 
+def test_a_test_is_read_only_through_its_own_problem(client):
+    mine, other = _problem(client), _problem(client, title="Other")
+    r = client.post(f"/api/coding/problems/{other['id']}/tests", json={"input": "secret input", "answer": "secret answer"})
+    tid = next(t["id"] for g in r.json()["groups"] for t in g["tests"])
+    assert client.get(f"/api/coding/problems/{other['id']}/tests/{tid}/answer").status_code == 200
+    # Another problem's test id, or a path to it, is not found under this problem
+    assert client.get(f"/api/coding/problems/{mine['id']}/tests/{tid}/answer").status_code == 404
+    for sneaky in (f"..%5C{other['id']}%5Ctests%5C{tid}", f"..%2F{other['id']}%2Ftests%2F{tid}"):
+        r = client.get(f"/api/coding/problems/{mine['id']}/tests/{sneaky}/answer")
+        assert r.status_code == 404 and "secret" not in r.text
+
+
 def test_problem_tests_versions_and_ready_gate(client):
     p = _problem(client, time_limit_ms=1000)
     assert [g["name"] for g in p["groups"]] == ["samples", "main"] and p["status"] == "draft"

@@ -14,6 +14,7 @@ from __future__ import annotations
 import json
 import shutil
 import uuid
+from datetime import timedelta
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -29,6 +30,8 @@ from backend.app.uploads import mb_to_bytes, save_upload_limited
 TEXT_PREVIEW = 64 * 1024
 MAX_DRAFT_BYTES = 256 * 1024
 MAX_PASTED_TEXT = 200_000
+# A hand-in still 'starting' after this long was interrupted: it no longer counts or blocks
+STARTING_STALE_MINUTES = 10
 WRITTEN_EXTENSIONS = (".pdf", ".docx", ".txt")
 
 
@@ -324,19 +327,26 @@ def submit(assignment_id: str, problem_id: str, user: User, language: str, sourc
             raise UserFacingError("This problem can't be solved in that language here.")
         if not store.is_ready(p):
             raise UserFacingError("Your teacher is changing this problem. Try again in a little while.")
-        if a["max_submissions"]:
-            used = conn.execute("""SELECT COUNT(*) FROM code_submissions s
-                                   LEFT JOIN code_judgments j ON j.submission_id = s.id AND j.is_current = 1
-                                   WHERE s.assignment_id = ? AND s.user_id = ? AND s.problem_id = ? AND s.kind = 'submit'
-                                     AND COALESCE(j.verdict, '') != 'IE'""",
-                                (assignment_id, user.id, problem_id)).fetchone()[0]
-            if used >= a["max_submissions"]:
-                raise UserFacingError(f"You have used all {a['max_submissions']} submissions for this problem.")
+        _check_submission_limit(conn, a, user, problem_id)
         _save_draft(conn, a, user, problem_id, language, source)
     full = store.get_problem(problem_id, None)
+    # Checked again in the insert's own transaction: two Submits at once can't both get in
     return submissions.create("submit", user, language, source.encode("utf-8"), problem=full,
                               assessment_id=a["code_assessment_id"], student_key=user.id,
-                              student_name=user.display_name, owner_id=a["owner_id"], assignment_id=a["id"])
+                              student_name=user.display_name, owner_id=a["owner_id"], assignment_id=a["id"],
+                              precheck=lambda c: _check_submission_limit(c, a, user, problem_id))
+
+
+def _check_submission_limit(conn, a: Dict[str, Any], user: User, problem_id: str) -> None:
+    if not a["max_submissions"]:
+        return
+    used = conn.execute("""SELECT COUNT(*) FROM code_submissions s
+                           LEFT JOIN code_judgments j ON j.submission_id = s.id AND j.is_current = 1
+                           WHERE s.assignment_id = ? AND s.user_id = ? AND s.problem_id = ? AND s.kind = 'submit'
+                             AND COALESCE(j.verdict, '') != 'IE'""",
+                        (a["id"], user.id, problem_id)).fetchone()[0]
+    if used >= a["max_submissions"]:
+        raise UserFacingError(f"You have used all {a['max_submissions']} submissions for this problem.")
 
 
 def history(assignment_id: str, problem_id: str, user: User) -> List[Dict[str, Any]]:
@@ -484,22 +494,32 @@ def submit_written(assignment_id: str, user: User, upload=None, text: Optional[s
     from backend.app.routers.assessments import _fetch_assessment_by_id  # avoids an import cycle
     from backend.app.services.batch_manager import BatchManager
 
+    sid = str(uuid.uuid4())
     with get_db() as conn:
+        # One write transaction for the checks and a reserved row ('starting'): two hand-ins at
+        # once can't both pass the limit. The row becomes 'grading' once its batch exists.
+        conn.execute("BEGIN IMMEDIATE")
         a = _load(conn, assignment_id, user)
         if a["kind"] != "written":
             raise NotFound(assignment_id)
         _require_open(a)
         if not a["written_assessment_id"]:
             raise UserFacingError("This assignment has no questions any more. Ask your teacher.")
+        stale = A._iso(A.now() - timedelta(minutes=STARTING_STALE_MINUTES))
+        live = "(status = 'grading' OR (status = 'starting' AND submitted_at > ?))"
         if a["max_submissions"]:
             used = conn.execute("SELECT COUNT(*) FROM written_submissions WHERE assignment_id = ? AND user_id = ? "
-                                "AND status != 'failed'", (assignment_id, user.id)).fetchone()[0]
+                                f"AND (status NOT IN ('failed', 'starting') OR {live})",
+                                (assignment_id, user.id, stale)).fetchone()[0]
             if used >= a["max_submissions"]:
                 raise UserFacingError(f"You have handed this in {a['max_submissions']} times, the most allowed.")
-        busy = conn.execute("SELECT 1 FROM written_submissions WHERE assignment_id = ? AND user_id = ? "
-                            "AND status = 'grading'", (assignment_id, user.id)).fetchone()
+        busy = conn.execute(f"SELECT 1 FROM written_submissions WHERE assignment_id = ? AND user_id = ? AND {live}",
+                            (assignment_id, user.id, stale)).fetchone()
         if busy:
             raise UserFacingError("Your last hand-in is still being graded. Wait for it to finish.")
+        conn.execute("""INSERT INTO written_submissions (id, assignment_id, user_id, filename, batch_id, status,
+                            submitted_at) VALUES (?, ?, ?, '', NULL, 'starting', ?)""",
+                     (sid, assignment_id, user.id, A._iso(A.now())))
 
     folder = settings.UPLOADS_DIR / f"student_{uuid.uuid4().hex}"
     folder.mkdir(parents=True, exist_ok=True)
@@ -520,17 +540,17 @@ def submit_written(assignment_id: str, user: User, upload=None, text: Optional[s
             path = folder / name
             path.write_text(body, encoding="utf-8")
         assessment = _fetch_assessment_by_id(a["written_assessment_id"])
+        label = f"{user.display_name} – {name}"
+        job = BatchManager.start_batch_job(assessment=assessment, extracted_files=[(label, str(path))],
+                                           temp_dir=str(folder), source="student", owner_id=a["owner_id"])
     except BaseException:
         shutil.rmtree(folder, ignore_errors=True)
+        with get_db() as conn:   # the reservation doesn't count against the student
+            conn.execute("DELETE FROM written_submissions WHERE id = ? AND status = 'starting'", (sid,))
         raise
-    label = f"{user.display_name} – {name}"
-    job = BatchManager.start_batch_job(assessment=assessment, extracted_files=[(label, str(path))],
-                                       temp_dir=str(folder), source="student", owner_id=a["owner_id"])
-    sid = str(uuid.uuid4())
     with get_db() as conn:
-        conn.execute("""INSERT INTO written_submissions (id, assignment_id, user_id, filename, batch_id, status,
-                            submitted_at) VALUES (?, ?, ?, ?, ?, 'grading', ?)""",
-                     (sid, assignment_id, user.id, name, job.batch_id, A._iso(A.now())))
+        conn.execute("UPDATE written_submissions SET filename = ?, batch_id = ?, status = 'grading' WHERE id = ?",
+                     (name, job.batch_id, sid))
     return {"id": sid, "status": "grading"}
 
 

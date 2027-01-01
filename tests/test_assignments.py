@@ -267,6 +267,31 @@ def test_window_and_submission_limit(setup):
     assert r.status_code == 400 and "all 2 submissions" in r.json()["detail"]
 
 
+def test_two_submits_at_once_count_against_the_limit(setup, monkeypatch):
+    """The limit is checked again in the insert's own write transaction. Here a second Submit
+    passes the first check, and before it is stored another one goes in and is judged (so
+    'one at a time' doesn't stop it): the second must still be refused."""
+    from backend.app.services import student_portal
+
+    s = setup
+    aid = _coding_assignment(s, max_submissions=1)
+    asha = accounts.find_user("asha")
+    real = submissions.create
+    other = []
+
+    def racing_create(*args, **kwargs):
+        if not other:
+            other.append(real(*args, **kwargs))             # the other request gets in first ...
+            _finish(other[0]["judgment_id"], ["AC", "AC", "AC"])   # ... and is judged
+        return real(*args, **kwargs)
+    monkeypatch.setattr(submissions, "create", racing_create)
+    with pytest.raises(Exception, match="all 1 submissions"):
+        student_portal.submit(aid, s["problem_id"], asha, "python", "print(1)")
+    with get_db() as conn:
+        assert conn.execute("SELECT COUNT(*) FROM code_submissions WHERE assignment_id = ? AND kind = 'submit'",
+                            (aid,)).fetchone()[0] == 1
+
+
 def test_a_problem_being_changed_refuses_submissions(setup):
     aid = _coding_assignment(setup)
     with get_db() as conn:

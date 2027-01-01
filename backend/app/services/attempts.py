@@ -185,11 +185,18 @@ def record_events(conn, a: Dict[str, Any], user: User, events: List[Dict[str, An
 # ─── Finishing ───────────────────────────────────────────────────────────────
 
 def finalize(attempt_id: str, reason: str) -> int:
-    """Finishes the attempt (once) and submits changed drafts; returns how many were submitted."""
-    from backend.app.services.coding import store, submissions
+    """Finishes the attempt (once) and submits changed drafts; returns how many were submitted.
+
+    Finishing and the automatic submissions are one transaction: if anything stops it (a
+    locked database, a restart), the attempt stays unfinished and the next sweep tries again,
+    so a student's last code is never left unsubmitted behind a finished attempt."""
+    from backend.app.services.auth.accounts import _row_to_user
+    from backend.app.services.coding import queue, store, submissions
 
     now = A.now()
+    done = 0
     with get_db() as conn:
+        conn.execute("BEGIN IMMEDIATE")
         row = conn.execute("UPDATE assignment_attempts SET finished_at = ?, finish_reason = ? "
                            "WHERE id = ? AND finished_at IS NULL RETURNING *", (_iso(now), reason, attempt_id)).fetchone()
         if row is None:
@@ -197,9 +204,10 @@ def finalize(attempt_id: str, reason: str) -> int:
         _log(conn, attempt_id, "finished", {"reason": reason} if reason else None, at=now)
         a = A.to_dict(conn.execute("SELECT * FROM assignments WHERE id = ?", (row["assignment_id"],)).fetchone())
         user_row = conn.execute("SELECT * FROM users WHERE id = ?", (row["user_id"],)).fetchone()
-        cols = A._columns(conn, a)
-        todo = []
-        for c in cols:
+        if user_row is None or a["kind"] != "coding":
+            return 0
+        user = _row_to_user(user_row)
+        for c in A._columns(conn, a):
             draft = conn.execute("SELECT language, source, updated_at FROM code_drafts WHERE assignment_id = ? "
                                  "AND user_id = ? AND problem_id = ? ORDER BY updated_at DESC LIMIT 1",
                                  (a["id"], row["user_id"], c["problem_id"])).fetchone()
@@ -218,25 +226,26 @@ def finalize(attempt_id: str, reason: str) -> int:
                                     (a["id"], row["user_id"], c["problem_id"])).fetchone()[0]
                 if used >= a["max_submissions"]:
                     continue
-            todo.append((c["problem_id"], draft["language"], draft["source"]))
-    if user_row is None or a["kind"] != "coding":
-        return 0
-    from backend.app.services.auth.accounts import _row_to_user
-
-    user = _row_to_user(user_row)
-    done = 0
-    for problem_id, language, source in todo:
-        try:
-            p = store.get_problem(problem_id, None)
-            submissions.create("submit", user, language, source.encode("utf-8"), problem=p,
-                               assessment_id=a["code_assessment_id"], student_key=user.id,
-                               student_name=user.display_name, owner_id=a["owner_id"], assignment_id=a["id"],
-                               auto_submitted=True)
+            # A draft that can never be accepted (a language no longer allowed, too large ...) is
+            # skipped, not retried for ever; anything else (a locked database) undoes it all
+            conn.execute("SAVEPOINT auto_submit")
+            try:
+                p = store.get_problem(c["problem_id"], None)
+                submissions.create("submit", user, draft["language"], draft["source"].encode("utf-8"), problem=p,
+                                   assessment_id=a["code_assessment_id"], student_key=user.id,
+                                   student_name=user.display_name, owner_id=a["owner_id"], assignment_id=a["id"],
+                                   auto_submitted=True, conn=conn)
+            except (UserFacingError, store.NotFound) as exc:
+                conn.execute("ROLLBACK TO auto_submit")
+                conn.execute("RELEASE auto_submit")
+                logger.warning(f"Auto-submit for attempt {attempt_id}, problem {c['problem_id']} skipped: {exc}")
+                continue
+            conn.execute("RELEASE auto_submit")
+            _log(conn, attempt_id, "auto_submitted", None, c["problem_id"])
             done += 1
-            with get_db() as conn:
-                _log(conn, attempt_id, "auto_submitted", None, problem_id)
-        except Exception as exc:  # noqa: BLE001 - one problem must not stop the others
-            logger.warning(f"Auto-submit for attempt {attempt_id}, problem {problem_id} failed: {exc}")
+    if done:
+        queue.service.start()
+        queue.service.wake()
     return done
 
 

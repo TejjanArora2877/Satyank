@@ -22,13 +22,13 @@ import tempfile
 import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional
 
 from backend.app.config import settings
 from backend.app.database import get_db
 from backend.app.errors import UserFacingError
 
-from . import functions, judge as J, queue, store
+from . import functions, judge as J, paths, queue, store
 from .languages import registry
 from .languages.registry import LanguageUnavailable, SourceProblem
 from .sandbox import SandboxUnavailable
@@ -91,9 +91,12 @@ def create(kind: str, user, language: str, source: bytes, problem: Optional[Dict
            stdin: Optional[str] = None, assessment_id: Optional[str] = None, batch_id: Optional[str] = None,
            student_key: Optional[str] = None, student_name: Optional[str] = None, filename: Optional[str] = None,
            owner_id: Optional[str] = None, assignment_id: Optional[str] = None, auto_submitted: bool = False,
-           conn=None) -> Dict[str, str]:
+           conn=None, precheck: Optional[Callable[[Any], None]] = None) -> Dict[str, str]:
     """Stores a submission with its first judgment and queues it: {submission_id, judgment_id}.
-    auto_submitted: made for the student when a timed test ended (no rate limit)."""
+    auto_submitted: made for the student when a timed test ended (no rate limit).
+    precheck(conn) runs in the same write transaction as the insert, after the rate checks:
+    limits checked there (such as an assignment's submission count) can't be raced past by
+    two requests at once."""
     check_language(language, problem if kind != "solution" else None)
     try:
         text = J.decode_source(source)
@@ -115,6 +118,8 @@ def create(kind: str, user, language: str, source: bytes, problem: Optional[Dict
     def write(c):
         if not auto_submitted:
             _check_rate(c, user, kind)
+        if precheck is not None:
+            precheck(c)
         c.execute("""INSERT INTO code_submissions (id, owner_id, user_id, kind, problem_id, assessment_id, batch_id,
                          student_key, student_name, language, source, source_sha256, filename, stdin, created_at,
                          assignment_id, auto_submitted)
@@ -131,6 +136,9 @@ def create(kind: str, user, language: str, source: bytes, problem: Optional[Dict
         write(conn)
     else:
         with get_db() as c:
+            # Take the write lock before counting, so the checks and the insert are one step:
+            # two requests at once can't both see "nothing running yet" and both go in
+            c.execute("BEGIN IMMEDIATE")
             write(c)
         queue.service.start()
         queue.service.wake()
@@ -177,6 +185,14 @@ def builder_for(p: Optional[Dict[str, Any]]):
     return None
 
 
+def _empty_answer() -> Path:
+    path = paths.runs_dir() / "empty.ans"
+    if not path.is_file() or path.stat().st_size:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"")
+    return path
+
+
 def judge_problem_tests(p: Dict[str, Any], source: bytes, language: str, tests: List[Dict[str, Any]],
                         worker: int, core: Optional[int], progress_key: Optional[str] = None,
                         keep_outputs: Optional[Path] = None, ignore_answers: bool = False) -> J.Judgment:
@@ -191,8 +207,16 @@ def judge_problem_tests(p: Dict[str, Any], source: bytes, language: str, tests: 
         groups = [J.TestGroup(g["name"], g["points"], g["scoring"]) for g in p["groups"]]
         on_progress = (lambda done, total: queue.set_progress(progress_key, done, total)) if progress_key else None
         return web.judge(source, language, cases, groups, p["time_limit_ms"], p["memory_mb"], progress=on_progress)
-    cases = [J.TestCase(name=t["name"], input_path=store.input_path(p["id"], t["id"]),
-                        answer_path=None if ignore_answers or not t["answer_sha256"] else store.answer_path(p["id"], t["id"]),
+    def answer(t):
+        if ignore_answers:
+            return None   # just run it (answers are being generated)
+        if t["answer_sha256"]:
+            return store.answer_path(p["id"], t["id"])
+        # A custom checker may need no answer (many outputs are right): it still has to run,
+        # with an empty answer file. Without a checker of its own a test can't be judged.
+        return _empty_answer() if p["checker"]["kind"] == "custom" else None
+
+    cases = [J.TestCase(name=t["name"], input_path=store.input_path(p["id"], t["id"]), answer_path=answer(t),
                         group=t["group_name"]) for t in tests]
     groups = [J.TestGroup(g["name"], g["points"], g["scoring"]) for g in p["groups"]]
     on_progress = (lambda done, total: queue.set_progress(progress_key, done, total)) if progress_key else None

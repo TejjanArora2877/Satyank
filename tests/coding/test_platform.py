@@ -300,6 +300,38 @@ def test_function_problem_from_a_zip(platform, language):
     assert p["validation"]["passed"], p["validation"]
 
 
+def test_test_names_are_never_paths_and_custom_checkers_run_without_answers(platform, language):
+    from backend.app.services.coding import store, validation
+
+    language("python")
+    p = store.create_problem({"title": "Odd names", "statement": "Add."}, TEACHER)
+    for name, inp in ((r"..\..\..\evil", b"1 2\n"), ("a:b?*", b"3 4\n"), ("../up", b"5 6\n")):
+        store.add_test(p["id"], TEACHER, inp, None, name=name)
+    store.save_solution(p["id"], TEACHER, {"name": "Ref", "language": "python", "source": SUM_PY})
+    validation.request("generate", p["id"], TEACHER)
+    drain()
+    p = store.get_problem(p["id"])
+    answers = [store.read_test(p["id"], t["id"], "answer") for g in p["groups"] for t in g["tests"]]
+    assert answers == [b"3\n", b"7\n", b"11\n"], p.get("validation")
+
+    # Any output with the right sum is right: no answers at all, and the checker still decides
+    checker = ("import sys\n"
+               "a, b = map(int, open(sys.argv[1]).read().split())\n"
+               "out = open(sys.argv[2]).read().split()\n"
+               "sys.exit(0 if out == [str(a + b)] else 1)\n")
+    q = store.create_problem({"title": "Checked", "statement": "Add.",
+                              "checker": {"kind": "custom", "language": "python", "source": checker}}, TEACHER)
+    for inp in (b"1 2\n", b"10 20\n"):
+        store.add_test(q["id"], TEACHER, inp, None)
+    store.save_solution(q["id"], TEACHER, {"name": "Ref", "language": "python", "source": SUM_PY})
+    store.save_solution(q["id"], TEACHER, {"name": "Subtracts", "language": "python", "source": WRONG_PY,
+                                           "expected": "WA"})
+    validation.request("validate", q["id"], TEACHER)
+    drain()
+    q = store.get_problem(q["id"])
+    assert q["validation"]["passed"], q["validation"]
+
+
 def test_sql_problem_answers_from_the_reference(platform, language):
     from backend.app.services.coding import store, validation
 

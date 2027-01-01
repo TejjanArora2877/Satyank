@@ -44,6 +44,9 @@ VERSIONED_FIELDS = ("kind", "time_limit_ms", "memory_mb", "output_limit_mb", "in
                     "checker", "validator", "time_factors", "signature")
 
 
+ID_RE = re.compile(r"[0-9A-Za-z-]{1,64}")
+
+
 class NotFound(Exception):
     """No such problem (or not visible to this user)."""
 
@@ -60,12 +63,18 @@ def tests_dir(problem_id: str) -> Path:
     return problem_dir(problem_id) / "tests"
 
 
+def _test_file(problem_id: str, test_id: str, ext: str) -> Path:
+    if not ID_RE.fullmatch(problem_id or "") or not ID_RE.fullmatch(test_id or ""):
+        raise NotFound("No such test.")   # ids are UUIDs: anything else could be a path
+    return tests_dir(problem_id) / f"{test_id}{ext}"
+
+
 def input_path(problem_id: str, test_id: str) -> Path:
-    return tests_dir(problem_id) / f"{test_id}.in"
+    return _test_file(problem_id, test_id, ".in")
 
 
 def answer_path(problem_id: str, test_id: str) -> Path:
-    return tests_dir(problem_id) / f"{test_id}.ans"
+    return _test_file(problem_id, test_id, ".ans")
 
 
 # ─── Normalization ───────────────────────────────────────────────────────────
@@ -165,6 +174,12 @@ def is_ready(p: Dict[str, Any]) -> bool:
 
 
 def read_test(problem_id: str, test_id: str, which: str, limit: int = 0) -> Optional[bytes]:
+    # Only a test of this problem: the id comes from a URL, and joined into a path unchecked
+    # it could name another problem's files (../other/tests/x)
+    with get_db() as conn:
+        if not conn.execute("SELECT 1 FROM code_tests WHERE id = ? AND problem_id = ?",
+                            (test_id, problem_id)).fetchone():
+            return None
     path = input_path(problem_id, test_id) if which == "input" else answer_path(problem_id, test_id)
     if not path.is_file():
         return None

@@ -1327,9 +1327,9 @@ def build_package(p: Problem) -> bytes:
 
 
 def import_all(paths: List[Path], username: str) -> int:
-    from backend.app.database import init_db
+    from backend.app.database import get_db, init_db
     from backend.app.services.auth import accounts
-    from backend.app.services.coding import packages, queue, store, validation
+    from backend.app.services.coding import packages, queue, store, validation  # noqa: F401 - registers the job handlers
 
     init_db()
     user = accounts.find_user(username)
@@ -1344,7 +1344,10 @@ def import_all(paths: List[Path], username: str) -> int:
             print(f"- {title}: already in the bank, skipped")
             continue
         p = packages.import_problem(path, user)
-        validation.request("validate", p["id"], user)
+        # Queued here, not with validation.request(): that starts this process's own judge
+        # workers, which must not run next to a Satyank that is already judging
+        with get_db() as conn:
+            queue.enqueue(conn, "validate", p["id"], queue.PRIORITY["validate"], user.id)
         print(f"- {title}: validating ...", flush=True)
         job = queue.latest_job("validate", p["id"])
         waited = 0
