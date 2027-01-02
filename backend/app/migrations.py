@@ -8,8 +8,8 @@ A routine start with nothing pending only reads `schema_migrations`.
 
 Adding a schema change:
   1. Write `_m000N_short_name(conn)` below. It may assume every earlier migration ran
-     (except that 3 can run after 4 and 5 on a database from before the renumbering in
-     _RENUMBERED, so those three must stay independent of each other).
+     (except that 3, 4 and 5 can run after a later one on a database from before the
+     renumbering in _RENUMBERED, so 3 to 6 must stay independent of each other).
   2. Append `Migration(N, "what it does", _m000N_short_name)` to MIGRATIONS.
   3. Never edit, rename or renumber a migration that has been released: databases already
      recorded its number and name as applied and will not run it again.
@@ -346,12 +346,22 @@ def _m0005_school_connections(conn: sqlite3.Connection):
     conn.execute("CREATE INDEX idx_batch_jobs_source ON batch_jobs(source);")
 
 
+# ---------------------------------------------------------------------------
+# Migration 6: which question parts were generated from the textbook
+# ---------------------------------------------------------------------------
+
+def _m0006_question_generation(conn: sqlite3.Connection):
+    # JSON provenance of generated model answers / rubrics (models.QuestionGeneration); NULL when none.
+    conn.execute("ALTER TABLE assessment_questions ADD COLUMN generation TEXT;")
+
+
 MIGRATIONS: List[Migration] = [
     Migration(1, "baseline schema", _m0001_baseline),
     Migration(2, "BM25 index tables", _m0002_bm25_tables),
     Migration(3, "document extraction version", _m0003_extraction_version),
     Migration(4, "criterion answer_type", _m0004_criterion_answer_type),
     Migration(5, "school connections", _m0005_school_connections),
+    Migration(6, "question generation provenance", _m0006_question_generation),
 ]
 
 
@@ -401,9 +411,12 @@ def latest_version() -> int:
 # Migrations that were released under another number, as (name, old number, new number).
 # GitLab's main numbered "criterion answer_type" 3 and "school connections" 4 while GitHub's
 # main used 3 for "document extraction version"; the merged history keeps GitHub's 3.
+# The rubric generation branch numbered "question generation provenance" 4 before main had a 4;
+# databases were used with it, so they are moved too.
 # A database still holding the old numbers is moved to the new ones (largest first, so the
-# numbers never collide), and the migration it never had (3) then runs as a missing one.
+# numbers never collide), and the migrations it never had then run as missing ones.
 _RENUMBERED = (
+    ("question generation provenance", 4, 6),
     ("school connections", 4, 5),
     ("criterion answer_type", 3, 4),
 )

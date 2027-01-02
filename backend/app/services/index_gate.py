@@ -5,7 +5,8 @@ graded on the old chunks or on the new ones, never on a mix.
 Grading runs inside INDEX_GATE.grading(). Any number can run at once, also nested (a batch
 grades answers, an answer grades its questions). The swap runs inside INDEX_GATE.swapping():
 it starts when nothing is being graded, and grading that arrives meanwhile waits until it has
-finished (about 2 s for a textbook).
+finished (about 2 s for a textbook). Generating a question's model answer and rubric reads the
+textbook too, so it counts as grading here.
 
 A swap that is still waiting does not hold back new grading. The old index is complete until
 the swap starts, and holding grading back behind a batch would block teachers for minutes (and

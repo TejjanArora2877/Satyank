@@ -41,6 +41,9 @@ class Settings(BaseSettings):
     OLLAMA_BASE_URL: str = "http://127.0.0.1:11434"
     OLLAMA_MODEL: str = "llama3.2:latest"
     OLLAMA_TIMEOUT_SECONDS: float = 60.0
+    # One call that writes part of a generated model answer or rubric. There is nothing to fall back
+    # to: at the limit the whole question fails, so a slow machine gets longer than for feedback.
+    OLLAMA_GENERATION_TIMEOUT_SECONDS: float = 120.0
     # One call that writes feedback for several criteria at once (falls back to templates on timeout)
     OLLAMA_BATCH_FEEDBACK_TIMEOUT_SECONDS: float = 35.0
     # Context window (tokens) for feedback prompts and for parsing a question paper.

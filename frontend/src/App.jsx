@@ -18,6 +18,12 @@ export default function App() {
   const [healthStatus, setHealthStatus] = useState(null);
   const [selectedAssessmentId, setSelectedAssessmentId] = useState('');
   const [gradingResult, setGradingResult] = useState(null);
+  // Set by a section with unsaved edits: runs the action, or asks the teacher first
+  const leaveGuard = useRef(null);
+  const selectSection = useCallback((id) => {
+    if (leaveGuard.current) leaveGuard.current(() => setActiveSection(id));
+    else setActiveSection(id);
+  }, []);
 
   // Assessments are loaded once here and shared by every section; a section that
   // changes them calls refreshAssessments().
@@ -107,7 +113,8 @@ export default function App() {
 
   const handleGradingSuccess = useCallback((result) => {
     setGradingResult(result);
-    setActiveSection('results');
+    // Show it only if the teacher is still waiting for it, not if they have gone on to something else
+    setActiveSection((section) => (section === 'grade' ? 'results' : section));
   }, []);
 
   const assessmentProps = {
@@ -121,7 +128,7 @@ export default function App() {
     <div className="app-shell">
       <Sidebar
         activeSection={activeSection}
-        onSelectSection={setActiveSection}
+        onSelectSection={(id) => { if (id !== activeSection) selectSection(id); }}
         healthStatus={healthStatus}
         open={sidebarOpen}
         onClose={closeSidebar}
@@ -141,6 +148,7 @@ export default function App() {
             {...assessmentProps}
             selectedAssessmentId={selectedAssessmentId}
             onSelectAssessment={setSelectedAssessmentId}
+            leaveGuard={leaveGuard}
           />
         )}
         {activeSection === 'grade' && (

@@ -3,6 +3,7 @@ from fastapi import APIRouter
 from backend.app.config import settings
 from backend.app.database import get_db
 from backend.app.models import HealthResponse
+from backend.app.services.rubric_generation.llm import model_available
 
 router = APIRouter(prefix="/health", tags=["Health"])
 
@@ -16,11 +17,7 @@ async def check_health():
             if resp.status_code == 200:
                 tags_data = resp.json()
                 models = [m.get("name") for m in tags_data.get("models", [])]
-                # Check if target model or prefix matches
-                for m in models:
-                    if settings.OLLAMA_MODEL in m or m.startswith("llama3.2"):
-                        ollama_ready = True
-                        break
+                ollama_ready = model_available(models)
     except Exception:
         ollama_ready = False
 
