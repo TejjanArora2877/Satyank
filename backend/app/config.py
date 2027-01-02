@@ -1,9 +1,10 @@
 from pathlib import Path
-from typing import List, Literal
-from pydantic import field_validator
+from typing import List, Literal, Optional, Set
+from pydantic import PrivateAttr, model_validator
 from pydantic_settings import BaseSettings
 
-BASE_DIR = Path(__file__).resolve().parent.parent.parent
+from backend.app import data_folder
+from backend.app.data_folder import BASE_DIR  # noqa: F401 - others import it from here
 
 class Settings(BaseSettings):
     HOST: str = "127.0.0.1"
@@ -13,12 +14,14 @@ class Settings(BaseSettings):
     SERVE_FRONTEND: bool = False
     LOG_LEVEL: str = "INFO"
 
-    # Storage paths
-    DATA_DIR: Path = BASE_DIR / "backend" / "data"
-    SQLITE_DB_PATH: Path = BASE_DIR / "backend" / "data" / "eios.db"
-    CHROMA_PERSIST_DIR: Path = BASE_DIR / "backend" / "data" / "chroma"
-    BM25_PERSIST_DIR: Path = BASE_DIR / "backend" / "data" / "bm25"
-    UPLOADS_DIR: Path = BASE_DIR / "backend" / "data" / "uploads"
+    # Storage paths. Left out, DATA_DIR is SatyankData in the home folder (Individual) or
+    # backend/data (Enterprise), and the others are inside DATA_DIR: see data_folder.py.
+    # Relative ones are taken from the app's folder.
+    DATA_DIR: Optional[Path] = None
+    SQLITE_DB_PATH: Optional[Path] = None
+    CHROMA_PERSIST_DIR: Optional[Path] = None
+    BM25_PERSIST_DIR: Optional[Path] = None
+    UPLOADS_DIR: Optional[Path] = None
 
     # AI Models
     EMBEDDING_MODEL_NAME: str = "all-MiniLM-L6-v2"
@@ -92,7 +95,6 @@ class Settings(BaseSettings):
     GRADING_THREADS: int = 0
     # Individual: the lab-network listener that "Host a classroom" opens for students
     CLASSROOM_PORT: int = 8443
-    CLASSROOM_TLS: bool = True
 
     # ─── Accounts ────────────────────────────────────────────────────────────────
     SESSION_IDLE_HOURS: float = 12
@@ -113,9 +115,9 @@ class Settings(BaseSettings):
     # ─── Code module (judging student programs) ─────────────────────────────────
     CODING_ENABLED: bool = True
     # Pinned compilers and runtimes that Satyank manages (python -m backend.manage runtimes)
-    CODE_RUNTIMES_DIR: Path = BASE_DIR / "backend" / "data" / "runtimes"
+    CODE_RUNTIMES_DIR: Optional[Path] = None
     # Problems and their tests, run folders and the compile cache
-    CODE_WORK_DIR: Path = BASE_DIR / "backend" / "data" / "coding"
+    CODE_WORK_DIR: Optional[Path] = None
     # Judge workers running programs at the same time (0 = about half the CPU cores)
     CODE_JUDGE_WORKERS: int = 0
     CODE_PIN_WORKERS_TO_CORES: bool = True
@@ -130,14 +132,32 @@ class Settings(BaseSettings):
     CODE_WEB_ALLOW_UNSANDBOXED_CHROMIUM: bool = False
     CODE_WEB_TEST_TIMEOUT_MS: int = 10_000
 
-    @field_validator("DATA_DIR", "SQLITE_DB_PATH", "CHROMA_PERSIST_DIR", "BM25_PERSIST_DIR", "UPLOADS_DIR",
-                     "CODE_RUNTIMES_DIR", "CODE_WORK_DIR", mode="after")
-    @classmethod
-    def enforce_project_rooted_paths(cls, v: Path) -> Path:
-        """Ensures storage paths are always absolute and rooted at the project directory."""
-        if not v.is_absolute():
-            return (BASE_DIR / v).resolve()
-        return v.resolve()
+    _defaulted: Set[str] = PrivateAttr(default_factory=set)
+
+    @model_validator(mode="after")
+    def place_storage(self) -> "Settings":
+        names = ["DATA_DIR", *data_folder.LAYOUT]
+        paths, defaulted = data_folder.resolve(self.SATYANK_MODE, {n: getattr(self, n) for n in names})
+        for name, path in paths.items():
+            setattr(self, name, path)
+        self._defaulted = set(defaulted)
+        return self
+
+    def data_awaits_move(self) -> bool:
+        """Whether the data is still in the app's folder only because nobody moved it yet."""
+        return {"DATA_DIR", "SQLITE_DB_PATH"} <= self._defaulted and data_folder.needs_move(self.SATYANK_MODE)
+
+    def use_data_folder(self, folder: Path) -> None:
+        """After a move: points every storage path that isn't set by hand into `folder`.
+        Call it before anything else of the backend is imported."""
+        for name in self._defaulted:
+            setattr(self, name, folder if name == "DATA_DIR" else folder / data_folder.LAYOUT[name])
+        self.make_folders()
+
+    def make_folders(self) -> None:
+        for path in (self.DATA_DIR, self.CHROMA_PERSIST_DIR, self.BM25_PERSIST_DIR, self.UPLOADS_DIR,
+                     self.CODE_RUNTIMES_DIR, self.CODE_WORK_DIR, self.SQLITE_DB_PATH.parent):
+            path.mkdir(parents=True, exist_ok=True)
 
     model_config = {
         "env_file": ".env",
@@ -146,8 +166,4 @@ class Settings(BaseSettings):
     }
 
 settings = Settings()
-
-# Ensure directories exist
-for path in [settings.DATA_DIR, settings.CHROMA_PERSIST_DIR, settings.BM25_PERSIST_DIR, settings.UPLOADS_DIR,
-             settings.CODE_RUNTIMES_DIR, settings.CODE_WORK_DIR]:
-    path.mkdir(parents=True, exist_ok=True)
+settings.make_folders()

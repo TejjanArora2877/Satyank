@@ -2,11 +2,11 @@
 
 In Enterprise mode one server does all the processing for a school, college or company:
 judging students' code, grading written work with the local models, reading PDFs and
-running the language model. Teachers and students use a browser, or the Satyank desktop
-app, which only shows the server's pages and keeps nothing on the computer.
+running the language model. Teachers and students use the Satyank desktop app, which only
+shows the server's pages and keeps nothing on the computer.
 
 For a single teacher's laptop, use the desktop app instead (Individual mode). It can open
-its own classroom to students on the lab network (see "Hosting a classroom" at the end).
+its own classroom to students on the same network (see "Hosting a classroom" at the end).
 
 ## What you need
 
@@ -204,12 +204,11 @@ Copy the backups to another machine as well. To restore:
 
 ## The desktop app as a client
 
-On first start the desktop app asks where Satyank runs. Choose **On my organization's
-server** and type its address. To change this later, go to **Your account → Where Satyank runs**.
-
-Google and Microsoft don't allow sign-in inside an app's window, so for those the app opens
-the system browser. When the sign-in finishes, the browser hands the session back to the app
-through the computer's loopback address. The browser itself doesn't stay signed in.
+On teachers' and students' computers, install only `requirements-client.txt`; they don't need
+the models or the interface build. On first start, choose **School** and type the server's
+address. The app then shows the server's pages, and the account decides what each person sees.
+Nothing runs or is stored on that computer. Google and Microsoft sign-in opens in the system
+browser and returns to the app. To switch later, use **Your account → Use another Satyank**.
 
 ## Load test
 
@@ -224,14 +223,20 @@ It reports errors and the time Runs and Submits took. On the recommended hardwar
 
 ## Hosting a classroom (Individual mode)
 
-The desktop app on a teacher's laptop can let students on the lab network use it, without a
-server. Under **Admin → Host a classroom**, choose **Start hosting**. Students open the address or
-QR code shown, by default `https://<laptop address>:8443/`. On that address:
+The desktop app on a teacher's computer can let students on the same network join it, without
+a server. Under **Teaching → Host a classroom**, choose **Start hosting**. The page shows an
+**address** and a **classroom code**. In their Satyank app, students choose **Individual**, then
+**I'm a student**, and type both once. On that connection:
 
 - only student pages exist;
 - teacher accounts can't sign in;
-- the laptop's own materials and settings can't be reached.
+- the teacher's own materials and settings can't be reached.
 
-The certificate is made by the laptop, so each browser warns once. The page shows its
-fingerprint so students can check it. Windows asks once whether to allow Satyank on
-private networks. Students can connect only while the laptop is hosting.
+The connection is always HTTPS, with a certificate the teacher's computer makes. The
+classroom code is derived from that certificate's key, so the student's app connects only to
+the teacher's own computer. The code stays the same when the address changes. It is kept with
+the data folder, in `classroom/`.
+
+Windows asks once whether to allow Satyank on private networks. Students can connect only
+while the computer is hosting. If port 8443 is taken, choose another on the page; the address
+then includes it.

@@ -4,12 +4,14 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
+from backend.app import data_folder
 from backend.app.config import settings, BASE_DIR
 from backend.app.database import init_db
 from backend.app.services.storage_reconciler import StorageReconciler
 from backend.app.services.batch_manager import BatchManager
 from backend.app.services.document_indexer import start_background_reindex
 from backend.app.routers import health
+from backend.app.services.auth.accounts import retire_individual_admins
 from backend.app.services.auth.middleware import HostGuardMiddleware, SecurityHeadersMiddleware
 
 # Without this the root logger stays at WARNING and every logger.info
@@ -21,8 +23,13 @@ logging.basicConfig(
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    # Two copies on one data folder would grade the same batches and damage the indexes
+    if not data_folder.lock(settings.DATA_DIR):
+        raise RuntimeError(f"Another copy of Satyank is using {settings.DATA_DIR}. Close it first.")
     # Initialize SQLite database on startup
     init_db()
+    # Individual mode has no admins: accounts from earlier versions become teachers
+    retire_individual_admins()
     # Reconcile persistent storage across SQLite, ChromaDB, BM25, and Uploads
     StorageReconciler.reconcile()
     # Continue ZIP batches that a restart interrupted
@@ -104,7 +111,7 @@ from backend.app.routers import assignments, classes, coding, coding_assessments
 # the prefix: http://127.0.0.1:<port>/connections/<provider>/callback
 # Each router guards its own routes (see services/auth/deps.py); health, auth and the
 # school sign-in callback are the only ones open without signing in.
-for _router in (health.router, auth.router, admin.router, documents.router, assessments.router, grading.router,
+for _router in (health.router, auth.router, admin.classroom_router, admin.router, documents.router, assessments.router, grading.router,
                 classes.router, assignments.router, student.router, coding_similarity.router, coding.router,
                 coding_assessments.router,
                 connections.callback_router, connections.router):

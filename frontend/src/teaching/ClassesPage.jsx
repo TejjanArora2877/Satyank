@@ -387,7 +387,7 @@ function ClassDetail({ id, onChanged, onDeleted }) {
             <button type="button" className="btn btn-secondary btn-sm" onClick={() => fileRef.current?.click()} disabled={busy}>
               <FileUp size={14} aria-hidden="true" /> Import CSV
             </button>
-            {user?.role === 'admin' && (
+            {user?.manages_all && (
               <button type="button" className="btn btn-secondary btn-sm" aria-pressed={panel === 'school'} onClick={() => setPanel(panel === 'school' ? null : 'school')}>
                 <School size={14} aria-hidden="true" /> From your school
               </button>

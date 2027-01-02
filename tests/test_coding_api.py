@@ -61,6 +61,7 @@ def as_teacher(user_id="teacher-x"):
     for dep in (deps.optional_user, deps.require_user, deps.require_staff):
         app.dependency_overrides[dep] = lambda: teacher
     app.dependency_overrides[deps.require_admin] = refuse
+    app.dependency_overrides[deps.require_manager] = refuse
     return teacher
 
 
@@ -251,5 +252,5 @@ def test_teachers_see_only_their_own(client):
         assert client.get("/api/coding/status/selftest").status_code == 403
     finally:
         from backend.app.services.auth import deps
-        for dep in (deps.optional_user, deps.require_user, deps.require_staff, deps.require_admin):
+        for dep in (deps.optional_user, deps.require_user, deps.require_staff, deps.require_manager, deps.require_admin):
             app.dependency_overrides.pop(dep, None)

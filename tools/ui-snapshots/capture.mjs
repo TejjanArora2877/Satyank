@@ -38,7 +38,7 @@ const APP_SCREENS = [
     },
   },
   { name: 'app-school', nav: 'Connect your school', ready: '.connector-card' },
-  { name: 'app-people', nav: 'People', ready: 'text=Accounts (3)' },
+  { name: 'app-classroom', nav: 'Host a classroom', ready: 'text=Your classroom is open' },
 ];
 
 // Landing page sections, each saved as its own screenshot so a change in one

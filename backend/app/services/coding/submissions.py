@@ -351,7 +351,7 @@ def get_submission(sid: str) -> Optional[Dict[str, Any]]:
 def visible(submission: Dict[str, Any], user) -> bool:
     """Staff see their own and shared submissions, and those made for an assignment of a
     class they teach. (Students read their work through the student routes.)"""
-    if (user is None or user.is_admin or submission["owner_id"] in (None, user.id)
+    if (user is None or user.manages_all or submission["owner_id"] in (None, user.id)
             or submission["user_id"] == user.id):
         return True
     if submission.get("assignment_id") and user.is_staff:

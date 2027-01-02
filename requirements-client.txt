@@ -1,0 +1,6 @@
+# A computer that only shows Satyank: a student joining a classroom, or anyone using a school's
+# server (python -m backend.desktop). No grading engine, models or interface build needed.
+pywebview>=5.0
+uvicorn>=0.30.0
+httpx>=0.27.0
+cryptography>=42.0.0

@@ -17,7 +17,7 @@ Guides: [for teachers](docs/teacher-guide.md) · [for students](docs/student-gui
 1. **Institutional Knowledge Base & Storage Reconciliation**
    - Ingests textbooks, lecture notes, and past solutions (`.pdf`, `.docx`, `.txt`) with automated **PII detection and redaction** (emails, phone numbers, SSNs, student IDs) and **Epistemic Logical Chunking (ELC)** (~150-word proposition-complete chunks preserving page numbers).
    - **Student answers** are graded as submitted, but the same personal details are redacted in everything kept or sent on: the stored grading record, the API response, batch results and the text sent to the LLM for feedback (`Preprocessor.redact_student_pii`; a student ID must contain a digit, so prose such as "the id uniquely identifies a row" is left alone). Records saved before this change are not rewritten.
-   - Maintains synchronized persistent storage across **SQLite** (`backend/data/eios.db`, which also holds the **BM25** lexical index) and **ChromaDB** (`backend/data/chroma`), with automatic startup reconciliation (`storage_reconciler.py`).
+   - Maintains synchronized persistent storage across **SQLite** (`eios.db` in the data folder, which also holds the **BM25** lexical index) and **ChromaDB** (`chroma/` there), with automatic startup reconciliation (`storage_reconciler.py`).
 
 2. **Multi-Question Assessments & Automated Exam/Rubric Parsing**
    - Supports both single-question and multi-question exams with weighted rubric criteria and document scoping (`ALL` or selected reference IDs).
@@ -105,6 +105,7 @@ Satyank/
 │   ├── app/
 │   │   ├── main.py                  # FastAPI application, CORS & startup lifecycle
 │   │   ├── config.py                # Centralized Pydantic settings & model configuration
+│   │   ├── data_folder.py           # Where data is kept, and moving it out of the app's folder
 │   │   ├── database.py              # SQLite connections; init_db applies pending migrations
 │   │   ├── migrations.py            # Numbered schema migrations (recorded in schema_migrations)
 │   │   ├── models.py                # Request/response Pydantic schemas
@@ -160,7 +161,10 @@ Satyank/
 │   │       │   ├── web.py                                 # Web pages, graded in headless Chromium
 │   │       │   └── similarity.py                          # Copy detection
 │   │       └── lru_cache.py         # Bounded LRU cache used for embedding / NLI / retrieval caches
-│   └── data/                        # Local persistent storage (SQLite, Chroma, uploads)
+│   ├── desktop.py, desktop_pages.py # The desktop window and its first-start pages
+│   ├── desktop_client.py            # Its saved choice, and connecting to a school's server
+│   ├── desktop_classroom.py, classroom_code.py  # Joining a teacher's classroom
+│   └── data/                        # Enterprise's default data folder (Individual: ~/SatyankData)
 ├── frontend/
 │   ├── src/
 │   │   ├── components/
@@ -193,6 +197,8 @@ Satyank/
 ├── .env.example                     # Environment configuration template
 ├── pytest.ini                       # Pytest configuration
 ├── requirements.txt                 # Python backend dependencies
+├── requirements-desktop.txt         # The desktop app on a teacher's computer
+├── requirements-client.txt          # The desktop app for students, or with a school's server
 ├── requirements-dev.txt             # Test and lint tools (pytest, ruff)
 └── README.md
 ```
@@ -246,6 +252,18 @@ npm --prefix frontend run build
 python -m backend.desktop
 ```
 
+On first start the app asks which Satyank you use:
+
+| Choice | What happens on this computer |
+|---|---|
+| **Individual**, teacher | The backend runs here and keeps its data here |
+| **Individual**, student | Joins the classroom a teacher hosts, with the address and code on the teacher's screen |
+| **School** | Shows the school's server |
+
+A computer used only by students, or only with a school's server, needs just `pip install -r requirements-client.txt` and `python -m backend.desktop`: no models and no interface build. `python -m backend.desktop --choose` asks again.
+
+**Data folder.** In Individual mode, data is kept in `SatyankData` in your home folder, so replacing the app's folder doesn't touch it. Earlier versions kept it in `backend/data`; the desktop app copies it over the first time it starts, checks the copy, and leaves the old folder as it was. If your data is in another copy of Satyank, run `python -m backend.manage move-data --from <that folder>` before opening the new one. To keep data somewhere else, set `DATA_DIR` in `.env`.
+
 The window opens at 1280 × 800 and can't be made smaller than 960 × 600 of page space; the layout adapts to any size above that. On Windows, Satyank's top bar is the window's title bar, with its own minimize, maximize and close buttons; drag its empty space to move the window. Closing the window stops the backend. It uses port 8000 like the development server, so stop `uvicorn` first; if the port is taken, the window says so instead of starting a second backend on the same data.
 
 ---
@@ -290,8 +308,8 @@ For an air-gapped computer, download the archives named in the lock file on anot
 
 ### 6. Accounts and the two modes
 
-- **Individual mode** (the default, `SATYANK_MODE=individual`): the desktop app signs its owner in automatically. With `npm run dev`, get a sign-in link with `python -m backend.manage signin-link --dev`. *Host a classroom* lets students on the lab network join while the app runs; see [docs/enterprise.md](docs/enterprise.md#hosting-a-classroom-individual-mode).
-- **Enterprise mode** (`SATYANK_MODE=enterprise`): `python -m backend.server` runs headless with HTTPS, roster sign-in and the organization's Google or Microsoft sign-in. The first admin comes from `python -m backend.manage create-admin <username>`. The full setup is in [docs/enterprise.md](docs/enterprise.md).
+- **Individual mode** (the default, `SATYANK_MODE=individual`): the roles are teacher and student. The desktop app signs the teacher whose computer it is in automatically, and that teacher manages everything on it. With `npm run dev`, get a sign-in link with `python -m backend.manage signin-link --dev`. *Host a classroom* lets students on the same network join from their app while the app runs; see [docs/enterprise.md](docs/enterprise.md#hosting-a-classroom-individual-mode).
+- **Enterprise mode** (`SATYANK_MODE=enterprise`, called **School** in the app) has admins, teachers and students: `python -m backend.server` runs headless with HTTPS, roster sign-in and the organization's Google or Microsoft sign-in. The first admin comes from `python -m backend.manage create-admin <username>`. The full setup is in [docs/enterprise.md](docs/enterprise.md).
 - Other commands:
 
   | Command | What it does |
@@ -299,6 +317,7 @@ For an air-gapped computer, download the archives named in the lock file on anot
   | `python -m backend.manage users` | Lists accounts |
   | `python -m backend.manage issue-code <username>` | Lets an account set a new password |
   | `python -m backend.manage backup` | Copies the database and stored files while Satyank runs |
+  | `python -m backend.manage move-data` | Copies an earlier version's data to the data folder |
 
 ---
 
@@ -323,7 +342,7 @@ For an air-gapped computer, download the archives named in the lock file on anot
 | `POST` | `/connections/batches/{batch_id}/send-grades` | Sends an imported batch's grades back to Classroom or Teams |
 | `POST` | `/auth/login`, `/auth/redeem`, `/auth/logout` | Signs in with a password, sets one with a one-time code, signs out |
 | `GET` | `/auth/me` | The signed-in account |
-| `GET`, `POST` | `/admin/users` | Lists or adds accounts (admins only) |
+| `GET`, `POST` | `/admin/users` | Lists or adds accounts (a school's admins only) |
 | `GET`, `POST` | `/classes`, `/classes/{class_id}/roster` | Classes and their rosters (CSV or Classroom/Teams) |
 | `GET`, `POST` | `/assignments` | Coding and written assignments |
 | `GET` | `/assignments/{assignment_id}/gradebook.csv` | An assignment's gradebook |

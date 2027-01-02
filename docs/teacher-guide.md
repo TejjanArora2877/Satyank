@@ -69,7 +69,7 @@ Students see sample tests written out as steps.
    - or from Classroom or Teams.
 3. New students get a **one-time code**. The sign-in sheet lists each student's username and code. Each code works once, for 14 days; **Print** the sheet, or copy it, straight away.
 4. A student who forgets a password: select them and **Make codes**. The new code replaces the old one.
-   You can make codes only for students you teach in all their classes. For a student who
+   On a school's server, you can make codes only for students you teach in all their classes. For a student who
    is also in another teacher's class, ask an admin (**People**): a code lets whoever holds it
    set the student's password.
 
@@ -116,11 +116,11 @@ mode they can also use the organization's Google or Microsoft sign-in, when the 
 
 ### Students joining your laptop (Individual mode)
 
-On the desktop app, **Host a classroom → Start hosting** lets students on the same network
-open Satyank in a browser: they type the address shown or scan the QR code. Only student pages
-are reachable that way. Each browser warns once about the laptop's own certificate; the page
-shows its fingerprint so students can check it. Students can connect only while you are
-hosting, so plan labs and timed tests around it.
+**Host a classroom → Start hosting** lets students on the same network join from their own
+Satyank app. The page shows an **address** and a **classroom code**. Students choose
+**Individual**, then **I'm a student**, and type both. Their app remembers them, and the code
+stays the same even if your address changes. Only student pages are reachable that way.
+Students can connect only while you are hosting, so plan labs and timed tests around it.
 
 ---
 

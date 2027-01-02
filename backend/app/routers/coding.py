@@ -17,7 +17,7 @@ from pydantic import BaseModel, Field
 from backend.app.config import settings
 from backend.app.errors import UserFacingError, public_error_message
 from backend.app.services.auth.accounts import User
-from backend.app.services.auth.deps import require_admin, require_staff
+from backend.app.services.auth.deps import require_manager, require_staff
 from backend.app.services.coding import functions, packages, queue, starters, store, submissions, validation
 from backend.app.services.coding.languages import registry
 from backend.app.uploads import mb_to_bytes, save_upload_limited
@@ -80,7 +80,7 @@ def judge_status() -> Dict[str, Any]:
             "workers": queue.worker_count(), "running": queue.service.running, "queued": queued, "judging": running}
 
 
-@router.get("/status/selftest", dependencies=[Depends(require_admin)])
+@router.get("/status/selftest", dependencies=[Depends(require_manager)])
 def selftest_report() -> Dict[str, Any]:
     from backend.app.services.coding.sandbox import selftest
 

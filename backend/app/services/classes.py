@@ -29,7 +29,7 @@ def _now() -> str:
 
 
 def _visible(user: User) -> tuple[str, list]:
-    if user.is_admin:
+    if user.manages_all:
         return "1=1", []
     return ("(c.owner_id = ? OR EXISTS (SELECT 1 FROM class_members m WHERE m.class_id = c.id "
             "AND m.user_id = ? AND m.role = 'teacher'))"), [user.id, user.id]
@@ -44,7 +44,7 @@ def _load(conn, class_id: str, user: User):
 
 
 def _may_manage_class(user: User, row) -> bool:
-    return user.is_admin or row["owner_id"] == user.id
+    return user.manages_all or row["owner_id"] == user.id
 
 
 def _clean_text(value: Optional[str], label: str, limit: int, required: bool = False) -> str:
@@ -209,7 +209,7 @@ def issue_codes(class_id: str, user: User, member_ids: List[str]) -> List[Dict[s
                                 WHERE m.class_id = ? AND m.role = 'student'
                                 AND m.user_id IN ({','.join('?' * len(member_ids))})""",
                             [class_id, *member_ids]).fetchall() if member_ids else []
-        if not user.is_admin:
+        if not user.manages_all:
             # A new code lets whoever holds it set the password: a teacher may make one only for
             # students they teach in every class, or a teacher could enrol another teacher's
             # student in a class of their own and take over the account.

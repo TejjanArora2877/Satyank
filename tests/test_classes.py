@@ -2,6 +2,7 @@
 import pytest
 from fastapi.testclient import TestClient
 
+from backend.app.config import settings
 from backend.app.main import app
 from backend.app.services import rosters
 from backend.app.services.auth import accounts
@@ -112,7 +113,8 @@ def test_add_one_student_and_new_codes_for_a_sign_in_sheet():
 
 # ─── Who may do what ─────────────────────────────────────────────────────────
 
-def test_teachers_see_only_their_classes_and_co_teachers_help():
+def test_teachers_see_only_their_classes_and_co_teachers_help(monkeypatch):
+    monkeypatch.setattr(settings, "SATYANK_MODE", "enterprise")
     a = _client("alice", "teacher")
     b = _client("bob", "teacher")
     admin = _client("boss", "admin")
@@ -157,6 +159,7 @@ def test_teachers_see_only_their_classes_and_co_teachers_help():
 
 
 def test_school_roster_import_is_for_admins_and_links_the_class(monkeypatch):
+    monkeypatch.setattr(settings, "SATYANK_MODE", "enterprise")
     from backend.app.services.connectors.base import RosterEntry
     from backend.app.services.connectors.google_classroom import GoogleClassroomConnector
 

@@ -2071,6 +2071,7 @@ details.disclosure[open] > summary svg { transform: rotate(90deg); }
 
 .auth-titlebar {
   display: flex;
+  padding-right: var(--gutter); /* the window buttons reach into it, as in .topbar */
   justify-content: flex-end;
   flex: none;
   height: var(--topbar-h);
@@ -2212,6 +2213,9 @@ details.disclosure[open] > summary svg { transform: rotate(90deg); }
   display: flex;
   flex-direction: column;
   height: 100vh;
+  /* Only .main-scroll scrolls: hidden labels inside it must not stretch the page */
+  position: relative;
+  overflow: hidden;
 }
 
 .student-brand {
@@ -2695,10 +2699,11 @@ fieldset.form-group > legend { margin-bottom: 8px; }
 .live-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 2px; max-width: 170px; margin-left: auto; }
 
 /* ════════ Host a classroom ════════ */
-.classroom-address { display: flex; gap: 24px; align-items: center; flex-wrap: wrap; }
-.classroom-address > .stack { flex: 1 1 280px; min-width: 0; }
-.classroom-qr { border-radius: 12px; background: #fff; padding: 8px; border: 1px solid var(--line); }
-.classroom-url { font-size: 22px; font-weight: 600; margin: 0; word-break: break-all; color: var(--ink); }
+.classroom-join { display: flex; flex-wrap: wrap; gap: 12px; margin: 0; }
+.classroom-join > div { flex: 1 1 240px; min-width: 0; padding: 14px 16px; border: 1px solid var(--border); border-radius: 12px; }
+.classroom-join dt { font-size: 13px; font-weight: 600; color: var(--text-secondary); }
+.classroom-join dd { margin: 2px 0 6px; font-size: 26px; font-weight: 600; overflow-wrap: anywhere; }
+.classroom-join .btn { margin-left: -10px; }
 .classroom-alternates { display: flex; flex-wrap: wrap; gap: 4px; margin-left: -10px; }
 .fingerprint { font-size: 12px; word-break: break-all; }
 .classroom-live .card-title { display: flex; align-items: center; gap: 8px; }

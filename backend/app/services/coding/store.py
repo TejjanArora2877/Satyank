@@ -109,13 +109,13 @@ def _row_to_problem(row) -> Dict[str, Any]:
 
 
 def visible_clause(user) -> Tuple[str, list]:
-    if user is None or user.is_admin:
+    if user is None or user.manages_all:
         return "1=1", []
     return "(owner_id = ? OR owner_id IS NULL)", [user.id]
 
 
 def may_change(user, owner_id: Optional[str]) -> bool:
-    return user is None or user.is_admin or owner_id is None or owner_id == user.id
+    return user is None or user.manages_all or owner_id is None or owner_id == user.id
 
 
 def list_problems(user, query: str = "", kind: str = "") -> List[Dict[str, Any]]:
@@ -144,7 +144,7 @@ def list_problems(user, query: str = "", kind: str = "") -> List[Dict[str, Any]]
 def get_problem(problem_id: str, user=None, with_sources: bool = True) -> Dict[str, Any]:
     with get_db() as conn:
         row = conn.execute("SELECT * FROM code_problems WHERE id = ?", (problem_id,)).fetchone()
-        if row is None or (user is not None and not user.is_admin and row["owner_id"] not in (None, user.id)):
+        if row is None or (user is not None and not user.manages_all and row["owner_id"] not in (None, user.id)):
             raise NotFound(problem_id)
         groups = conn.execute("SELECT * FROM code_test_groups WHERE problem_id = ? ORDER BY position",
                               (problem_id,)).fetchall()
@@ -356,7 +356,7 @@ def _unvalidate(conn, problem_id: str) -> None:
 
 def _owned(conn, problem_id: str, user) -> Any:
     row = conn.execute("SELECT * FROM code_problems WHERE id = ?", (problem_id,)).fetchone()
-    if row is None or (user is not None and not user.is_admin and row["owner_id"] not in (None, user.id)):
+    if row is None or (user is not None and not user.manages_all and row["owner_id"] not in (None, user.id)):
         raise NotFound(problem_id)
     return row
 

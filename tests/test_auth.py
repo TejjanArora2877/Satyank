@@ -94,7 +94,8 @@ def test_repeated_failures_lock_the_account(monkeypatch):
     assert events.count("signin_failed") == 3
 
 
-def test_disabled_account_cannot_sign_in_and_loses_its_sessions():
+def test_disabled_account_cannot_sign_in_and_loses_its_sessions(monkeypatch):
+    monkeypatch.setattr(settings, "SATYANK_MODE", "enterprise")
     admin = make_user("boss", "admin")
     teacher = make_user()
     client = TestClient(app, headers=H)
@@ -179,7 +180,7 @@ def test_a_new_code_replaces_the_old_one():
 
 def test_sign_in_link_works_once_and_only_from_this_computer():
     owner = accounts.ensure_owner()
-    assert owner.is_owner and owner.role == "admin" and not owner.has_password
+    assert owner.is_owner and owner.role == "teacher" and not owner.has_password
     assert accounts.ensure_owner().id == owner.id
 
     remote_token = accounts.issue_signin_link(owner)
@@ -236,7 +237,8 @@ def test_students_are_refused_on_staff_routes_and_teachers_on_admin_routes():
     assert teacher.get("/api/connections").status_code == 403
 
 
-def test_admin_creates_accounts_with_a_code_and_keeps_one_admin():
+def test_admin_creates_accounts_with_a_code_and_keeps_one_admin(monkeypatch):
+    monkeypatch.setattr(settings, "SATYANK_MODE", "enterprise")
     admin = make_user("boss", "admin")
     client = TestClient(app, headers=H)
     sign_in(client, "boss")
@@ -253,13 +255,60 @@ def test_admin_creates_accounts_with_a_code_and_keeps_one_admin():
     assert any(e["event"] == "user_created" for e in client.get("/api/admin/audit").json()["events"])
 
 
-def test_role_change_ends_the_users_sessions():
+def test_role_change_ends_the_users_sessions(monkeypatch):
+    monkeypatch.setattr(settings, "SATYANK_MODE", "enterprise")
     admin = make_user("boss", "admin")
     teacher = make_user()
     client = TestClient(app, headers=H)
     sign_in(client)
     accounts.update_user(teacher.id, actor=admin, role="student")
     assert client.get("/api/auth/me").status_code == 401
+
+
+def _old_individual_admin(username, owner):
+    """An account as earlier versions made it: an admin in Individual mode."""
+    user = make_user(username)
+    with get_db() as conn:
+        conn.execute("UPDATE users SET role = 'admin', is_owner = ? WHERE id = ?", (int(owner), user.id))
+    return user
+
+
+def test_individual_mode_has_no_admins_and_the_owner_keeps_every_ability():
+    other = make_user("t2")
+    owner, second = _old_individual_admin("mehta", True), _old_individual_admin("second", False)
+    assert accounts.ensure_owner().id == owner.id
+    assert accounts.get_user(owner.id).role == "teacher" and accounts.get_user(owner.id).manages_all
+    assert accounts.get_user(second.id).role == "teacher" and not accounts.get_user(second.id).manages_all
+    assert [e["event"] for e in accounts.recent_audit()].count("role_changed") == 2
+    assert accounts.retire_individual_admins() == 0
+
+    boss, teacher = TestClient(app, headers=H), TestClient(app, headers=H)
+    me = sign_in(boss, "mehta").json()["user"]
+    sign_in(teacher, "t2")
+    assert me["role"] == "teacher" and me["manages_all"] is True
+    theirs = _assessment(teacher, "Theirs")
+    assert boss.get(f"/api/assessments/{theirs}").status_code == 200
+    for path in ("/api/admin/classroom", "/api/connections"):
+        assert boss.get(path).status_code == 200, path
+        assert teacher.get(path).status_code == 403, path
+    for path in ("/api/admin/users", "/api/admin/audit", "/api/admin/sign-in"):
+        assert boss.get(path).status_code == 403, path
+    with pytest.raises(accounts.AccountError, match="teachers and students only"):
+        accounts.create_user("boss", "Boss", "admin")
+    with pytest.raises(accounts.AccountError, match="teachers and students only"):
+        accounts.update_user(other.id, actor=owner, role="admin")
+
+
+def test_a_school_keeps_its_admins(monkeypatch):
+    monkeypatch.setattr(settings, "SATYANK_MODE", "enterprise")
+    boss = make_user("boss", "admin")
+    assert accounts.retire_individual_admins() == 0
+    assert accounts.get_user(boss.id).is_admin and accounts.get_user(boss.id).manages_all
+    # An Individual owner's database used for a School server: being the owner gives nothing there
+    owner = make_user("owner")
+    with get_db() as conn:
+        conn.execute("UPDATE users SET is_owner = 1 WHERE id = ?", (owner.id,))
+    assert not accounts.get_user(owner.id).manages_all
 
 
 # ─── Ownership ───────────────────────────────────────────────────────────────
@@ -273,7 +322,8 @@ def _assessment(client, title):
     return r.json()["id"]
 
 
-def test_teachers_see_their_own_and_legacy_assessments_admins_see_all():
+def test_teachers_see_their_own_and_legacy_assessments_admins_see_all(monkeypatch):
+    monkeypatch.setattr(settings, "SATYANK_MODE", "enterprise")
     make_user("t1"), make_user("t2"), make_user("boss", "admin")
     one, two, boss = (TestClient(app, headers=H) for _ in range(3))
     sign_in(one, "t1"), sign_in(two, "t2"), sign_in(boss, "boss")

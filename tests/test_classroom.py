@@ -7,6 +7,7 @@ import socket
 
 import pytest
 from cryptography import x509
+from cryptography.hazmat.primitives import serialization
 from fastapi.testclient import TestClient
 
 from backend.app.config import settings
@@ -34,6 +35,13 @@ def _account(username, role):
     return {"username": username, "password": password}
 
 
+def _owner():
+    """The teacher whose computer it is, with a password."""
+    owner = accounts.ensure_owner()
+    accounts.set_password(owner, "owner password 1")
+    return {"username": owner.username, "password": "owner password 1"}
+
+
 def test_only_student_routes_are_served(lan):
     allowed = [route.path for route in app.routes if hasattr(route, "methods")]
     assert allowed, "no routes found"
@@ -57,9 +65,9 @@ def test_addresses_other_than_the_hosts_are_refused(lan):
 
 
 def test_students_sign_in_and_staff_cannot(lan):
-    student, teacher, admin = _account("asha", "student"), _account("teach", "teacher"), _account("boss", "admin")
+    student, teacher, owner = _account("asha", "student"), _account("teach", "teacher"), _owner()
     assert lan.post("/api/auth/login", json=teacher).status_code == 403
-    r = lan.post("/api/auth/login", json=admin)
+    r = lan.post("/api/auth/login", json=owner)
     assert r.status_code == 403 and "computer running Satyank" in r.json()["detail"]
     assert "satyank_session" not in lan.cookies
     assert lan.post("/api/auth/login", json=student).status_code == 200
@@ -93,15 +101,18 @@ def test_static_files_only_from_the_build(lan):
 
 
 def test_certificate_covers_the_addresses_and_is_reused(tmp_path):
-    cert, key, fp = classroom.certificate(["laptop", "laptop.local"], ["192.168.1.20"], folder=tmp_path)
+    cert, key, code = classroom.certificate(["laptop", "laptop.local"], ["192.168.1.20"], folder=tmp_path)
     c = x509.load_pem_x509_certificate(cert.read_bytes())
     san = c.extensions.get_extension_for_class(x509.SubjectAlternativeName).value
     assert {"laptop", "laptop.local", "localhost"} <= set(san.get_values_for_type(x509.DNSName))
     assert {str(i) for i in san.get_values_for_type(x509.IPAddress)} >= {"192.168.1.20", "127.0.0.1"}
-    assert classroom.certificate(["laptop"], ["192.168.1.20"], folder=tmp_path)[2] == fp
-    # A new address (another network) makes a new one
-    assert classroom.certificate(["laptop"], ["10.0.0.5"], folder=tmp_path)[2] != fp
-    assert len(fp.split(":")) == 32
+    assert classroom.certificate(["laptop"], ["192.168.1.20"], folder=tmp_path) == (cert, key, code)
+    assert cert.read_bytes() == c.public_bytes(serialization.Encoding.PEM)
+    # A new address (another network) makes a new one, with the same key: the code stays
+    assert classroom.certificate(["laptop"], ["10.0.0.5"], folder=tmp_path)[2] == code
+    assert cert.read_bytes() != c.public_bytes(serialization.Encoding.PEM)
+    assert classroom.certificate(["laptop"], ["10.0.0.5"], folder=tmp_path / "other")[2] != code
+    assert len(code) == 9
 
 
 def test_hosting_only_in_individual_mode(monkeypatch):
@@ -120,10 +131,10 @@ def test_start_serve_and_stop_over_https(tmp_path, monkeypatch):
     monkeypatch.setattr(settings, "DATA_DIR", tmp_path)
     port = _free_port()
     h = classroom.ClassroomHost()
-    status = h.start(port=port, https=True, app=app)
+    status = h.start(port=port, app=app)
     try:
-        assert status["running"] and status["https"] and status["fingerprint"]
-        assert all(u.startswith(f"https://") and f":{port}/" in u for u in status["urls"])
+        assert status["running"] and len(status["code"]) == 9
+        assert all(a.endswith(f":{port}") for a in status["addresses"])
         assert h.start(port=port, app=app)["started_at"] == status["started_at"]   # already running
         ctx = ssl.create_default_context()
         ctx.check_hostname, ctx.verify_mode = False, ssl.CERT_NONE
@@ -142,9 +153,9 @@ def test_start_serve_and_stop_over_https(tmp_path, monkeypatch):
         socket.create_connection(("127.0.0.1", port), timeout=2).close()
 
 
-def test_admin_routes(monkeypatch):
+def test_only_the_owner_hosts(monkeypatch):
     admin = TestClient(app, headers=H)
-    assert admin.post("/api/auth/login", json=_account("boss", "admin")).status_code == 200
+    assert admin.post("/api/auth/login", json=_owner()).status_code == 200
     assert admin.get("/api/admin/classroom").json()["running"] is False
     teacher = TestClient(app, headers=H)
     assert teacher.post("/api/auth/login", json=_account("teach", "teacher")).status_code == 200

@@ -106,7 +106,7 @@ class SchoolImportRequest(BaseModel):
 def import_from_school(assessment_id: str, provider: str, body: SchoolImportRequest, user: User = Depends(require_staff)):
     if provider not in ("classroom", "teams"):
         raise HTTPException(status_code=404, detail="Not found.")
-    if not user.is_admin:
+    if not user.manages_all:
         # One school connection per installation, made by an admin (see the connections page)
         raise HTTPException(status_code=403, detail="Only an admin can import from Google Classroom or Microsoft Teams.")
     with handled("Importing the code failed"):
@@ -138,7 +138,7 @@ def assign_item(item_id: str, body: AssignRequest, user: User = Depends(require_
 
 @router.post("/batches/{batch_id}/send-grades")
 def send_grades(batch_id: str, user: User = Depends(require_staff)):
-    if not user.is_admin:
+    if not user.manages_all:
         raise HTTPException(status_code=403, detail="Only an admin can send grades to Google Classroom or Microsoft Teams.")
     with handled("Sending the grades failed"):
         return A.send_grades(batch_id, user)

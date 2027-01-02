@@ -46,7 +46,9 @@ function useSidebarCollapsed() {
 // Each section has its own address (#/materials, #/people, ...). Hash addresses, because
 // the API also answers at unprefixed paths such as /assessments.
 const STAFF_SECTIONS = ['materials', 'assessments', 'problems', 'playground', 'grade', 'results', 'code', 'classes', 'assignments', 'school', 'account'];
-const ADMIN_SECTIONS = ['people', 'classroom'];
+// People are managed by a School's admins; a classroom is hosted by the teacher whose computer it is
+const extraSections = (user, mode) => (mode === 'individual'
+  ? (user.manages_all ? ['classroom'] : []) : (user.role === 'admin' ? ['people'] : []));
 
 export default function App() {
   return (
@@ -76,8 +78,7 @@ function StaffShell() {
   const { user, mode } = useAuth();
   const { pathname } = useLocation();
   const navigate = useNavigate();
-  const sections = user.role === 'admin'
-    ? [...STAFF_SECTIONS, ...ADMIN_SECTIONS.filter((s) => s !== 'classroom' || mode === 'individual')] : STAFF_SECTIONS;
+  const sections = [...STAFF_SECTIONS, ...extraSections(user, mode)];
   const requested = pathname.replace(/^\/+/, '').split('/')[0];
   const activeSection = sections.includes(requested) ? requested : null;
   const setActiveSection = useCallback((id) => navigate(`/${id}`), [navigate]);

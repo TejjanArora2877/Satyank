@@ -77,10 +77,16 @@ class User:
     def is_admin(self) -> bool:
         return self.role == "admin"
 
+    @property
+    def manages_all(self) -> bool:
+        """Whether this person looks after the whole installation: a School admin, or the
+        teacher whose computer it is in Individual mode (which has no admins)."""
+        return self.is_admin or (self.is_owner and self.role == "teacher" and settings.SATYANK_MODE == "individual")
+
     def public(self) -> dict:
         return {
             "id": self.id, "username": self.username, "display_name": self.display_name,
-            "email": self.email, "role": self.role, "is_owner": self.is_owner,
+            "email": self.email, "role": self.role, "is_owner": self.is_owner, "manages_all": self.manages_all,
             "disabled": self.disabled, "has_password": self.has_password,
             "created_at": self.created_at, "last_login_at": self.last_login_at,
         }
@@ -182,6 +188,11 @@ def _check_email(email: Optional[str]) -> Optional[str]:
     return email
 
 
+def _check_role_exists_here(role: str) -> None:
+    if role == "admin" and settings.SATYANK_MODE == "individual":
+        raise AccountError("Individual mode has teachers and students only. Admins are for a school's server.")
+
+
 def create_user(username: str, display_name: str, role: str, *, email: Optional[str] = None,
                 password: Optional[str] = None, is_owner: bool = False, actor: Optional[User] = None) -> User:
     username = _check_username(username)
@@ -190,6 +201,7 @@ def create_user(username: str, display_name: str, role: str, *, email: Optional[
         raise AccountError("The name is too long (at most 120 characters).")
     if role not in ROLES:
         raise AccountError(f"Unknown role {role!r}.")
+    _check_role_exists_here(role)
     email = _check_email(email)
     password_hash = None
     if password is not None:
@@ -240,8 +252,9 @@ def update_user(user_id: str, *, actor: User, display_name: Optional[str] = None
         if role is not None and role != target.role:
             if role not in ROLES:
                 raise AccountError(f"Unknown role {role!r}.")
+            _check_role_exists_here(role)
             if target.is_owner:
-                raise AccountError("The owner of this installation is always an admin.")
+                raise AccountError("The owner of this installation keeps their role.")
             if target.role == "admin" and _admins_left(conn, user_id) == 0:
                 raise AccountError("Keep at least one admin.")
             changes["role"] = role
@@ -287,7 +300,8 @@ def set_password(user: User, new_password: str, *, current_password: Optional[st
 
 
 def ensure_owner() -> User:
-    """Individual mode: the installation's owner account (an admin), created on first start."""
+    """Individual mode: the installation's owner account (a teacher), created on first start."""
+    retire_individual_admins()
     with get_db() as conn:
         row = conn.execute("SELECT * FROM users WHERE is_owner = 1 ORDER BY created_at LIMIT 1").fetchone()
     if row:
@@ -297,7 +311,20 @@ def ensure_owner() -> User:
     except Exception:  # noqa: BLE001 - no login name available
         login = "owner"
     username = login if USERNAME.match(login) and not find_user(login) else f"owner-{secrets.token_hex(3)}"
-    return create_user(username, login if login != "owner" else "Owner", "admin", is_owner=True)
+    return create_user(username, login if login != "owner" else "Owner", "teacher", is_owner=True)
+
+
+def retire_individual_admins() -> int:
+    """Individual mode has no admins: accounts made admins by earlier versions become teachers.
+    The owner keeps every ability (see User.manages_all). A School database is left alone."""
+    if settings.SATYANK_MODE != "individual":
+        return 0
+    with get_db() as conn:
+        rows = conn.execute("SELECT * FROM users WHERE role = 'admin'").fetchall()
+        for row in rows:
+            conn.execute("UPDATE users SET role = 'teacher', updated_at = ? WHERE id = ?", (_iso(_now()), row["id"]))
+            audit("role_changed", _row_to_user(row), detail="admin to teacher: Individual mode has no admins", conn=conn)
+    return len(rows)
 
 
 # ─── Sign-in with a password ─────────────────────────────────────────────────

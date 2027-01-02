@@ -5,16 +5,22 @@ You write and run your code in Satyank, submit it, and see how many tests it pas
 
 ## Signing in
 
-1. Your teacher gives you a **username** and a **one-time code**, or a printed sign-in sheet.
-   Open the address your teacher gives you. On a classroom laptop's address, the browser may
-   warn about the certificate the first time; the page your teacher shows has its fingerprint
-   if you want to check it.
-2. Choose **Use a code from your teacher**, enter your username and the code, then
+1. Open the Satyank app. The first time, it asks which Satyank you use:
+   - **Individual → I'm a student** if your teacher hosts the class on their own computer.
+     Type the **address** and **classroom code** from your teacher's screen. You need to be on
+     the same network. The app remembers both.
+   - **School** if your school has its own Satyank. Type the address your school gave you.
+2. Your teacher gives you a **username** and a **one-time code**, or a printed sign-in sheet.
+   Choose **Use a code from your teacher**, enter your username and the code, then
    **Set your password**. The code works only once, and only for 14 days.
-3. Next time, sign in with your username and password. If your college has set it up, you can
+3. Next time, open the app and sign in with your username and password. If your college has set it up, you can
    use **Sign in with Google** or **Sign in with Microsoft** instead.
 
 Forgot your password? Ask your teacher for a new code.
+
+**"Can't reach your teacher's computer"** means your teacher isn't hosting yet or you are on
+another network. If your teacher's address has changed, type the new one; the code is the same.
+To join a different class, use **Join a different classroom** on the sign-in page.
 
 ## Your home page
 

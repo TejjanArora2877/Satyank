@@ -10,6 +10,7 @@ Satyank administration commands.
     python -m backend.manage issue-code USERNAME
     python -m backend.manage users
     python -m backend.manage backup [--to DIR] [--keep N]
+    python -m backend.manage move-data [--from DIR]
 """
 from __future__ import annotations
 
@@ -25,6 +26,13 @@ def _progress(label: str):
             sys.stdout.write(f"\r  {label}: {done / 1e6:7.1f} / {total / 1e6:.1f} MB ({pct:5.1f}%)")
         else:
             sys.stdout.write(f"\r  {label}: {done / 1e6:7.1f} MB")
+        sys.stdout.flush()
+    return show
+
+
+def _percent(label: str):
+    def show(done: float):
+        sys.stdout.write(f"\r  {label}: {100 * done:5.1f}%")
         sys.stdout.flush()
     return show
 
@@ -94,6 +102,12 @@ def _accounts():
 def cmd_create_admin(args) -> int:
     import getpass
 
+    from backend.app.config import settings
+
+    if settings.SATYANK_MODE == "individual":
+        print("Individual mode has teachers and students only, so there is no admin to create. "
+              "On a school's server, set SATYANK_MODE=enterprise first.")
+        return 1
     accounts = _accounts()
     if args.password_stdin:
         password = sys.stdin.readline().rstrip("\r\n")
@@ -158,6 +172,24 @@ def cmd_users(args) -> int:
     return 0
 
 
+def cmd_move_data(args) -> int:
+    from pathlib import Path
+
+    from backend.app import data_folder
+
+    source = Path(args.source).expanduser() if args.source else None
+    if source is not None and not data_folder.has_data(source):
+        source = source / "backend" / "data"     # the app's folder was given
+    try:
+        target = data_folder.move(source, progress=_percent("Copying"))
+    except data_folder.MoveError as e:
+        print(f"\nNothing was moved. {e}", file=sys.stderr)
+        return 1
+    print(f"\nSatyank's data is now in {target}. The old folder is unchanged; delete it once you have "
+          "checked that everything is there.")
+    return 0
+
+
 def cmd_backup(args) -> int:
     from backend.app.services import backup
 
@@ -195,6 +227,10 @@ def main(argv=None) -> int:
     ic = sub.add_parser("issue-code", help="Print a one-time code that lets an account set a new password")
     ic.add_argument("username")
     ic.set_defaults(func=cmd_issue_code)
+
+    mv = sub.add_parser("move-data", help="Copy an earlier version's data to the data folder in your home folder")
+    mv.add_argument("--from", dest="source", help="The earlier Satyank's folder (default: this one)")
+    mv.set_defaults(func=cmd_move_data)
 
     us = sub.add_parser("users", help="List accounts")
     us.set_defaults(func=cmd_users)

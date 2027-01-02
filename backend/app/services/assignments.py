@@ -66,7 +66,7 @@ def parse_time(value: Optional[str]) -> Optional[datetime]:
 
 def _teaches(user: User) -> Tuple[str, list]:
     """A condition on classes c: the user teaches the class (admins: every class)."""
-    if user.is_admin:
+    if user.manages_all:
         return "1=1", []
     return ("(c.owner_id = ? OR EXISTS (SELECT 1 FROM class_members m WHERE m.class_id = c.id "
             "AND m.user_id = ? AND m.role = 'teacher'))"), [user.id, user.id]
@@ -83,7 +83,7 @@ def _load(conn, assignment_id: str, user: User):
 
 
 def _may_manage(user: User, row) -> bool:
-    return user.is_admin or user.id in (row["owner_id"], row["class_owner_id"])
+    return user.manages_all or user.id in (row["owner_id"], row["class_owner_id"])
 
 
 def _require_manage(user: User, row) -> None:
@@ -248,9 +248,9 @@ def _clean(conn, data: Dict[str, Any], user: User, current: Optional[Dict[str, A
     if kind == "written" and "written_assessment_id" in data:
         wid = data["written_assessment_id"]
         if wid:
-            ok = conn.execute("SELECT 1 FROM assessments WHERE id = ?" + ("" if user.is_admin else
+            ok = conn.execute("SELECT 1 FROM assessments WHERE id = ?" + ("" if user.manages_all else
                               " AND (owner_id = ? OR owner_id IS NULL)"),
-                              (wid,) if user.is_admin else (wid, user.id)).fetchone()
+                              (wid,) if user.manages_all else (wid, user.id)).fetchone()
             if not ok:
                 raise UserFacingError("Choose one of your written assessments.")
         out["written_assessment_id"] = wid or None

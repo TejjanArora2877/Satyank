@@ -28,6 +28,8 @@ export const NAV_GROUPS = [
     items: [
       { id: 'classes', label: 'Classes', icon: GraduationCap },
       { id: 'assignments', label: 'Assignments', icon: CalendarCheck },
+      // The teacher whose computer it is, in Individual mode
+      { id: 'classroom', label: 'Host a classroom', icon: Wifi, hostOnly: true },
     ],
   },
   {
@@ -41,7 +43,6 @@ export const NAV_GROUPS = [
     adminOnly: true,
     items: [
       { id: 'people', label: 'People', icon: Users },
-      { id: 'classroom', label: 'Host a classroom', icon: Wifi, individualOnly: true },
     ],
   },
 ];
@@ -100,8 +101,9 @@ function useNavIndicator(navRef, activeSection) {
 
 export default function Sidebar({ activeSection, onSelectSection, healthStatus, collapsed, user }) {
   const { mode } = useAuth();
-  const groups = NAV_GROUPS.filter((g) => !g.adminOnly || user?.role === 'admin')
-    .map((g) => ({ ...g, items: g.items.filter((i) => !i.individualOnly || mode === 'individual') }));
+  const hosts = mode === 'individual' && user?.manages_all;
+  const groups = NAV_GROUPS.filter((g) => !g.adminOnly || (mode !== 'individual' && user?.role === 'admin'))
+    .map((g) => ({ ...g, items: g.items.filter((i) => !i.hostOnly || hosts) }));
   const health = healthOf(healthStatus);
   const navRef = useRef(null);
   const indicator = useNavIndicator(navRef, activeSection);

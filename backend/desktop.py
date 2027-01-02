@@ -8,9 +8,12 @@ frontend from the backend itself, so the page and /api share one address and no 
 server is needed. Closing the window stops the backend. On Windows the page draws the
 title bar itself (see desktop_titlebar.py).
 
-On first start the app asks where Satyank runs (kept in desktop.json, see desktop_client.py):
-on this computer (Individual mode: the backend runs here) or on the organization's server
-(Enterprise mode: the window shows the server's pages and nothing runs or is stored here).
+On first start the app asks which Satyank this is (kept in desktop.json, see desktop_client.py):
+    Individual, teacher   the backend runs here and keeps its data on this computer
+    Individual, student   the window shows a teacher's classroom (desktop_classroom.py)
+    School                the window shows the school's server (Enterprise mode)
+Only a teacher's choice imports the backend: the others need just requirements-client.txt,
+and nothing runs or is stored on those computers.
 `python -m backend.desktop --choose` asks again.
 """
 import json
@@ -21,14 +24,13 @@ import socket
 import sys
 import threading
 import time
-from html import escape
 from pathlib import Path
 
 import uvicorn
 import webview
 
-from backend import desktop_client, desktop_taskbar, desktop_titlebar
-from backend.app.config import settings
+# Nothing from backend.app here: importing its settings creates the data folder
+from backend import classroom_code, desktop_classroom, desktop_client, desktop_pages, desktop_taskbar, desktop_titlebar
 
 # The smallest page the interface is laid out for. Keep in step with --app-min-w /
 # --app-min-h in frontend/src/index.css.
@@ -44,85 +46,6 @@ STARTUP_TIMEOUT_S = 180
 ICON = str(Path(__file__).resolve().parent / "assets" / "satyank.ico")
 
 logger = logging.getLogger("satyank.desktop")
-
-# Shown before the interface loads. Its top strip is the title bar: it drags the window and
-# has a close button, as the interface's own top bar does.
-_PAGE = """<!doctype html><html><head><meta charset="utf-8"><style>
-  html, body {{ height: 100%; margin: 0; }}
-  body {{ display: grid; grid-template-rows: 48px 1fr; background: #f5f6f8; color: #111827;
-         font: 15px/1.55 'Segoe UI', system-ui, sans-serif; }}
-  header {{ display: flex; justify-content: flex-end; app-region: drag; }}
-  header button {{ width: 46px; border: 0; background: none; color: inherit; cursor: default;
-         font: 10px 'Segoe Fluent Icons', 'Segoe MDL2 Assets'; app-region: close; }}
-  header button:hover {{ background: #c42b1c; color: #fff; }}
-  @media (prefers-color-scheme: dark) {{
-    body {{ background: #151923; color: #e9ebf1; }}
-    p {{ color: #bcc1cc; }}
-  }}
-  main {{ align-self: center; justify-self: center; max-width: 46ch; padding: 0 24px 48px; text-align: center; }}
-  h1 {{ font-size: 18px; margin: 0 0 6px; }}
-  p {{ margin: 0; color: #4b5563; }}
-</style></head><body>
-<header><button type="button" aria-label="Close" onclick="window.pywebview.api.close()">&#xE8BB;</button></header>
-<main><h1>{title}</h1><p>{body}</p></main></body></html>"""
-
-
-def _page(title: str, body: str) -> str:
-    return _PAGE.format(title=escape(title), body=escape(body))
-
-
-# Where Satyank runs. Shown in the app's own window only (never from a server's page).
-_CHOICE = """<!doctype html><html><head><meta charset="utf-8"><style>
-  html, body {{ height: 100%; margin: 0; }}
-  body {{ display: grid; grid-template-rows: 48px 1fr; background: #f5f6f8; color: #111827;
-         font: 15px/1.55 'Segoe UI', system-ui, sans-serif; }}
-  header {{ display: flex; justify-content: flex-end; app-region: drag; }}
-  header button {{ width: 46px; border: 0; background: none; color: inherit; cursor: default;
-         font: 10px 'Segoe Fluent Icons', 'Segoe MDL2 Assets'; app-region: close; }}
-  header button:hover {{ background: #c42b1c; color: #fff; }}
-  main {{ align-self: center; justify-self: center; width: min(560px, 100% - 48px); padding-bottom: 48px; }}
-  h1 {{ font-size: 20px; margin: 0 0 4px; }} p {{ margin: 0 0 16px; color: #4b5563; }}
-  .opt {{ display: block; width: 100%; text-align: left; border: 1px solid #d5d9e0; background: #fff; color: inherit;
-         border-radius: 12px; padding: 14px 16px; margin: 0 0 10px; font: inherit; cursor: pointer; }}
-  .opt:hover {{ border-color: #2B50D8; }} .opt strong {{ display: block; }} .opt span {{ color: #4b5563; font-size: 14px; }}
-  form {{ display: flex; gap: 8px; margin-top: 6px; }}
-  input {{ flex: 1; font: inherit; padding: 8px 10px; border: 1px solid #d5d9e0; border-radius: 8px; }}
-  .go {{ font: inherit; font-weight: 600; border: 0; border-radius: 8px; padding: 8px 14px; background: #2B50D8; color: #fff; }}
-  .err {{ color: #b91c1c; min-height: 1.5em; margin: 6px 0 0; }}
-  @media (prefers-color-scheme: dark) {{
-    body {{ background: #151923; color: #e9ebf1; }} p, .opt span {{ color: #bcc1cc; }}
-    .opt, input {{ background: #1d2230; border-color: #343b4d; color: inherit; }}
-  }}
-</style></head><body>
-<header><button type="button" aria-label="Close" onclick="window.pywebview.api.close()">&#xE8BB;</button></header>
-<main>
-  <h1>Where does Satyank run?</h1>
-  <p>{intro}</p>
-  <button class="opt" type="button" onclick="window.pywebview.api.choose_local()">
-    <strong>On this computer</strong><span>Individual mode: your materials, grading and classes stay on this computer.</span></button>
-  <div class="opt" role="group" aria-labelledby="org">
-    <strong id="org">On my organization's server</strong>
-    <span>Enterprise mode: sign in to your school, college or company's Satyank. Nothing is stored here.</span>
-    <form onsubmit="event.preventDefault(); connect();">
-      <input id="url" type="text" placeholder="satyank.example.edu" value="{url}" aria-label="Server address" autocomplete="url">
-      <button class="go" type="submit" id="go">Connect</button>
-    </form>
-    <p class="err" id="err" role="alert">{error}</p>
-  </div>
-</main>
-<script>
-async function connect() {{
-  const go = document.getElementById('go'); const err = document.getElementById('err');
-  go.disabled = true; go.textContent = 'Connecting…'; err.textContent = '';
-  const r = await window.pywebview.api.connect(document.getElementById('url').value);
-  if (r && r.error) {{ err.textContent = r.error; go.disabled = false; go.textContent = 'Connect'; }}
-}}
-</script></body></html>"""
-
-
-def _choice_page(intro: str = "You can change this later.", url: str = "", error: str = "") -> str:
-    return _CHOICE.format(intro=escape(intro), url=escape(url, quote=True), error=escape(error))
-
 
 def _windows_uses_dark_theme() -> bool:
     """Whether Windows is set to dark apps, as the interface follows it until the user picks."""
@@ -147,9 +70,9 @@ def _port_taken(host: str, port: int) -> bool:
 
 def _startup_problem() -> tuple[str, str] | None:
     """What stops the app from starting, as (title, explanation), or None."""
-    from backend.app.main import FRONTEND_DIST
+    from backend.app.config import BASE_DIR, settings
 
-    if not (FRONTEND_DIST / "index.html").is_file():
+    if not (BASE_DIR / "frontend" / "dist" / "index.html").is_file():
         return (
             "The interface hasn't been built",
             "Run npm run build in the frontend folder, then open Satyank again.",
@@ -167,6 +90,8 @@ def _startup_problem() -> tuple[str, str] | None:
 def _start_url() -> str:
     """The first page. In Individual mode the window signs the installation's owner in with
     a single-use link (it works only from this computer), so no password is needed here."""
+    from backend.app.config import settings
+
     base = f"http://{settings.HOST}:{settings.PORT}"
     if settings.SATYANK_MODE != "individual":
         return base + "/"
@@ -187,7 +112,10 @@ class WindowApi:
         self._choosing = threading.Event()
         self._choice = None
         self._local_page = False
-        self._server_url = None
+        self._going_on = threading.Event()
+        self._open = None           # set by main(): opens what was chosen
+        self._server_url = None     # the school's server, when the window shows one
+        self._relay = None          # the connection to a teacher's classroom, when joined
         self._sign_in = None
 
     def window_state(self) -> dict:
@@ -210,23 +138,37 @@ class WindowApi:
 
     # ── Where Satyank runs ───────────────────────────────────────────────────
 
-    def _show_choice(self, **page) -> dict:
+    def _show_choice(self, view: str = "edition", **page) -> dict:
         self._choice = None
         self._choosing.clear()
         self._local_page = True
-        self._window.load_html(_choice_page(**page))
+        self._window.load_html(desktop_pages.choice(view, **page))
         self._choosing.wait()
         self._local_page = False
         return self._choice
 
-    def choose_local(self) -> None:
-        if not self._local_page:
-            return
-        self._choice = {"mode": "local"}
-        desktop_client.save(self._choice)
+    def _chosen(self, choice: dict) -> None:
+        self._choice = choice
+        desktop_client.save(choice)
         self._choosing.set()
 
+    def _ask_to_go_on(self, title: str, body: str, button: str) -> None:
+        self._going_on.clear()
+        self._local_page = True
+        self._window.load_html(desktop_pages.page(title, body, button=button))
+        self._going_on.wait()
+        self._local_page = False
+
+    def go_on(self) -> None:
+        if self._local_page:
+            self._going_on.set()
+
+    def choose_local(self) -> None:
+        if self._local_page:
+            self._chosen({"mode": "local"})
+
     def connect(self, address: str) -> dict:
+        """School: the server's address."""
         if not self._local_page:
             return {"error": "Not available here."}
         try:
@@ -234,32 +176,54 @@ class WindowApi:
             desktop_client.check_server(url)
         except ValueError as e:
             return {"error": str(e)}
-        self._choice = {"mode": "server", "server_url": url}
-        desktop_client.save(self._choice)
-        self._choosing.set()
+        self._chosen({"mode": "server", "server_url": url})
+        return {"ok": True}
+
+    def join(self, address: str, code: str) -> dict:
+        """Individual, student: the address and code on the teacher's screen."""
+        if not self._local_page:
+            return {"error": "Not available here."}
+        try:
+            address = desktop_classroom.normalize_address(address)
+            code = classroom_code.normalize(code)
+            self._relay = desktop_classroom.Relay(address, code)
+        except ValueError as e:
+            return {"error": str(e)}
+        self._chosen({"mode": "classroom", "address": address, "code": code})
         return {"ok": True}
 
     def change_server(self) -> dict:
-        """From the account page: forget the choice. A server's window asks again now; on
-        this computer the backend is running, so the question comes at the next start."""
+        """From the account or sign-in page: forget the choice. A window showing a classroom
+        or a school asks again now; on a teacher's computer the backend is running, so the
+        question comes at the next start."""
         desktop_client.reset()
-        if self._server_url is None:
+        if self._server_url is None and self._relay is None:
             return {"restart": True}
-        threading.Thread(target=self._reconnect, daemon=True).start()
+        threading.Thread(target=self._choose_again, daemon=True).start()
         return {"ok": True}
 
-    def _reconnect(self) -> None:
-        choice = self._show_choice(intro="Connect to another server, or use Satyank on this computer "
-                                         "(that takes effect the next time Satyank opens).")
-        if choice["mode"] == "server":
-            self._open_server(choice["server_url"])
-        else:
-            self._window.load_html(_page("Close and open Satyank again",
-                                         "Satyank will start on this computer next time."))
+    def _choose_again(self) -> None:
+        # Cookies don't tell ports apart: the next classroom must not be sent this one's session
+        self._window.clear_cookies()
+        relay, self._relay, self._server_url = self._relay, None, None
+        choice = self._show_choice()
+        if relay is not None:
+            relay.stop()
+        self._open(choice)
 
     def _open_server(self, url: str) -> None:
         self._server_url = url
         self._window.load_url(url + "/")
+
+    def _open_classroom(self, choice: dict) -> None:
+        """Opens the classroom; ValueError says why it can't."""
+        if self._relay is None:
+            self._relay = desktop_classroom.Relay(choice["address"], choice["code"])
+        try:
+            self._window.load_url(self._relay.start() + "/")
+        except ValueError:
+            self._relay = None
+            raise
 
     def sign_in_with_browser(self, provider: str) -> bool:
         """Organization sign-in in the system browser (Google and Microsoft refuse web views)."""
@@ -291,19 +255,28 @@ def _use_own_title_bar(window, api: WindowApi) -> None:
         event += report_state
 
 
-def _connect_to_server(window, api: WindowApi, url: str) -> bool:
-    """Opens the server's pages; False when the person chose this computer instead."""
-    while True:
-        try:
-            desktop_client.check_server(url)
-        except ValueError as e:
-            choice = api._show_choice(intro="Satyank couldn't open your organization's server.", url=url, error=str(e))
-            if choice["mode"] == "local":
-                return False
-            url = choice["server_url"]
-            continue
-        api._open_server(url)
-        return True
+def _move_data(window, api: WindowApi) -> None:
+    """Once, after an update from a version that kept its data in the app's folder."""
+    from backend.app import data_folder
+    from backend.app.config import settings
+
+    window.load_html(desktop_pages.page(
+        "Moving your data", f"Satyank is copying your work to {data_folder.home_folder()}, so updating the app can't "
+        "touch it. This happens once.", progress=True))
+    shown = -1
+
+    def progress(done: float) -> None:
+        nonlocal shown
+        if int(done * 100) != shown:
+            shown = int(done * 100)
+            window.run_js(f"window.setProgress && setProgress({done:.3f})")
+
+    try:
+        settings.use_data_folder(data_folder.move(progress=progress))
+    except data_folder.MoveError as e:
+        logger.warning("The data stays in %s: %s", settings.DATA_DIR, e)
+        api._ask_to_go_on("Your data hasn't moved yet", f"{e} Nothing was changed: your work is safe where it was. "
+                          "Satyank will try again next time it opens.", "Continue")
 
 
 def main() -> None:
@@ -316,7 +289,7 @@ def main() -> None:
     api = WindowApi()
     window = webview.create_window(
         "Satyank",
-        html=_page("Starting Satyank", "Loading…"),
+        html=desktop_pages.page("Starting Satyank", "Loading…"),
         js_api=api,
         width=START_SIZE[0],
         height=START_SIZE[1],
@@ -330,16 +303,21 @@ def main() -> None:
     local = {"server": None, "thread": None, "problem": None}
 
     def run_here() -> None:
+        from backend.app.config import settings
+
         # Must be set before backend.app.main is imported: it decides what / serves.
         settings.SERVE_FRONTEND = True
-        from backend.app.main import app
-
         problem = _startup_problem()
         local["problem"] = problem
         if problem:
-            window.load_html(_page(*problem))
+            window.load_html(desktop_pages.page(*problem))
             return
-        window.load_html(_page("Starting Satyank", "Loading your materials and assessments…"))
+        # Before the rest of the backend is imported: it reads the storage paths
+        if settings.data_awaits_move():
+            _move_data(window, api)
+        window.load_html(desktop_pages.page("Starting Satyank", "Loading your materials and assessments…"))
+        from backend.app.main import app
+
         server = uvicorn.Server(
             uvicorn.Config(app, host=settings.HOST, port=settings.PORT, log_level=settings.LOG_LEVEL.lower())
         )
@@ -350,7 +328,7 @@ def main() -> None:
         while not server.started:
             if not thread.is_alive() or time.monotonic() > deadline:
                 logger.error("Backend did not start; see the log above.")
-                window.load_html(_page(
+                window.load_html(desktop_pages.page(
                     "Satyank couldn't start",
                     "The grading engine stopped while starting. Run python -m backend.desktop "
                     "from a terminal to see why.",
@@ -359,17 +337,30 @@ def main() -> None:
             time.sleep(0.1)
         window.load_url(_start_url())
 
+    def open_choice(choice: dict) -> None:
+        while choice["mode"] != "local":
+            try:
+                if choice["mode"] == "classroom":
+                    return api._open_classroom(choice)
+                desktop_client.check_server(choice["server_url"])
+                return api._open_server(choice["server_url"])
+            except ValueError as e:
+                # Not reachable now: the same form again, filled in, with Join or Connect to retry
+                if choice["mode"] == "classroom":
+                    choice = api._show_choice("join", error=str(e), address=choice["address"], code=choice["code"])
+                else:
+                    choice = api._show_choice("school", error=str(e), url=choice["server_url"])
+        run_here()
+
+    api._open = open_choice
+
     def open_when_ready() -> None:
-        nonlocal choice
         window.events.loaded.wait()
         _use_own_title_bar(window, api)
-        if choice is None:
-            choice = api._show_choice(intro="Choose once; you can change it later from Your account.")
-        else:
-            window.load_html(_page("Starting Satyank", "Loading…"))  # the title bar applies from the next page on
-        if choice["mode"] == "server" and _connect_to_server(window, api, choice["server_url"]):
-            return
-        run_here()
+        if choice is not None:
+            # The title bar applies from the next page on
+            window.load_html(desktop_pages.page("Starting Satyank", "Loading…"))
+        open_choice(choice or api._show_choice())
 
     webview.start(open_when_ready, icon=ICON)  # returns when the window closes
 

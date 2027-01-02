@@ -151,7 +151,7 @@ function AssignForm({ item, assessment, onAssigned }) {
   );
 }
 
-function BatchCard({ batch, assessment, isAdmin, onChange }) {
+function BatchCard({ batch, assessment, managesAll, onChange }) {
   const [sending, setSending] = useState(false);
   const [result, setResult] = useState(null);
   const [error, setError] = useState(null);
@@ -178,7 +178,7 @@ function BatchCard({ batch, assessment, isAdmin, onChange }) {
           <div className="muted">{formatDateTime(batch.created_at)} · {batch.items.length} files
             {c.judging ? ` · ${c.judging} being judged` : ''}{c.unmatched ? ` · ${c.unmatched} to assign` : ''}{c.failed ? ` · ${c.failed} refused` : ''}</div>
         </div>
-        {batch.source !== 'upload' && isAdmin && (
+        {batch.source !== 'upload' && managesAll && (
           <button type="button" className="btn btn-secondary btn-sm" onClick={send} disabled={sending || !batch.finished}>
             <Send size={14} aria-hidden="true" /> {sending ? 'Sending…' : batch.grades_sent_at ? 'Send grades again' : 'Send grades'}
           </button>
@@ -288,7 +288,7 @@ function SchoolImport({ assessment, onImported }) {
   );
 }
 
-function GradeTab({ assessment, isAdmin, onGraded }) {
+function GradeTab({ assessment, managesAll, onGraded }) {
   const [batches, setBatches] = useState(null);
   const [files, setFiles] = useState([]);
   const [busy, setBusy] = useState(false);
@@ -346,10 +346,10 @@ function GradeTab({ assessment, isAdmin, onGraded }) {
           </div>
         </div>
       )}
-      {isAdmin && <SchoolImport assessment={assessment} onImported={() => { load(); onGraded?.(); }} />}
+      {managesAll && <SchoolImport assessment={assessment} onImported={() => { load(); onGraded?.(); }} />}
       <h3 className="section-title">Handed in</h3>
       {!batches ? <LoadingRow>Loading…</LoadingRow> : batches.length === 0 ? <p className="muted">Nothing graded yet.</p>
-        : batches.map((b) => <BatchCard key={b.id} batch={b} assessment={assessment} isAdmin={isAdmin} onChange={load} />)}
+        : batches.map((b) => <BatchCard key={b.id} batch={b} assessment={assessment} managesAll={managesAll} onChange={load} />)}
     </div>
   );
 }
@@ -519,7 +519,7 @@ function ResultsTab({ assessment }) {
 
 // ─── Page ────────────────────────────────────────────────────────────────────
 
-function AssessmentDetail({ id, isAdmin, onChanged, onDeleted }) {
+function AssessmentDetail({ id, managesAll, onChanged, onDeleted }) {
   const [assessment, setAssessment] = useState(null);
   const [tab, setTab] = useState('grade');
   const [error, setError] = useState(null);
@@ -565,7 +565,7 @@ function AssessmentDetail({ id, isAdmin, onChanged, onDeleted }) {
       <div className="detail-body" role="tabpanel" aria-labelledby={`tab-${tab}`}>
         {error && <Alert tone="danger">{error}</Alert>}
         {tab === 'setup' && <AssessmentSetup assessment={assessment} onSaved={(a) => { setAssessment(a); onChanged(a); }} />}
-        {tab === 'grade' && <GradeTab assessment={assessment} isAdmin={isAdmin} onGraded={() => onChanged(assessment)} />}
+        {tab === 'grade' && <GradeTab assessment={assessment} managesAll={managesAll} onGraded={() => onChanged(assessment)} />}
         {tab === 'results' && <ResultsTab assessment={assessment} />}
         {tab === 'similarity' && <SimilarityTab scope={similarityScope} problems={assessment.problems} />}
       </div>
@@ -581,7 +581,7 @@ function AssessmentDetail({ id, isAdmin, onChanged, onDeleted }) {
 
 export default function CodeGradingPage() {
   const { user } = useAuth();
-  const isAdmin = user?.role === 'admin';
+  const managesAll = Boolean(user?.manages_all);
   const [list, setList] = useState(null);
   const [error, setError] = useState(null);
   const [selected, setSelected] = useState(null);
@@ -636,7 +636,7 @@ export default function CodeGradingPage() {
             </div>
           </section>
         ) : selected ? (
-          <AssessmentDetail key={selected} id={selected} isAdmin={isAdmin} onChanged={refresh}
+          <AssessmentDetail key={selected} id={selected} managesAll={managesAll} onChanged={refresh}
                             onDeleted={(id) => { setSelected(null); setList((l) => l.filter((x) => x.id !== id)); }} />
         ) : (
           <section className="card">

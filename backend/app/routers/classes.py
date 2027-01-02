@@ -25,7 +25,7 @@ from pydantic import BaseModel, Field
 from backend.app.errors import UserFacingError, public_error_message
 from backend.app.services import classes, rosters
 from backend.app.services.auth.accounts import User
-from backend.app.services.auth.deps import require_admin, require_staff
+from backend.app.services.auth.deps import require_manager, require_staff
 
 router = APIRouter(prefix="/classes", tags=["Classes"], dependencies=[Depends(require_staff)])
 
@@ -124,7 +124,7 @@ async def import_roster(class_id: str, file: UploadFile = File(...), dry_run: bo
 
 
 @router.post("/{class_id}/roster/school")
-def import_school_roster(class_id: str, body: SchoolRoster, user: User = Depends(require_admin)):
+def import_school_roster(class_id: str, body: SchoolRoster, user: User = Depends(require_manager)):
     if body.provider not in ("classroom", "teams"):
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Not found.")
     with handled("Importing the class list failed"):

@@ -1,19 +1,26 @@
+import atexit
 import os
+import shutil
+import tempfile
 import types
+from pathlib import Path
 
 import httpx
 import pytest
+
+from backend.app import data_folder
+
+# Tests never touch real data: every storage path is set before the settings are read.
+# Runtimes are only read, so the ones already installed here are used.
+TEST_DATA_DIR = Path(tempfile.mkdtemp(prefix="satyank-tests-"))
+atexit.register(shutil.rmtree, TEST_DATA_DIR, ignore_errors=True)
+os.environ.setdefault("CODE_RUNTIMES_DIR", str(data_folder.default_folder("individual") / "runtimes"))
+os.environ["DATA_DIR"] = str(TEST_DATA_DIR)
+for _name, _sub in data_folder.LAYOUT.items():
+    if _name not in ("CODE_RUNTIMES_DIR", "CODE_WORK_DIR") or _name not in os.environ:
+        os.environ[_name] = str(TEST_DATA_DIR / _sub)
+
 from backend.app.config import settings
-
-# Direct initial import-time execution to an isolated test environment
-TEST_DATA_DIR = settings.DATA_DIR / "test_scratch"
-settings.SQLITE_DB_PATH = TEST_DATA_DIR / "test_eios.db"
-settings.CHROMA_PERSIST_DIR = TEST_DATA_DIR / "chroma"
-settings.BM25_PERSIST_DIR = TEST_DATA_DIR / "bm25"
-settings.UPLOADS_DIR = TEST_DATA_DIR / "uploads"
-
-for p in [settings.SQLITE_DB_PATH.parent, settings.CHROMA_PERSIST_DIR, settings.BM25_PERSIST_DIR, settings.UPLOADS_DIR]:
-    p.mkdir(parents=True, exist_ok=True)
 
 # TestClient sends Host: testserver
 settings.ALLOWED_HOSTS = [*settings.ALLOWED_HOSTS, "testserver"]
@@ -256,10 +263,12 @@ def signed_in_admin(request):
     TEST_ADMIN = User(id="test-admin", username="test-admin", display_name="Test admin", email=None,
                       role="admin", is_owner=True, disabled=False, has_password=True,
                       created_at="2026-01-01T00:00:00+00:00", last_login_at=None)
-    for dep in (deps.optional_user, deps.require_user, deps.require_staff, deps.require_admin):
+    for dep in (deps.optional_user, deps.require_user, deps.require_staff, deps.require_manager,
+                deps.require_admin):
         app.dependency_overrides[dep] = lambda: TEST_ADMIN
     yield TEST_ADMIN
-    for dep in (deps.optional_user, deps.require_user, deps.require_staff, deps.require_admin):
+    for dep in (deps.optional_user, deps.require_user, deps.require_staff, deps.require_manager,
+                deps.require_admin):
         app.dependency_overrides.pop(dep, None)
 
 

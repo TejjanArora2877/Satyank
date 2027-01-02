@@ -86,9 +86,24 @@ def cache_dir() -> Path:
     return _judge_dir(settings.CODE_WORK_DIR / "cache", "cache")
 
 
+def _has_runtimes(folder: Path) -> bool:
+    """Whether anything is installed there (.downloads and such don't count)."""
+    try:
+        return any(p.is_dir() and not p.name.startswith(".") for p in folder.iterdir())
+    except OSError:
+        return False
+
+
 @lru_cache(maxsize=None)
 def runtimes_dir() -> Path:
-    return _judge_dir(settings.CODE_RUNTIMES_DIR, "runtimes", appcontainers_may_run=True)
+    configured = settings.CODE_RUNTIMES_DIR
+    if sys.platform == "win32" and not _has_runtimes(configured):
+        # Installed while the data was on a volume without permissions: still usable after the
+        # data moved to one that has them, and several GB that needn't be downloaded again
+        earlier = _local_appdata() / "Satyank" / "runtimes"
+        if _has_runtimes(earlier):
+            configured = earlier
+    return _judge_dir(configured, "runtimes", appcontainers_may_run=True)
 
 
 @lru_cache(maxsize=None)

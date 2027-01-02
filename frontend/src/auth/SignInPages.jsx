@@ -4,7 +4,7 @@ import { api } from '../api';
 import { BrandMark } from '../components/Sidebar';
 import WindowControls, { useDesktopWindow } from '../components/WindowControls';
 import { Alert } from '../components/ui';
-import { useAuth } from './AuthContext';
+import { useAuth, useDesktopChoice } from './AuthContext';
 
 // Pages for someone who isn't signed in: sign in, set a password with a code, and (on the
 // computer running Satyank, before any account exists) create the first admin.
@@ -82,6 +82,17 @@ function ProviderButtons({ providers, disabled }) {
   );
 }
 
+// In the desktop app's window on a classroom or a school: back to the first-start choice
+function UseAnother({ classroom }) {
+  const change = useDesktopChoice();
+  if (!change) return null;
+  return (
+    <button type="button" className="btn btn-ghost btn-sm" onClick={change}>
+      {classroom ? 'Join a different classroom' : 'Use another Satyank'}
+    </button>
+  );
+}
+
 function SignIn() {
   const { signedIn, mode, providers, listener } = useAuth();
   const classroom = listener === 'classroom';
@@ -116,7 +127,7 @@ function SignIn() {
           : 'Use the username and password from your school or college.'}
       footer={mode === 'individual' && !classroom
         ? 'On the computer that runs Satyank, open the Satyank app instead: it signs you in by itself.'
-        : null}
+        : <UseAnother classroom={classroom} />}
     >
       {error && <Alert tone="danger">{error}</Alert>}
       <ProviderButtons providers={providers} disabled={busy} />

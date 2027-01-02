@@ -293,9 +293,9 @@ const CONNECTORS = [
   },
 ];
 
-// Signed in as the owner of an Individual installation (an admin), as the desktop app is
+// Signed in as the teacher whose computer it is (Individual mode), as the desktop app is
 const OWNER = {
-  id: 'u-owner', username: 'mehta', display_name: 'Ms Mehta', email: null, role: 'admin', is_owner: true,
+  id: 'u-owner', username: 'mehta', display_name: 'Ms Mehta', email: null, role: 'teacher', is_owner: true, manages_all: true,
   disabled: false, has_password: false, created_at: '2026-09-01T08:00:00+00:00',
   last_login_at: '2026-11-18T08:55:00+00:00',
 };
@@ -324,6 +324,9 @@ export function answer(method, url) {
 
   if (path === '/auth/state') {
     return { status: 200, body: { mode: 'individual', user: OWNER, needs_setup: false, no_accounts: false, providers: [] } };
+  }
+  if (path === '/admin/classroom') {
+    return { status: 200, body: { running: true, available: true, port: 8443, code: 'K7QM-3XWD', addresses: ['192.168.1.20', 'staffroom-pc.local'] } };
   }
   if (path === '/admin/users') return { status: 200, body: { users: PEOPLE, total: PEOPLE.length } };
   if (path === '/admin/audit') return { status: 200, body: { events: AUDIT } };

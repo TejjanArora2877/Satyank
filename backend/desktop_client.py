@@ -3,8 +3,9 @@
 Kept apart from desktop.py (which needs pywebview) so it can be tested anywhere.
 
 The choice is kept per user in desktop.json in the system's app-settings folder:
-    {"mode": "local"}                                          Individual: this computer
-    {"mode": "server", "server_url": "https://satyank.example.edu"}   Enterprise client
+    {"mode": "local"}                                          Individual, teacher: this computer
+    {"mode": "classroom", "address": "192.168.1.20:8443", "code": "ABCD-EFGH"}   Individual, student
+    {"mode": "server", "server_url": "https://satyank.example.edu"}   School
 """
 from __future__ import annotations
 
@@ -23,9 +24,12 @@ from pathlib import Path
 from typing import Callable, Optional
 from urllib.parse import parse_qs, urlencode, urlsplit
 
+from backend import classroom_code, desktop_classroom
+
 CONFIG_NAME = "desktop.json"
 PROVIDERS = ("google", "microsoft")
 SIGNIN_WAIT_S = 600
+JOIN_INSTEAD = ("That is a teacher's classroom, not a school. Go back, choose Individual and then I'm a student.")
 
 
 def config_dir() -> Path:
@@ -45,6 +49,12 @@ def load(folder: Optional[Path] = None) -> Optional[dict]:
         return None
     if data.get("mode") == "local":
         return {"mode": "local"}
+    if data.get("mode") == "classroom":
+        try:
+            return {"mode": "classroom", "address": desktop_classroom.normalize_address(data.get("address", "")),
+                    "code": classroom_code.normalize(data.get("code", ""))}
+        except (ValueError, AttributeError):
+            return None
     if data.get("mode") == "server":
         try:
             return {"mode": "server", "server_url": normalize_server_url(data.get("server_url", ""))}
@@ -79,7 +89,7 @@ def normalize_server_url(text: str) -> str:
     """https://host[:port] from what a person typed; plain HTTP only for this computer."""
     text = (text or "").strip()
     if not text:
-        raise ValueError("Type your organization's Satyank address.")
+        raise ValueError("Type your school's Satyank address.")
     if "://" not in text:
         text = "https://" + text
     parts = urlsplit(text)
@@ -97,6 +107,17 @@ def normalize_server_url(text: str) -> str:
     return f"{parts.scheme}://{host.lower()}{f':{port}' if port else ''}"
 
 
+def _is_classroom(url: str) -> bool:
+    """Whether a teacher's classroom answers there (only to word the message better)."""
+    context = ssl.create_default_context()
+    context.check_hostname, context.verify_mode = False, ssl.CERT_NONE
+    try:
+        with urllib.request.urlopen(url + "/api/auth/state", timeout=5, context=context) as response:
+            return json.loads(response.read(1_000_000)).get("listener") == "classroom"
+    except (OSError, ValueError, AttributeError):
+        return False
+
+
 def check_server(url: str, timeout: float = 8.0, context: Optional[ssl.SSLContext] = None) -> dict:
     """The server's sign-in state, if it is a Satyank in Enterprise mode; ValueError says why not."""
     request = urllib.request.Request(url + "/api/auth/state", headers={"Accept": "application/json"})
@@ -106,6 +127,8 @@ def check_server(url: str, timeout: float = 8.0, context: Optional[ssl.SSLContex
     except urllib.error.URLError as e:
         reason = getattr(e, "reason", e)
         if isinstance(reason, ssl.SSLCertVerificationError):
+            if _is_classroom(url):
+                raise ValueError(JOIN_INSTEAD) from None
             raise ValueError("This computer doesn't trust the server's certificate. Ask your IT team to "
                              "install their certificate, or check the address.") from None
         raise ValueError(f"Satyank couldn't reach {url}. Check the address and your network.") from None
@@ -114,8 +137,7 @@ def check_server(url: str, timeout: float = 8.0, context: Optional[ssl.SSLContex
     if not isinstance(data, dict) or "mode" not in data:
         raise ValueError(f"{url} doesn't look like a Satyank server.")
     if data["mode"] != "enterprise":
-        raise ValueError("That Satyank runs on someone's computer (Individual mode). In a classroom, open the "
-                         "address your teacher shows in a browser instead.")
+        raise ValueError(JOIN_INSTEAD)
     return data
 
 

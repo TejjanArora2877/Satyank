@@ -1,32 +1,36 @@
 import React, { useState } from 'react';
 import { KeyRound, LogOut, Server } from 'lucide-react';
 import { api } from '../api';
-import { ROLE_LABELS, useAuth } from '../auth/AuthContext';
+import { ROLE_LABELS, useAuth, useDesktopChoice } from '../auth/AuthContext';
 import { Field } from '../auth/SignInPages';
 import { Alert, CardHeader, PageHeader, formatDateTime } from '../components/ui';
 
 // One's own account: who you are signed in as, your password, signing out.
-// In the desktop app: where Satyank runs (this computer, or the organization's server)
+// In the desktop app: which Satyank this window shows, and changing it
+const PLACES = {
+  classroom: { title: 'Your classroom', text: 'You joined a classroom on your teacher’s computer. Your work is saved there, not on this computer.', action: 'Leave this classroom' },
+  school: { title: 'Your school', text: 'This app shows your school’s Satyank. Nothing is stored on this computer.', action: 'Use another Satyank' },
+  here: { title: 'Where Satyank runs', text: 'Satyank runs on this computer: your materials, grading and classes are stored here.', action: 'Use a school’s Satyank or join a classroom' },
+};
+
 function WhereItRuns() {
-  const { mode } = useAuth();
+  const { mode, listener } = useAuth();
   const [note, setNote] = useState(null);
-  const app = window.pywebview?.api;
-  if (!app?.change_server) return null;
+  const choose = useDesktopChoice();
+  if (!choose) return null;
+  const place = PLACES[listener === 'classroom' ? 'classroom' : mode === 'enterprise' ? 'school' : 'here'];
   const change = async () => {
-    const r = await app.change_server();
-    if (r?.restart) setNote('Close Satyank and open it again to choose.');
+    // Leaving someone else's computer: end the session there too
+    if (place !== PLACES.here) await api.signOut().catch(() => {});
+    const r = await choose();
+    if (r?.restart) setNote('Close Satyank and open it again to choose. Your work stays on this computer.');
   };
   return (
     <section className="card">
-      <h2 className="card-title"><Server size={17} aria-hidden="true" /> Where Satyank runs</h2>
-      <p className="muted">
-        {mode === 'enterprise' ? 'This app shows your organization’s Satyank server. Nothing is stored on this computer.'
-          : 'Satyank runs on this computer: your materials, grading and classes are stored here.'}
-      </p>
+      <h2 className="card-title"><Server size={17} aria-hidden="true" /> {place.title}</h2>
+      <p className="muted">{place.text}</p>
       {note ? <Alert tone="info">{note}</Alert> : (
-        <button type="button" className="btn btn-secondary" onClick={change}>
-          {mode === 'enterprise' ? 'Use another server or this computer' : 'Connect to an organization’s server'}
-        </button>
+        <button type="button" className="btn btn-secondary" onClick={change}>{place.action}</button>
       )}
     </section>
   );
@@ -83,7 +87,7 @@ export default function AccountPage() {
         <dl className="detail-list">
           <div><dt>Name</dt><dd>{user.display_name}</dd></div>
           <div><dt>Username</dt><dd>{user.username}</dd></div>
-          <div><dt>Role</dt><dd>{ROLE_LABELS[user.role]}{user.is_owner ? ', owner of this installation' : ''}</dd></div>
+          <div><dt>Role</dt><dd>{ROLE_LABELS[user.role]}{user.is_owner && mode === 'individual' ? ', owner of this installation' : ''}</dd></div>
           {user.email && <div><dt>Email</dt><dd>{user.email}</dd></div>}
           <div><dt>Last sign-in</dt><dd>{user.last_login_at ? formatDateTime(user.last_login_at) : '–'}</dd></div>
         </dl>
@@ -94,7 +98,7 @@ export default function AccountPage() {
           title={firstPassword ? 'Set a password' : 'Change password'}
           description={firstPassword
             ? (mode === 'individual'
-              ? 'The Satyank app signs you in by itself. Set a password to also sign in from a browser on this computer, or from other devices when you host a class.'
+              ? 'The Satyank app signs you in by itself. Set a password to also sign in from a browser on this computer.'
               : 'Set a password to sign in with your username.')
             : 'Changing your password signs you out on every other device.'}
         />

@@ -3,7 +3,9 @@ FastAPI dependencies that decide who may call a route.
 
     require_user   anyone signed in
     require_staff  teachers and admins
-    require_admin  admins
+    require_manager  who looks after the installation: a School admin, or the owner in
+                   Individual mode (User.manages_all)
+    require_admin  admins (School only: Individual mode has none)
 
 Each one also runs the CSRF check on unsafe methods, so a router guarded by one of them is
 covered for its /api copy and its unprefixed copy alike. The check: the request carries
@@ -105,15 +107,23 @@ def require_admin(user: User = Depends(require_user)) -> User:
     return user
 
 
+def require_manager(user: User = Depends(require_user)) -> User:
+    if not user.manages_all:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Only an admin can do this."
+                            if settings.SATYANK_MODE == "enterprise"
+                            else "Only the teacher whose computer runs Satyank can do this.")
+    return user
+
+
 # ─── Ownership ────────────────────────────────────────────────────────────────
 
 def owner_filter(user: User, column: str = "owner_id") -> tuple[str, list]:
-    """SQL condition limiting rows to what `user` may see: admins everything, teachers their
+    """SQL condition limiting rows to what `user` may see: whoever manages the installation everything, other teachers their
     own rows plus rows made before accounts existed (owner NULL)."""
-    if user.is_admin:
+    if user.manages_all:
         return "1=1", []
     return f"({column} = ? OR {column} IS NULL)", [user.id]
 
 
 def may_change(user: User, owner_id: Optional[str]) -> bool:
-    return user.is_admin or owner_id is None or owner_id == user.id
+    return user.manages_all or owner_id is None or owner_id == user.id

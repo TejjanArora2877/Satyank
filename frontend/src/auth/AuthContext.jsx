@@ -45,4 +45,18 @@ export function useAuth() {
   return useContext(AuthContext);
 }
 
+// In the desktop app: asks again which Satyank this is (backend/desktop.py). Null in a
+// browser. Resolves to { restart: true } on a teacher's own computer, where Satyank must
+// be opened again first.
+export function useDesktopChoice() {
+  const [ready, setReady] = useState(() => Boolean(window.pywebview?.api?.change_server));
+  useEffect(() => {
+    const check = () => setReady(Boolean(window.pywebview?.api?.change_server));
+    window.addEventListener('pywebviewready', check);
+    check();
+    return () => window.removeEventListener('pywebviewready', check);
+  }, []);
+  return ready ? () => window.pywebview.api.change_server() : null;
+}
+
 export const ROLE_LABELS = { admin: 'Admin', teacher: 'Teacher', student: 'Student' };

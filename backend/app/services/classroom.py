@@ -1,8 +1,8 @@
 """
 Host a classroom (Individual mode): students on the lab network reach this laptop's Satyank.
 
-A second listener (by default HTTPS on 0.0.0.0:8443, with a self-signed certificate made on
-first use) serves the same app, wrapped in ClassroomApp. On that listener only the student
+A second listener (HTTPS on 0.0.0.0:8443, with a self-signed certificate made on first use)
+serves the same app, wrapped in ClassroomApp. On that listener only the student
 pages, the student API and the password sign-in routes exist; every teacher route answers
 404, and a staff account can neither sign in there nor use a session there. The loopback
 listener the desktop window uses is unchanged.
@@ -13,7 +13,6 @@ The listener runs with lifespan="off": the main listener has already done the st
 from __future__ import annotations
 
 import datetime as _dt
-import hashlib
 import ipaddress
 import logging
 import os
@@ -23,6 +22,7 @@ import time
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
 
+from backend import classroom_code
 from backend.app.config import settings
 from backend.app.errors import UserFacingError
 
@@ -160,13 +160,15 @@ def _folder() -> Path:
 
 def certificate(names: List[str], ips: List[str], folder: Optional[Path] = None) -> Tuple[Path, Path, str]:
     """A self-signed certificate for these names and addresses, made again only when it
-    doesn't cover them or is about to expire. Returns (cert, key, SHA-256 fingerprint)."""
+    doesn't cover them or is about to expire. The key stays the same, and with it the
+    classroom code that students' apps keep. Returns (cert, key, classroom code)."""
     from cryptography import x509
     from cryptography.hazmat.primitives import hashes, serialization
     from cryptography.hazmat.primitives.asymmetric import ec
     from cryptography.x509.oid import NameOID
 
     folder = folder or _folder()
+    folder.mkdir(parents=True, exist_ok=True)
     cert_path, key_path = folder / "classroom-cert.pem", folder / "classroom-key.pem"
     wanted_ips = {ipaddress.ip_address(i) for i in ips} | {ipaddress.ip_address("127.0.0.1")}
     wanted_names = set(names) | {"localhost"}
@@ -179,10 +181,13 @@ def certificate(names: List[str], ips: List[str], folder: Optional[Path] = None)
             have_names = set(san.get_values_for_type(x509.DNSName))
             if (wanted_ips <= have_ips and wanted_names <= have_names
                     and cert.not_valid_after_utc - now > _dt.timedelta(days=RENEW_DAYS)):
-                return cert_path, key_path, _fingerprint(cert)
+                return cert_path, key_path, classroom_code.of_certificate(cert_path.read_text("ascii"))
         except (ValueError, x509.ExtensionNotFound):
             pass
-    key = ec.generate_private_key(ec.SECP256R1())
+    try:
+        key = serialization.load_pem_private_key(key_path.read_bytes(), password=None)
+    except (OSError, ValueError, TypeError):
+        key = ec.generate_private_key(ec.SECP256R1())
     subject = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, f"Satyank classroom ({socket.gethostname()})"[:64])])
     cert = (x509.CertificateBuilder()
             .subject_name(subject).issuer_name(subject)
@@ -203,14 +208,7 @@ def certificate(names: List[str], ips: List[str], folder: Optional[Path] = None)
     with os.fdopen(fd, "wb") as fh:
         fh.write(key_bytes)
     cert_path.write_bytes(cert.public_bytes(serialization.Encoding.PEM))
-    return cert_path, key_path, _fingerprint(cert)
-
-
-def _fingerprint(cert) -> str:
-    from cryptography.hazmat.primitives import serialization
-
-    digest = hashlib.sha256(cert.public_bytes(serialization.Encoding.DER)).hexdigest().upper()
-    return ":".join(digest[i:i + 2] for i in range(0, len(digest), 2))
+    return cert_path, key_path, classroom_code.of_certificate(cert_path.read_text("ascii"))
 
 
 # ─── The listener ────────────────────────────────────────────────────────────
@@ -237,17 +235,16 @@ class ClassroomHost:
 
     def status(self) -> Dict[str, Any]:
         if not self.running:
-            return {"running": False, "port": settings.CLASSROOM_PORT, "https": settings.CLASSROOM_TLS,
+            return {"running": False, "port": settings.CLASSROOM_PORT,
                     "available": settings.SATYANK_MODE == "individual"}
         return {"running": True, "available": True, **self._info}
 
-    def start(self, port: Optional[int] = None, https: Optional[bool] = None, app=None) -> Dict[str, Any]:
+    def start(self, port: Optional[int] = None, app=None) -> Dict[str, Any]:
         import uvicorn
 
         if settings.SATYANK_MODE != "individual":
             raise UserFacingError("Hosting a classroom is for Individual mode: on a server, students use its address.")
         port = int(port or settings.CLASSROOM_PORT)
-        https = settings.CLASSROOM_TLS if https is None else bool(https)
         if not 1024 <= port <= 65535:
             raise UserFacingError("Choose a port between 1024 and 65535.")
         with self._lock:
@@ -263,14 +260,12 @@ class ClassroomHost:
                 raise UserFacingError(f"Port {port} is in use by another program. Choose another port.")
             ips, names = lan_addresses(), host_names()
             hosts = set(ips) | set(names) | {"127.0.0.1", "localhost"}
-            ssl: Dict[str, Any] = {}
-            fingerprint = None
-            if https:
-                cert, key, fingerprint = certificate(names, ips)
-                ssl = {"ssl_certfile": str(cert), "ssl_keyfile": str(key)}
+            cert, key, code = certificate(names, ips)
             config = uvicorn.Config(ClassroomApp(app, hosts), host="0.0.0.0", port=port, lifespan="off",
                                     proxy_headers=False, server_header=False, log_level=settings.LOG_LEVEL.lower(),
-                                    **ssl)
+                                    ssl_certfile=str(cert), ssl_keyfile=str(key),
+                                    # An idle HTTPS connection would otherwise hold "Stop hosting" up
+                                    timeout_graceful_shutdown=3)
             server = uvicorn.Server(config)
             thread = threading.Thread(target=server.run, name="classroom-listener", daemon=True)
             thread.start()
@@ -281,14 +276,15 @@ class ClassroomHost:
                 server.should_exit = True
                 thread.join(5)
                 raise UserFacingError(f"The classroom listener couldn't start on port {port}.")
-            scheme = "https" if https else "http"
+            # What students type: the port only when it isn't the usual one
+            suffix = "" if port == classroom_code.DEFAULT_PORT else f":{port}"
             self._server, self._thread = server, thread
             self._info = {
-                "port": port, "https": https, "fingerprint": fingerprint,
-                "urls": [f"{scheme}://{a}:{port}/" for a in ips] + [f"{scheme}://{n}:{port}/" for n in names[-1:]],
+                "port": port, "code": code,
+                "addresses": [f"{a}{suffix}" for a in ips] + [f"{n}{suffix}" for n in names[-1:]],
                 "started_at": _dt.datetime.now(_dt.timezone.utc).isoformat(timespec="seconds"),
             }
-            logger.info("Hosting a classroom on port %s (%s)", port, scheme)
+            logger.info("Hosting a classroom on port %s", port)
             return self.status()
 
     def stop(self) -> Dict[str, Any]:

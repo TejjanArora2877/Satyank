@@ -18,7 +18,11 @@ def test_choice_is_saved_and_bad_files_are_ignored(tmp_path):
     assert dc.load(tmp_path) == {"mode": "server", "server_url": "https://satyank.example.edu"}
     dc.save({"mode": "local"}, tmp_path)
     assert dc.load(tmp_path) == {"mode": "local"}
-    for bad in ("{", json.dumps({"mode": "server", "server_url": "http://evil.example"}), json.dumps({"mode": "x"})):
+    joined = {"mode": "classroom", "address": "192.168.1.20:8443", "code": "ABCD-EFGH"}
+    dc.save(joined, tmp_path)
+    assert dc.load(tmp_path) == joined
+    for bad in ("{", json.dumps({**joined, "code": "nope"}), json.dumps({**joined, "address": "a b"}),
+                json.dumps({"mode": "classroom"}), json.dumps({"mode": "server", "server_url": "http://evil.example"}), json.dumps({"mode": "x"})):
         (tmp_path / dc.CONFIG_NAME).write_text(bad)
         assert dc.load(tmp_path) is None
     dc.reset(tmp_path)
@@ -73,7 +77,7 @@ def test_server_check(fake_server, monkeypatch):
     monkeypatch.setattr(_Fake, "reply", {"mode": "enterprise", "user": None})
     assert dc.check_server(fake_server)["mode"] == "enterprise"
     monkeypatch.setattr(_Fake, "reply", {"mode": "individual"})
-    with pytest.raises(ValueError, match="Individual mode"):
+    with pytest.raises(ValueError, match="choose Individual"):
         dc.check_server(fake_server)
     monkeypatch.setattr(_Fake, "reply", None)
     with pytest.raises(ValueError, match="doesn't look like"):

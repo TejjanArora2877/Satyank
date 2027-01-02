@@ -55,7 +55,7 @@ def student_key(name: str) -> str:
 
 
 def _visible(user) -> Tuple[str, list]:
-    if user is None or user.is_admin:
+    if user is None or user.manages_all:
         return "1=1", []
     return "(owner_id = ? OR owner_id IS NULL)", [user.id]
 
@@ -64,7 +64,7 @@ def _visible(user) -> Tuple[str, list]:
 
 def _load(conn, assessment_id: str, user) -> Dict[str, Any]:
     row = conn.execute("SELECT * FROM code_assessments WHERE id = ?", (assessment_id,)).fetchone()
-    if row is None or (user is not None and not user.is_admin and row["owner_id"] not in (None, user.id)):
+    if row is None or (user is not None and not user.manages_all and row["owner_id"] not in (None, user.id)):
         raise NotFound(assessment_id)
     a = dict(row)
     a["problems"] = [dict(r) for r in conn.execute(
@@ -101,7 +101,7 @@ def _clean_problems(conn, items: List[Dict[str, Any]], user) -> List[Tuple[str, 
         key = str(item.get("key") or (chr(ord("A") + i) if i < 26 else str(i + 1))).strip().upper()
         points = item.get("points", 100)
         row = conn.execute("SELECT * FROM code_problems WHERE id = ?", (pid,)).fetchone()
-        if row is None or (user is not None and not user.is_admin and row["owner_id"] not in (None, user.id)):
+        if row is None or (user is not None and not user.manages_all and row["owner_id"] not in (None, user.id)):
             raise UserFacingError("One of the problems doesn't exist.")
         if row["status"] != "ready" or row["validated_version"] != row["version"]:
             raise UserFacingError(f"“{row['title']}” isn't ready: validate it first.")

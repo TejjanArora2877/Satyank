@@ -26,14 +26,14 @@ from backend.app.models import (
 from backend.app.routers.assessments import _fetch_assessment_by_id
 from backend.app.services import school_import
 from backend.app.services.auth.accounts import User
-from backend.app.services.auth.deps import require_admin
+from backend.app.services.auth.deps import require_manager
 from backend.app.services.connectors import CONNECTORS, get_connector
 from backend.app.services.connectors.base import SignInRequired
 
 logger = logging.getLogger(__name__)
 
 # One school account per installation, so only admins (in Individual mode, the owner) use it
-router = APIRouter(prefix="/connections", tags=["School connections"], dependencies=[Depends(require_admin)])
+router = APIRouter(prefix="/connections", tags=["School connections"], dependencies=[Depends(require_manager)])
 # The provider sends the system browser here after sign-in: no Satyank session, guarded by
 # the PKCE state instead
 callback_router = APIRouter(prefix="/connections", tags=["School connections"])
@@ -161,7 +161,7 @@ def list_assignments(provider: Provider, class_id: str):
 
 
 @router.post("/{provider}/import", response_model=ImportSubmissionsResponse, status_code=status.HTTP_202_ACCEPTED)
-def import_submissions(provider: Provider, body: ImportSubmissionsRequest, user: User = Depends(require_admin)):
+def import_submissions(provider: Provider, body: ImportSubmissionsRequest, user: User = Depends(require_manager)):
     assessment = _fetch_assessment_by_id(body.assessment_id)  # 404 if it doesn't exist
     return _run(lambda: school_import.import_submissions(provider, body, assessment, owner_id=user.id),
                 "Importing answers failed")

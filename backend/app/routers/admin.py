@@ -14,9 +14,13 @@ from backend.app.errors import UserFacingError
 from backend.app.services import classroom
 from backend.app.services.auth import accounts, oidc, sessions
 from backend.app.services.auth.accounts import SET_PASSWORD_CODE_DAYS, User
-from backend.app.services.auth.deps import require_admin
+from backend.app.services.auth.deps import require_admin, require_manager
 
 router = APIRouter(prefix="/admin", tags=["People"], dependencies=[Depends(require_admin)])
+
+# Hosting a classroom is for the teacher whose computer it is (Individual mode has no admins)
+classroom_router = APIRouter(prefix="/admin/classroom", tags=["Host a classroom"],
+                             dependencies=[Depends(require_manager)])
 
 Role = Literal["admin", "teacher", "student"]
 
@@ -111,22 +115,21 @@ def sign_in_setup():
 
 class HostRequest(BaseModel):
     port: Optional[int] = Field(None, ge=1024, le=65535)
-    https: Optional[bool] = None
 
 
-@router.get("/classroom")
+@classroom_router.get("")
 def classroom_status():
     return classroom.host.status()
 
 
-@router.post("/classroom/start")
+@classroom_router.post("/start")
 def classroom_start(body: HostRequest):
     try:
-        return classroom.host.start(body.port, body.https)
+        return classroom.host.start(body.port)
     except UserFacingError as e:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, str(e))
 
 
-@router.post("/classroom/stop")
+@classroom_router.post("/stop")
 def classroom_stop():
     return classroom.host.stop()
