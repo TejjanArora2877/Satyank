@@ -12,7 +12,7 @@ export function AuthProvider({ children }) {
   const refresh = useCallback(async () => {
     try {
       const s = await api.getAuthState();
-      setState({ loading: false, user: s.user, mode: s.mode, needsSetup: s.needs_setup, providers: s.providers || [], listener: s.listener || 'main', error: null });
+      setState({ loading: false, user: s.user, mode: s.mode, needsSetup: s.needs_setup, providers: s.providers || [], listener: s.listener || 'main', canAskToJoin: Boolean(s.can_ask_to_join), error: null });
       return s.user;
     } catch (err) {
       setState((prev) => ({ ...prev, loading: false, error: err.message || 'Satyank is not reachable.' }));

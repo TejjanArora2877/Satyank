@@ -4,12 +4,12 @@ import { codingApi } from './codingApi';
 let cached = null;
 
 // The judge's languages (loaded once per page load)
-export function useLanguages() {
+export function useLanguages(fetch = codingApi.languages) {
   const [langs, setLangs] = useState(cached?.value || null);
   const [error, setError] = useState(null);
   useEffect(() => {
     if (cached?.value) return;
-    if (!cached) cached = { promise: codingApi.languages() };
+    if (!cached) cached = { promise: fetch() };
     cached.promise.then((value) => {
       cached.value = value;
       setLangs(value);
@@ -17,7 +17,7 @@ export function useLanguages() {
       cached = null;
       setError(err.message);
     });
-  }, []);
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
   return { languages: langs, error };
 }
 

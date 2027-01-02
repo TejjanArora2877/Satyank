@@ -13,7 +13,7 @@ from backend import classroom_code, desktop_classroom as dcl
 from backend.app.config import settings
 from backend.app.data_folder import BASE_DIR
 from backend.app.main import app
-from backend.app.services import classroom
+from backend.app.services import classes, classroom
 from backend.app.services.auth import accounts
 
 pytestmark = pytest.mark.real_auth
@@ -230,3 +230,22 @@ def test_a_students_app_loads_no_backend_and_makes_no_data_folder(tmp_path):
     env = {**os.environ, "USERPROFILE": str(tmp_path), "HOME": str(tmp_path)}
     assert subprocess.run([sys.executable, "-c", code], cwd=BASE_DIR, env=env, timeout=60).returncode == 0
     assert not (tmp_path / "SatyankData").exists()
+
+
+def test_a_newcomer_asks_to_join_through_the_app(teacher, join, monkeypatch):
+    """The app knows the code, so its page needn't ask; anyone else on the network must show it."""
+    owner = accounts.create_user("meera", "Meera", "teacher", password="meera password 1", is_owner=True)
+    cid = classes.create_class(owner, "CS 101")["id"]
+    monkeypatch.setattr(classroom, "host", teacher.host)
+    relay = join(teacher.address, teacher.open()["code"])
+    assert relay.name == "Meera"
+    newcomer = {"class_id": cid, "name": "Ravi", "username": "ravi", "password": "ravi password 1"}
+    with _window(relay) as w:
+        assert w.get("/api/auth/state").json()["can_ask_to_join"] is True
+        r = w.post("/api/join/classes", json={}, headers={"X-Satyank-Classroom-Code": "AAAA-AAAA"})
+        assert [c["name"] for c in r.json()["classes"]] == ["CS 101"]
+        assert w.post("/api/join", json=newcomer).status_code == 201
+        r = w.post("/api/auth/login", json={"username": "ravi", "password": "ravi password 1"})
+        assert r.status_code == 401 and "waiting" in r.json()["detail"]
+    with httpx.Client(base_url=f"https://{teacher.address}", headers=H, verify=False, trust_env=False) as stranger:
+        assert stranger.post("/api/join/classes", json={}).status_code == 403

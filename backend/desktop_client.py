@@ -6,6 +6,7 @@ The choice is kept per user in desktop.json in the system's app-settings folder:
     {"mode": "local"}                                          Individual, teacher: this computer
     {"mode": "classroom", "address": "192.168.1.20:8443", "code": "ABCD-EFGH"}   Individual, student
     {"mode": "server", "server_url": "https://satyank.example.edu"}   School
+Beside it, "places" lists every one used before, latest first, each with a "name" to show.
 """
 from __future__ import annotations
 
@@ -41,12 +42,29 @@ def config_dir() -> Path:
     return Path(os.environ.get("XDG_CONFIG_HOME") or home / ".config") / "satyank"
 
 
-def load(folder: Optional[Path] = None) -> Optional[dict]:
-    path = (folder or config_dir()) / CONFIG_NAME
+def _read(folder: Optional[Path]) -> dict:
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        data = json.loads(((folder or config_dir()) / CONFIG_NAME).read_text(encoding="utf-8"))
     except (OSError, ValueError):
-        return None
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _write(data: dict, folder: Optional[Path]) -> None:
+    folder = folder or config_dir()
+    folder.mkdir(parents=True, exist_ok=True)
+    # Replaced in one step: a crash while writing must not lose the list
+    temporary = folder / (CONFIG_NAME + ".new")
+    temporary.write_text(json.dumps(data, indent=2), encoding="utf-8")
+    os.replace(temporary, folder / CONFIG_NAME)
+
+
+def load(folder: Optional[Path] = None) -> Optional[dict]:
+    """The choice in use; None when the app should ask."""
+    return _valid(_read(folder))
+
+
+def _valid(data: dict) -> Optional[dict]:
     if data.get("mode") == "local":
         return {"mode": "local"}
     if data.get("mode") == "classroom":
@@ -63,17 +81,56 @@ def load(folder: Optional[Path] = None) -> Optional[dict]:
     return None
 
 
-def save(config: dict, folder: Optional[Path] = None) -> None:
-    folder = folder or config_dir()
-    folder.mkdir(parents=True, exist_ok=True)
-    (folder / CONFIG_NAME).write_text(json.dumps(config, indent=2), encoding="utf-8")
+def place_key(choice: dict) -> str:
+    """What makes two choices the same place. A classroom keeps its code when its address changes."""
+    return choice.get("code") or choice.get("server_url") or "local"
+
+
+def _default_name(choice: dict) -> str:
+    if choice["mode"] == "local":
+        return "This computer"
+    return choice["address"] if choice["mode"] == "classroom" else urlsplit(choice["server_url"]).netloc
+
+
+def places(folder: Optional[Path] = None) -> list:
+    """Every place used before, latest first: a choice with its "name" and "key"."""
+    data = _read(folder)
+    saved = data.get("places")
+    out, seen = [], set()
+    # A file from before the list existed holds only the choice in use
+    for item in saved if isinstance(saved, list) else [data]:
+        choice = _valid(item) if isinstance(item, dict) else None
+        if choice and place_key(choice) not in seen:
+            seen.add(place_key(choice))
+            name = item.get("name")
+            out.append({**choice, "key": place_key(choice),
+                        "name": name[:80] if isinstance(name, str) and name.strip() else _default_name(choice)})
+    return out
+
+
+def _stored(items: list) -> list:
+    return [{k: v for k, v in p.items() if k != "key"} for p in items]
+
+
+def save(config: dict, folder: Optional[Path] = None, name: str = "") -> None:
+    """Makes this the choice in use, and first in the list."""
+    known = places(folder)
+    key = place_key(config)
+    name = name.strip() or next((p["name"] for p in known if p["key"] == key and p["name"] != _default_name(p)), "")
+    first = {**config, **({"name": name} if name else {})}
+    _write({**config, "places": [first, *_stored([p for p in known if p["key"] != key])]}, folder)
 
 
 def reset(folder: Optional[Path] = None) -> None:
-    try:
-        ((folder or config_dir()) / CONFIG_NAME).unlink()
-    except FileNotFoundError:
-        pass
+    """Forgets which one is in use, so the app asks; the list stays."""
+    known = places(folder)
+    if known:
+        _write({"places": _stored(known)}, folder)
+
+
+def forget(key: str, folder: Optional[Path] = None) -> None:
+    """Takes a place off the list (only while none is in use: see WindowApi.forget_place)."""
+    _write({"places": _stored([p for p in places(folder) if p["key"] != key])}, folder)
 
 
 def _is_loopback(host: str) -> bool:

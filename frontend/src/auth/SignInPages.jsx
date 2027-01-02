@@ -82,19 +82,19 @@ function ProviderButtons({ providers, disabled }) {
   );
 }
 
-// In the desktop app's window on a classroom or a school: back to the first-start choice
+// In the desktop app's window on a classroom or a school: the ones used before, or a new one
 function UseAnother({ classroom }) {
   const change = useDesktopChoice();
   if (!change) return null;
   return (
     <button type="button" className="btn btn-ghost btn-sm" onClick={change}>
-      {classroom ? 'Join a different classroom' : 'Use another Satyank'}
+      {classroom ? 'Switch classroom' : 'Use another Satyank'}
     </button>
   );
 }
 
 function SignIn() {
-  const { signedIn, mode, providers, listener } = useAuth();
+  const { signedIn, mode, providers, listener, canAskToJoin } = useAuth();
   const classroom = listener === 'classroom';
   const location = useLocation();
   const [username, setUsername] = useState('');
@@ -121,7 +121,7 @@ function SignIn() {
   return (
     <AuthLayout
       title={classroom ? 'Sign in to your class' : 'Sign in'}
-      subtitle={classroom ? 'Use the username and password from your class’s sign-in sheet. First time? Use the code from the sheet below.'
+      subtitle={classroom ? 'Use the username and password from your class’s sign-in sheet. First time? Use a code from your teacher, or ask to join.'
         : providers?.length
           ? "Use your school or college account, or a Satyank username and password."
           : 'Use the username and password from your school or college.'}
@@ -142,8 +142,10 @@ function SignIn() {
         </button>
       </form>
       <p className="auth-alt">
-        New here, or forgot your password? <Link to="/set-password">Use a code from your teacher</Link>
+        {canAskToJoin ? 'Have a code from your teacher, or forgot your password?' : 'New here, or forgot your password?'}{' '}
+        <Link to="/set-password">Use a code from your teacher</Link>
       </p>
+      {canAskToJoin && <p className="auth-alt">New here? <Link to="/join">Ask to join a class</Link></p>}
     </AuthLayout>
   );
 }
@@ -204,6 +206,114 @@ function SetPassword() {
   );
 }
 
+// A student without an account asks to join a class; a teacher approves it
+function AskToJoin() {
+  const { listener } = useAuth();
+  const [code, setCode] = useState('');
+  const [classes, setClasses] = useState(null);
+  const [needsCode, setNeedsCode] = useState(listener !== 'classroom');
+  const [form, setForm] = useState({ class_id: '', name: '', roll_no: '', username: '', password: '', again: '' });
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState(null);
+  const [sent, setSent] = useState(null);
+  const set = (key) => (e) => setForm((f) => ({ ...f, [key]: e.target.value }));
+  const mismatch = form.again.length > 0 && form.again !== form.password;
+
+  const load = async (given) => {
+    setBusy(true);
+    setError(null);
+    try {
+      const res = await api.classesToJoin(given);
+      setClasses(res.classes);
+      if (res.classes.length === 1) setForm((f) => ({ ...f, class_id: res.classes[0].id }));
+    } catch (err) {
+      setError(err.message);
+      setNeedsCode(true);
+    } finally {
+      setBusy(false);
+    }
+  };
+  // In a classroom the student already typed the code to get here, and the app passes it on
+  useEffect(() => { if (listener === 'classroom') load(); }, []); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const submit = async (e) => {
+    e.preventDefault();
+    if (mismatch) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await api.askToJoin({ class_id: form.class_id, name: form.name.trim(), roll_no: form.roll_no.trim(),
+        username: form.username.trim(), password: form.password, code: code || null });
+      setSent(classes.find((c) => c.id === form.class_id)?.name);
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setBusy(false);
+    }
+  };
+  const back = <p className="auth-alt"><Link to="/sign-in">Back to sign in</Link></p>;
+
+  if (sent) {
+    return (
+      <AuthLayout title="Request sent" subtitle={`Your teacher needs to approve it. Then sign in to ${sent} as ${form.username.trim()} with the password you chose.`}>
+        <Link to="/sign-in" className="btn btn-primary auth-submit">Go to sign in</Link>
+      </AuthLayout>
+    );
+  }
+  if (!classes) {
+    return (
+      <AuthLayout title="Ask to join a class" subtitle={needsCode ? 'Type the join code from your teacher.' : 'Loading the classes…'}>
+        {error && <Alert tone="danger">{error}</Alert>}
+        {needsCode && (
+          <form onSubmit={(e) => { e.preventDefault(); load(code); }}>
+            <Field id="join-code" label="Join code" placeholder="ABCD-EFGH" value={code} autoComplete="off" spellCheck={false}
+              onChange={(e) => setCode(e.target.value.toUpperCase())} disabled={busy} required maxLength={32} autoFocus />
+            <button type="submit" className="btn btn-primary auth-submit" disabled={busy || !code.trim()}>{busy ? 'Checking…' : 'Continue'}</button>
+          </form>
+        )}
+        {back}
+      </AuthLayout>
+    );
+  }
+  if (!classes.length) {
+    return (
+      <AuthLayout title="No classes to join" subtitle="None of the classes here take requests right now. Ask your teacher to add you.">
+        {back}
+      </AuthLayout>
+    );
+  }
+  return (
+    <AuthLayout title="Ask to join a class" subtitle="Your teacher approves the request before you can sign in.">
+      {error && <Alert tone="danger">{error}</Alert>}
+      <form onSubmit={submit}>
+        <div className="form-group">
+          <label className="form-label" htmlFor="join-class">Class</label>
+          <select id="join-class" className="form-select" value={form.class_id} onChange={set('class_id')} disabled={busy} required>
+            <option value="">Choose your class…</option>
+            {classes.map((c) => (
+              <option key={c.id} value={c.id}>{c.name}{c.section ? `, ${c.section}` : ''}{c.teachers ? ` (${c.teachers})` : ''}</option>
+            ))}
+          </select>
+        </div>
+        <Field id="join-name" label="Your full name" autoComplete="name" value={form.name} onChange={set('name')} disabled={busy} required maxLength={120} />
+        <Field id="join-roll" label="Roll number (optional)" autoComplete="off" value={form.roll_no} onChange={set('roll_no')} disabled={busy} maxLength={40} />
+        <Field id="join-username" label="Choose a username" autoComplete="username" hint="Letters, digits and . _ @ -" value={form.username}
+          onChange={set('username')} disabled={busy} required minLength={2} maxLength={64} spellCheck={false} />
+        <Field id="join-password" label="Choose a password" type="password" autoComplete="new-password" hint="At least 8 characters."
+          value={form.password} onChange={set('password')} disabled={busy} required minLength={8} maxLength={256} />
+        <Field id="join-again" label="Password again" type="password" autoComplete="new-password" value={form.again}
+          onChange={set('again')} disabled={busy} required maxLength={256} aria-invalid={mismatch || undefined} />
+        {mismatch && <p className="form-error">The two passwords differ.</p>}
+        <button type="submit" className="btn btn-primary auth-submit"
+          disabled={busy || !form.class_id || !form.name.trim() || !form.username.trim() || form.password.length < 8 || form.password !== form.again}>
+          {busy ? 'Sending…' : 'Send request'}
+        </button>
+      </form>
+      {back}
+    </AuthLayout>
+  );
+}
+
 function FirstAdmin() {
   const { signedIn } = useAuth();
   const [name, setName] = useState('');
@@ -260,11 +370,12 @@ function FirstAdmin() {
 }
 
 export function SignedOutRoutes() {
-  const { needsSetup } = useAuth();
+  const { needsSetup, canAskToJoin } = useAuth();
   return (
     <Routes>
       <Route path="/setup" element={needsSetup ? <FirstAdmin /> : <Navigate to="/sign-in" replace />} />
       <Route path="/set-password" element={<SetPassword />} />
+      <Route path="/join" element={canAskToJoin ? <AskToJoin /> : <Navigate to="/sign-in" replace />} />
       <Route path="*" element={needsSetup ? <Navigate to="/setup" replace /> : <SignIn />} />
     </Routes>
   );
@@ -286,6 +397,6 @@ export function useLeaveAuthPages() {
   const navigate = useNavigate();
   useEffect(() => {
     const path = window.location.hash.replace(/^#/, '');
-    if (['/sign-in', '/set-password', '/setup'].includes(path)) navigate('/', { replace: true });
+    if (['/sign-in', '/set-password', '/setup', '/join'].includes(path)) navigate('/', { replace: true });
   }, [navigate]);
 }

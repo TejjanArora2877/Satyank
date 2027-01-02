@@ -27,6 +27,20 @@ export function deadlineText(a) {
   return parts.join(' · ') || 'No due date';
 }
 
+// When the work is due (or, past that, when it closes), in ms; null without a deadline
+export function deadlineOf(a) {
+  const due = a.due_at && a.mode !== 'timed' ? Date.parse(a.due_at) : null;
+  if (due && (due > Date.now() || !a.closes_at)) return due;
+  return a.closes_at ? Date.parse(a.closes_at) : due;
+}
+
+// Open work the student still has something to hand in for
+export function isToDo(a) {
+  if (a.status !== 'published' || a.window !== 'open') return false;
+  if (a.mode === 'timed') return !a.attempt || a.attempt.active;
+  return a.kind === 'coding' && a.parts ? a.handed_in < a.parts : !a.handed_in;
+}
+
 export function stateOf(a) {
   if (a.status === 'archived') return { label: 'Closed', tone: 'badge-neutral' };
   if (a.window === 'upcoming') return { label: 'Coming up', tone: 'badge-neutral' };

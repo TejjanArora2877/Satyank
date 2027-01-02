@@ -30,6 +30,31 @@ def test_choice_is_saved_and_bad_files_are_ignored(tmp_path):
     assert dc.load(tmp_path) is None
 
 
+CLASSROOM = {"mode": "classroom", "address": "192.168.1.20:8443", "code": "ABCD-EFGH"}
+SCHOOL = {"mode": "server", "server_url": "https://satyank.example.edu"}
+
+
+def test_places_used_before(tmp_path):
+    (tmp_path / dc.CONFIG_NAME).write_text(json.dumps(CLASSROOM))           # a file from before the list
+    assert [(p["key"], p["name"]) for p in dc.places(tmp_path)] == [("ABCD-EFGH", "192.168.1.20:8443")]
+    dc.save(SCHOOL, tmp_path)
+    dc.save({"mode": "local"}, tmp_path)
+    assert [p["name"] for p in dc.places(tmp_path)] == ["This computer", "satyank.example.edu", "192.168.1.20:8443"]
+    # The teacher's address changed: the same classroom, first again, and its name is kept
+    dc.save({**CLASSROOM, "address": "10.0.0.5:8443"}, tmp_path, name="Meera")
+    dc.save({**CLASSROOM, "address": "10.0.0.6:8443"}, tmp_path)
+    first = dc.places(tmp_path)[0]
+    assert (first["name"], first["address"], len(dc.places(tmp_path))) == ("Meera", "10.0.0.6:8443", 3)
+    assert dc.load(tmp_path) == {**CLASSROOM, "address": "10.0.0.6:8443"}
+    dc.reset(tmp_path)
+    assert dc.load(tmp_path) is None and len(dc.places(tmp_path)) == 3
+    dc.forget("ABCD-EFGH", tmp_path)
+    assert [p["key"] for p in dc.places(tmp_path)] == ["local", "https://satyank.example.edu"]
+    for bad in ([1], "x", [{"mode": "x"}, SCHOOL, SCHOOL]):
+        (tmp_path / dc.CONFIG_NAME).write_text(json.dumps({"places": bad}))
+        assert len(dc.places(tmp_path)) <= 1
+
+
 @pytest.mark.parametrize("typed, url", [
     ("satyank.example.edu", "https://satyank.example.edu"),
     ("  https://satyank.example.edu/some/page?x=1 ", "https://satyank.example.edu"),

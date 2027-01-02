@@ -34,8 +34,8 @@ CERT_DAYS = 825                     # what browsers accept for a certificate's l
 RENEW_DAYS = 30
 
 # What students need. Everything else, the unprefixed API copies included, is not served.
-API_PREFIXES = ("/api/student/",)
-API_PATHS = {"/api/auth/state", "/api/auth/login", "/api/auth/logout", "/api/auth/me", "/api/auth/password",
+API_PREFIXES = ("/api/student/", "/api/join/")
+API_PATHS = {"/api/join", "/api/auth/state", "/api/auth/login", "/api/auth/logout", "/api/auth/me", "/api/auth/password",
              "/api/auth/redeem"}
 
 

@@ -11,7 +11,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, Field
 
 from backend.app.errors import UserFacingError
-from backend.app.services import classroom
+from backend.app.services import classroom, join_requests
 from backend.app.services.auth import accounts, oidc, sessions
 from backend.app.services.auth.accounts import SET_PASSWORD_CODE_DAYS, User
 from backend.app.services.auth.deps import require_admin, require_manager
@@ -103,6 +103,26 @@ def sign_out_everywhere(user_id: str, actor: User = Depends(require_admin)):
 @router.get("/audit")
 def audit_log(limit: int = Query(100, ge=1, le=1000)):
     return {"events": accounts.recent_audit(limit)}
+
+
+@router.get("/join-code")
+def join_code():
+    return {"code": join_requests.school_code()}
+
+
+@router.post("/join-code")
+def new_join_code(actor: User = Depends(require_admin)):
+    """Turns on asking to join for people without an account, or replaces the code."""
+    try:
+        return {"code": join_requests.new_school_code(actor)}
+    except UserFacingError as e:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, str(e))
+
+
+@router.delete("/join-code")
+def remove_join_code(actor: User = Depends(require_admin)):
+    join_requests.remove_school_code(actor)
+    return {"code": None}
 
 
 @router.get("/sign-in")

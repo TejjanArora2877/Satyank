@@ -2638,6 +2638,50 @@ fieldset.form-group > legend { margin-bottom: 8px; }
 .handin-list > li:first-child { border-top: 0; }
 .written-result { margin-top: 10px; }
 
+/* A student's dashboard */
+.dash { display: grid; grid-template-columns: minmax(0, 1.9fr) minmax(260px, 1fr); gap: var(--gap); align-items: start; }
+.dash .card { margin-bottom: 0; }
+.dash-main, .dash-side { display: flex; flex-direction: column; gap: var(--gap); min-width: 0; }
+.dash-stats { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.next-up { display: flex; align-items: center; gap: 16px; }
+.next-up .btn { flex: none; }
+.next-icon { display: grid; place-items: center; width: 44px; height: 44px; flex: none; border-radius: 12px; background: var(--accent-soft); color: var(--accent); }
+.next-icon.done { background: var(--pass-soft); color: var(--pass); }
+.next-text { flex: 1; min-width: 0; }
+.next-text p { margin: 0; font-size: 13.5px; }
+.next-text .next-label { font-weight: 600; color: var(--accent); }
+.next-title { margin: 1px 0 2px; font-size: 18px; font-weight: 650; overflow-wrap: anywhere; }
+.dash .record-meta { white-space: normal; }
+.dash-side .card-title { display: flex; align-items: center; gap: 7px; }
+.dash-side .card > p { margin: 4px 0 12px; }
+.card-top { margin-bottom: 8px; }
+.card-top .card-title { margin: 0; }
+.card-link { display: inline-flex; align-items: center; gap: 4px; font-size: 13.5px; color: var(--accent); text-decoration: none; }
+.card-link:hover { text-decoration: underline; }
+.grade-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.class-list { gap: 10px; margin-top: 10px; }
+.class-list > li, .class-text { display: flex; flex-direction: column; min-width: 0; }
+.class-list > .class-open { flex-direction: row; align-items: center; justify-content: space-between; gap: 10px; }
+.class-open .btn { flex: none; }
+.class-name { font-weight: 550; overflow-wrap: anywhere; }
+.class-more { margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--line); }
+.code-peek {
+  margin: 10px 0 12px; padding: 10px 12px; overflow: hidden; border: 1px solid var(--line); border-radius: var(--r-sm);
+  background: var(--surface-2); color: var(--ink-2); font-size: 12.5px; line-height: 1.5; text-overflow: ellipsis;
+}
+
+/* Requests to join a class (teachers) */
+.join-code { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.join-code-value { margin-right: 8px; font-size: 22px; font-weight: 650; letter-spacing: 0.04em; user-select: all; }
+.request-list > li { display: flex; align-items: center; gap: 8px; padding: 8px 0; border-bottom: 1px solid var(--line); }
+.request-list .record-text { flex: 1; }
+.request-list .btn { flex: none; }
+.nav-count {
+  margin-left: auto; min-width: 20px; padding: 0 6px; border-radius: 999px; background: var(--accent-fill); color: var(--on-fill);
+  font-size: 12px; font-weight: 600; line-height: 20px; text-align: center; font-variant-numeric: tabular-nums;
+}
+.app-shell.rail .nav-count { position: absolute; top: 2px; right: 2px; min-width: 16px; padding: 0 4px; font-size: 10.5px; line-height: 16px; }
+
 /* Solving a problem: statement beside the code, one at a time in narrow windows */
 .main-content.main-wide { max-width: none; }
 .solve-top { display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: 12px; margin-bottom: 12px; }

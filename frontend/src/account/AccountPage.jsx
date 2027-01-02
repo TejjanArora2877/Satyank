@@ -8,7 +8,7 @@ import { Alert, CardHeader, PageHeader, formatDateTime } from '../components/ui'
 // One's own account: who you are signed in as, your password, signing out.
 // In the desktop app: which Satyank this window shows, and changing it
 const PLACES = {
-  classroom: { title: 'Your classroom', text: 'You joined a classroom on your teacher’s computer. Your work is saved there, not on this computer.', action: 'Leave this classroom' },
+  classroom: { title: 'Your classroom', text: 'You joined a classroom on your teacher’s computer. Your work is saved there, not on this computer.', action: 'Switch classroom' },
   school: { title: 'Your school', text: 'This app shows your school’s Satyank. Nothing is stored on this computer.', action: 'Use another Satyank' },
   here: { title: 'Where Satyank runs', text: 'Satyank runs on this computer: your materials, grading and classes are stored here.', action: 'Use a school’s Satyank or join a classroom' },
 };

@@ -67,6 +67,7 @@ Students see sample tests written out as steps.
    - one by one;
    - **Import CSV** (a *Name* column; *Roll no* and *Email* are used when present);
    - or from Classroom or Teams.
+   - or let them ask: see [Students who ask to join](#students-who-ask-to-join).
 3. New students get a **one-time code**. The sign-in sheet lists each student's username and code. Each code works once, for 14 days; **Print** the sheet, or copy it, straight away.
 4. A student who forgets a password: select them and **Make codes**. The new code replaces the old one.
    On a school's server, you can make codes only for students you teach in all their classes. For a student who
@@ -77,6 +78,19 @@ Students sign in with their username and code, then choose a password. In Enterp
 mode they can also use the organization's Google or Microsoft sign-in, when the admin has set it up.
 
 ---
+
+### Students who ask to join
+
+Students can ask to join a class from the app, and you decide:
+
+- A number beside **Classes** shows how many are waiting. Open the class, then **Approve** or
+  **Decline** each one. A new student's account is made only when you approve, with the username
+  and password they chose.
+- Check the name before you approve: anyone with the code can send a request.
+- **Accept requests** turns this off for a class.
+- On your own computer, students ask after joining your classroom. At a school, students without
+  an account need the school's **join code**: an admin turns it on under **People**, and the class
+  page shows it to you.
 
 ## 3. Give an assignment
 

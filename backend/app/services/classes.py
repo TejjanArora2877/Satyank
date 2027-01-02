@@ -74,6 +74,7 @@ def create_class(user: User, name: str, section: str = "", description: str = ""
 def list_classes(user: User, include_archived: bool = False) -> List[Dict[str, Any]]:
     where, params = _visible(user)
     sql = f"""SELECT c.*, (SELECT COUNT(*) FROM class_members m WHERE m.class_id = c.id AND m.role = 'student') AS students,
+                     (SELECT COUNT(*) FROM class_join_requests r WHERE r.class_id = c.id AND r.status = 'pending') AS requests,
                      u.display_name AS owner_name
               FROM classes c LEFT JOIN users u ON u.id = c.owner_id WHERE {where}"""
     if not include_archived:
@@ -81,7 +82,7 @@ def list_classes(user: User, include_archived: bool = False) -> List[Dict[str, A
     sql += " ORDER BY c.archived, c.name COLLATE NOCASE"
     with get_db() as conn:
         rows = conn.execute(sql, params).fetchall()
-    return [{**dict(r), "archived": bool(r["archived"])} for r in rows]
+    return [{**dict(r), "archived": bool(r["archived"]), "accepts_requests": bool(r["accepts_requests"])} for r in rows]
 
 
 def get_class(class_id: str, user: User) -> Dict[str, Any]:
@@ -97,7 +98,8 @@ def get_class(class_id: str, user: User) -> Dict[str, Any]:
             ORDER BY m.role DESC, CASE WHEN m.roll_no = '' THEN 1 ELSE 0 END, LENGTH(m.roll_no), m.roll_no,
                      u.display_name COLLATE NOCASE
         """, (class_id,)).fetchall()
-    out = {**dict(row), "archived": bool(row["archived"]), "can_manage": _may_manage_class(user, row)}
+    out = {**dict(row), "archived": bool(row["archived"]),
+           "accepts_requests": bool(row["accepts_requests"]), "can_manage": _may_manage_class(user, row)}
     out["members"] = [{**dict(m), "disabled": bool(m["disabled"]), "has_password": bool(m["has_password"]),
                        "has_identity": bool(m["has_identity"]),
                        # Can sign in: a password, or an organization account linked to them
@@ -107,7 +109,8 @@ def get_class(class_id: str, user: User) -> Dict[str, Any]:
 
 
 def update_class(class_id: str, user: User, *, name: Optional[str] = None, section: Optional[str] = None,
-                 description: Optional[str] = None, archived: Optional[bool] = None) -> Dict[str, Any]:
+                 description: Optional[str] = None, archived: Optional[bool] = None,
+                 accepts_requests: Optional[bool] = None) -> Dict[str, Any]:
     changes: Dict[str, Any] = {}
     if name is not None:
         changes["name"] = _clean_text(name, "name", MAX_NAME, True)
@@ -117,6 +120,8 @@ def update_class(class_id: str, user: User, *, name: Optional[str] = None, secti
         changes["description"] = _clean_text(description, "description", 2000)
     if archived is not None:
         changes["archived"] = 1 if archived else 0
+    if accepts_requests is not None:
+        changes["accepts_requests"] = 1 if accepts_requests else 0
     with get_db() as conn:
         _load(conn, class_id, user)
         if changes:

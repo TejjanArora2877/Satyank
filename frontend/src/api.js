@@ -62,6 +62,12 @@ export const api = {
   signOut: () => postJson('/auth/logout'),
   redeemCode: (username, code, newPassword) =>
     postJson('/auth/redeem', { username, code, new_password: newPassword }),
+  // Asking to join a class without an account; in a classroom the app adds the code itself
+  classesToJoin: (code) => postJson('/join/classes', { code: code || null }),
+  askToJoin: (body) => postJson('/join', body),
+  getJoinCode: async () => handleResponse(await apiFetch(`${API_BASE}/admin/join-code`)),
+  newJoinCode: () => postJson('/admin/join-code'),
+  removeJoinCode: () => postJson('/admin/join-code', undefined, 'DELETE'),
   setUpFirstAdmin: (username, displayName, password) =>
     postJson('/auth/setup', { username, display_name: displayName, password }),
   changePassword: (currentPassword, newPassword) =>

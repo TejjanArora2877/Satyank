@@ -90,6 +90,9 @@ class Settings(BaseSettings):
     BEHIND_PROXY: bool = False
     # Behind a proxy: the addresses whose X-Forwarded-For / -Proto headers are believed
     FORWARDED_ALLOW_IPS: str = "127.0.0.1"
+    # False: requests from this computer's own address get no special trust (first-admin setup,
+    # sign-in links). For a proxy here that doesn't say who is calling (backend/school.py)
+    TRUST_THIS_COMPUTER: bool = True
     ALLOW_INSECURE_HTTP: bool = False
     # Threads for the written-grading models (0 = the cores the code judge doesn't use)
     GRADING_THREADS: int = 0

@@ -15,6 +15,7 @@ user in from this computer only (the desktop app, `manage signin-link`).
 """
 from __future__ import annotations
 
+import contextlib
 import getpass
 import hashlib
 import logging
@@ -194,7 +195,10 @@ def _check_role_exists_here(role: str) -> None:
 
 
 def create_user(username: str, display_name: str, role: str, *, email: Optional[str] = None,
-                password: Optional[str] = None, is_owner: bool = False, actor: Optional[User] = None) -> User:
+                password: Optional[str] = None, is_owner: bool = False, actor: Optional[User] = None,
+                password_hash: Optional[str] = None, conn=None) -> User:
+    """password_hash: of a password already checked (a join request's). conn: the caller's
+    transaction, when the account is part of a larger change."""
     username = _check_username(username)
     display_name = (display_name or "").strip() or username
     if len(display_name) > 120:
@@ -203,13 +207,12 @@ def create_user(username: str, display_name: str, role: str, *, email: Optional[
         raise AccountError(f"Unknown role {role!r}.")
     _check_role_exists_here(role)
     email = _check_email(email)
-    password_hash = None
     if password is not None:
         passwords.check_new_password(password, username)
         password_hash = passwords.hash_password(password)
     now = _iso(_now())
     user_id = str(uuid.uuid4())
-    with get_db() as conn:
+    with contextlib.nullcontext(conn) if conn is not None else get_db() as conn:
         if conn.execute("SELECT 1 FROM users WHERE username = ?", (username,)).fetchone():
             raise AccountError(f"The username {username} is taken.")
         if email and conn.execute("SELECT 1 FROM users WHERE email = ?", (email,)).fetchone():
@@ -314,6 +317,12 @@ def ensure_owner() -> User:
     return create_user(username, login if login != "owner" else "Owner", "teacher", is_owner=True)
 
 
+def owner_name() -> str:
+    with get_db() as conn:
+        row = conn.execute("SELECT display_name FROM users WHERE is_owner = 1 ORDER BY created_at LIMIT 1").fetchone()
+    return row["display_name"] if row else ""
+
+
 def retire_individual_admins() -> int:
     """Individual mode has no admins: accounts made admins by earlier versions become teachers.
     The owner keeps every ability (see User.manages_all). A School database is left alone."""
@@ -375,7 +384,15 @@ def authenticate(username: str, password: str, ip: str = "") -> User:
     with get_db() as conn:
         row = conn.execute("SELECT * FROM users WHERE username = ?", ((username or "").strip(),)).fetchone()
         if row is None:
-            passwords.verify_password(None, password)  # same work as a real check
+            # Same work as a real check, whether or not someone asked to join with this username
+            asked = conn.execute("""SELECT r.status, r.password_hash, c.name FROM class_join_requests r
+                                    JOIN classes c ON c.id = r.class_id WHERE r.username = ? AND r.user_id IS NULL
+                                    ORDER BY r.created_at DESC LIMIT 1""", ((username or "").strip(),)).fetchone()
+            if passwords.verify_password(asked["password_hash"] if asked else None, password)[0]:
+                raise SignInRefused(
+                    f"Your request to join {asked['name']} is waiting for your teacher. Sign in here once they approve it."
+                    if asked["status"] == "pending" else
+                    f"Your request to join {asked['name']} was declined. Talk to your teacher, or ask again.")
             ip_throttle.failed(ip)
             audit("signin_failed", username=(username or "")[:64], ip=ip, detail="unknown user", conn=conn)
             conn.commit()  # get_db rolls back on an exception; keep the audit row

@@ -91,8 +91,9 @@ def create(kind: str, user, language: str, source: bytes, problem: Optional[Dict
            stdin: Optional[str] = None, assessment_id: Optional[str] = None, batch_id: Optional[str] = None,
            student_key: Optional[str] = None, student_name: Optional[str] = None, filename: Optional[str] = None,
            owner_id: Optional[str] = None, assignment_id: Optional[str] = None, auto_submitted: bool = False,
-           conn=None, precheck: Optional[Callable[[Any], None]] = None) -> Dict[str, str]:
+           priority: Optional[int] = None, conn=None, precheck: Optional[Callable[[Any], None]] = None) -> Dict[str, str]:
     """Stores a submission with its first judgment and queues it: {submission_id, judgment_id}.
+    priority: where it waits in the queue, when not the kind's usual place (see queue.PRIORITY).
     auto_submitted: made for the student when a timed test ended (no rate limit).
     precheck(conn) runs in the same write transaction as the insert, after the rate checks:
     limits checked there (such as an assignment's submission count) can't be raced past by
@@ -130,7 +131,7 @@ def create(kind: str, user, language: str, source: bytes, problem: Optional[Dict
                    assignment_id, int(auto_submitted)))
         c.execute("INSERT INTO code_judgments (id, submission_id, is_current, reason, status, created_at) "
                   "VALUES (?, ?, 1, 'submit', 'queued', ?)", (jid, sid, ts))
-        queue.enqueue(c, "judge", jid, queue.PRIORITY[kind], owner_id)
+        queue.enqueue(c, "judge", jid, queue.PRIORITY[kind] if priority is None else priority, owner_id)
 
     if conn is not None:
         write(conn)

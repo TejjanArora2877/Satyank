@@ -35,18 +35,32 @@ CSRF_HEADER = "x-satyank-request"
 DEV_ORIGINS = {"http://127.0.0.1:5173", "http://localhost:5173", "http://127.0.0.1:3000", "http://localhost:3000"}
 
 
+def _loopback(address: str) -> bool:
+    try:
+        return ipaddress.ip_address(address).is_loopback
+    except ValueError:
+        return False
+
+
 def client_ip(request: Request) -> str:
-    return request.client.host if request.client else ""
+    """The caller's address, or "" when it can't be known: behind a proxy on this computer
+    that doesn't pass it on, everyone seems to call from here. Limits per address then don't
+    apply (they would lock everyone out together); the lockout of each account still does."""
+    address = request.client.host if request.client else ""
+    if not _loopback(address):
+        return address          # uvicorn has already put the proxy's X-Forwarded-For here
+    if not settings.TRUST_THIS_COMPUTER:
+        return ""
+    if settings.BEHIND_PROXY and settings.PUBLIC_BASE_URL:
+        host = (request.headers.get("host") or "").lower()
+        if host in (urlsplit(settings.PUBLIC_BASE_URL).netloc.lower(), urlsplit(settings.PUBLIC_BASE_URL).hostname):
+            return ""
+    return address
 
 
 def is_loopback_client(request: Request) -> bool:
-    """Whether the request comes from this computer (uvicorn's proxy-header handling has
-    already replaced the address when BEHIND_PROXY is set)."""
-    host = client_ip(request)
-    try:
-        return ipaddress.ip_address(host).is_loopback
-    except ValueError:
-        return False
+    """Whether the request surely comes from this computer."""
+    return _loopback(client_ip(request))
 
 
 def _origin_allowed(request: Request, origin: str) -> bool:

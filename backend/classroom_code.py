@@ -17,6 +17,8 @@ DEFAULT_PORT = 8443
 # No 0/O, 1/I/L: codes are read off a screen or paper
 ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"
 LENGTH = 8
+# How a student's app passes the code on when they ask to join a class (services/join_requests.py)
+HEADER = "x-satyank-classroom-code"
 
 
 def of_certificate(pem: str) -> str:

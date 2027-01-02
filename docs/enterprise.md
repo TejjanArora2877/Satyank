@@ -156,6 +156,41 @@ server {
 }
 ```
 
+## Trying it on your own computer, free, from any network
+
+Without a server, a domain or changes to your router, one ordinary computer can be the school's
+computer. [Tailscale Funnel](https://tailscale.com/docs/features/tailscale-funnel) gives it a
+public `https://<computer>.<network>.ts.net` address with a valid certificate. Traffic is
+decrypted on your computer, not on Tailscale's servers.
+
+Know the limits first:
+- Tailscale's free plan is for **non-commercial use**. Funnel is in beta, with a bandwidth limit
+  Tailscale doesn't publish.
+- The school is online only while this computer is on, awake, connected and running the command.
+- Use it for a trial. For everyday use by a whole school, set up a server as described above.
+
+1. Install [Tailscale](https://tailscale.com/download) on this computer and sign in. Teachers and
+   students don't need it.
+2. Build the interface if you haven't: `npm --prefix frontend ci`, then `npm --prefix frontend run build`.
+3. Run `python -m backend.school`. The first time, it asks for the first admin's name and
+   password. Anyone on the internet can open the sign-in page, so choose a long password.
+4. If Tailscale shows a link, open it and allow Funnel. A new address can take ten minutes to work.
+5. When the command prints the address, people open the Satyank app, choose **School** and type it.
+
+Press Ctrl+C to take the school offline. Its data is in `SatyankSchool` in your home folder,
+apart from your own Individual data. Installed compilers are shared. Sign-in links and the
+first-admin page don't work here, because every visitor seems to come from this computer; for a
+forgotten password, use `New code` under **People**.
+
+Tailscale signs a computer out after some months unless you choose **Disable key expiry** for it in
+the Tailscale admin console.
+
+## Students who ask to join
+
+Under **People → Join code**, an admin can turn on a code that lets students without an account
+ask to join a class. The class's teacher approves each request, and only then is the account
+made. **Replace with a new code** stops the old one. Each class can also turn requests off.
+
 ## Windows Server
 
 1. Create a local user (for example `satyank`) without administrator rights. Don't run

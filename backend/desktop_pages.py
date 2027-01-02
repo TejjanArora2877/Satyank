@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 from html import escape
+from typing import Sequence
 
 _STYLE = """
   :root { --ground: #f5f6f8; --card: #fff; --ink: #111827; --soft: #4b5563; --line: #cdd2db; --accent: #2b50d8;
@@ -74,8 +75,22 @@ _CHOICE = """<!doctype html><html lang="en"><head><meta charset="utf-8"><title>S
           border-radius: 9px; cursor: pointer; }
   .err { color: var(--danger); background: var(--danger-bg); border-radius: 9px; padding: 10px 14px; margin: 0 0 16px; }
   .err:empty { display: none; }
+  .places { list-style: none; margin: 0 0 16px; padding: 0; max-height: calc(100vh - 290px); overflow: auto; }
+  .places li { display: flex; align-items: stretch; gap: 8px; margin: 0 0 10px; padding: 2px; }
+  .places .opt { margin: 0; padding: 12px 16px; flex: 1; min-width: 0; overflow-wrap: anywhere; }
+  .places .opt:disabled { opacity: .6; cursor: default; }
+  .forget { flex: none; border: 1px solid transparent; border-radius: 9px; background: none; color: var(--soft);
+            padding: 0 10px; cursor: pointer; }
+  .forget:hover { color: var(--danger); border-color: var(--line); }
 </style></head><body>__CLOSE__
 <main>
+  <section id="places" hidden>
+    <h1>Where do you want to go?</h1>
+    <p class="lead">You used these before. You sign in again when you switch.</p>
+    <p class="err" role="alert"></p>
+    <ul class="places"></ul>
+    <button class="go" type="button" data-to="edition">Add another</button>
+  </section>
   <section id="edition" hidden>
     <h1>Which Satyank do you use?</h1>
     <p class="lead">You can change this later from Your account.</p>
@@ -83,6 +98,7 @@ _CHOICE = """<!doctype html><html lang="en"><head><meta charset="utf-8"><title>S
       <span>A teacher runs Satyank on their own computer, and students join that computer.</span></button>
     <button class="opt" type="button" data-to="school"><strong>School</strong>
       <span>The school runs Satyank on its own computer, and everyone signs in to it.</span></button>
+    <button class="back" type="button" data-to="places" id="to-places" hidden>Back</button>
   </section>
   <section id="person" hidden>
     <h1>Are you a teacher or a student?</h1>
@@ -128,6 +144,43 @@ function show(view, error = '') {
   const first = [...el(view).querySelectorAll('input')].find((i) => !i.value) || el(view).querySelector('input, .opt');
   if (first) first.focus({ focusVisible: first.tagName === 'INPUT' });
 }
+const KINDS = { classroom: 'Classroom at ', server: 'School at ', local: 'You are the teacher' };
+function listPlaces(places) {
+  const list = el('places').querySelector('ul');
+  list.replaceChildren(...places.map((p) => {
+    const row = document.createElement('li');
+    const open = Object.assign(document.createElement('button'), { type: 'button', className: 'opt' });
+    const name = document.createElement('strong'), where = document.createElement('span');
+    name.textContent = p.name;
+    where.textContent = KINDS[p.mode] + (p.address || (p.server_url || '').replace(/^https?:\/\//, ''));
+    open.append(name, where);
+    open.addEventListener('click', async () => {
+      for (const b of list.querySelectorAll('button')) b.disabled = true;
+      where.textContent = 'Opening…';
+      const r = await window.pywebview.api.open_place(p.key).catch(() => ({ error: 'Something went wrong. Try again.' }));
+      if (!r || !r.error) return;
+      listPlaces(places);
+      // The same form as the first time, filled in: the address may have changed
+      if (p.mode === 'classroom') { el('address').value = p.address; el('code').value = p.code; show('join', r.error); }
+      else if (p.mode === 'server') { el('url').value = p.server_url; show('school', r.error); }
+      else show('places', r.error);
+    });
+    const forget = Object.assign(document.createElement('button'), { type: 'button', className: 'forget', textContent: 'Remove' });
+    forget.setAttribute('aria-label', 'Remove ' + p.name + ' from this list');
+    forget.addEventListener('click', async () => {
+      const r = await window.pywebview.api.forget_place(p.key).catch(() => ({ error: 'Something went wrong. Try again.' }));
+      if (r && r.error) return show('places', r.error);
+      const left = places.filter((x) => x !== p);
+      listPlaces(left);
+      if (!left.length) show('edition');
+    });
+    // The teacher's own computer is never lost from view: removing it here would look like deleting it
+    row.append(open, ...(p.mode === 'local' ? [] : [forget]));
+    return row;
+  }));
+  el('to-places').hidden = !places.length;
+}
+listPlaces(start.places);
 for (const b of document.querySelectorAll('[data-to]')) b.addEventListener('click', () => show(b.dataset.to));
 el('teacher').addEventListener('click', () => window.pywebview.api.choose_local());
 function onSubmit(view, call) {
@@ -149,8 +202,10 @@ show(start.view, start.error);
 </script></body></html>"""
 
 
-def choice(view: str = "edition", *, error: str = "", url: str = "", address: str = "", code: str = "") -> str:
-    """The first-start pages, opened at `view`: edition, person, join or school."""
-    start = json.dumps({"view": view, "error": error, "url": url, "address": address, "code": code})
+def choice(view: str = "edition", *, error: str = "", url: str = "", address: str = "", code: str = "",
+           places: Sequence[dict] = ()) -> str:
+    """The first-start pages, opened at `view`: places (used before), edition, person, join or school."""
+    start = json.dumps({"view": view, "error": error, "url": url, "address": address, "code": code,
+                        "places": list(places)})
     start = start.replace("<", "\\u003c").replace("\u2028", "\\u2028").replace("\u2029", "\\u2029")
     return _CHOICE.replace("__STYLE__", _STYLE).replace("__CLOSE__", _CLOSE).replace("__START__", start)

@@ -4,6 +4,13 @@ Students' own pages: their classes, assignments, coding and written work, and gr
     GET  /student/classes
     GET  /student/assignments
     GET  /student/grades
+    GET  /student/open-classes                                  classes to ask to join, and requests that wait
+    POST /student/open-classes/{id}/request                     ask to join
+    DELETE /student/open-classes/{id}/request                   take the request back
+    GET  /student/languages
+    GET  /student/playground                                    the code you left there
+    PUT  /student/playground                                    autosave
+    POST /student/playground/run                                any code with your own input
     GET  /student/assignments/{id}
     GET  /student/assignments/{id}/problems/{pid}               statement, samples, languages, drafts
     GET  /student/assignments/{id}/problems/{pid}/starter?language=
@@ -28,7 +35,8 @@ from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Upload
 from pydantic import BaseModel, Field
 
 from backend.app.errors import UserFacingError, public_error_message
-from backend.app.services import student_portal as S
+from backend.app.routers.coding import language_list
+from backend.app.services import join_requests, student_portal as S
 from backend.app.services.auth.accounts import User
 from backend.app.services.auth.deps import require_student
 from backend.app.services.coding import store as code_store, submissions
@@ -40,7 +48,7 @@ router = APIRouter(prefix="/student", tags=["Students"], dependencies=[Depends(r
 def handled(summary: str):
     try:
         yield
-    except (S.NotFound, code_store.NotFound):
+    except (S.NotFound, code_store.NotFound, join_requests.NotFound):
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Not found.")
     except submissions.RateLimited as e:
         raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, str(e), headers={"Retry-After": str(e.retry_after)})
@@ -68,6 +76,51 @@ def my_assignments(user: User = Depends(require_student)):
 def my_grades(user: User = Depends(require_student)):
     with handled("Loading your grades failed"):
         return S.my_grades(user)
+
+
+@router.get("/open-classes")
+def open_classes(user: User = Depends(require_student)):
+    with handled("Loading the classes failed"):
+        return join_requests.open_to(user)
+
+
+class JoinBody(BaseModel):
+    roll_no: str = Field("", max_length=60)
+
+
+@router.post("/open-classes/{class_id}/request", status_code=201)
+def ask_to_join(class_id: str, body: Optional[JoinBody] = None, user: User = Depends(require_student)):
+    with handled("Sending the request failed"):
+        return join_requests.ask(class_id, user, body.roll_no if body else "")
+
+
+@router.delete("/open-classes/{class_id}/request")
+def withdraw_request(class_id: str, user: User = Depends(require_student)):
+    with handled("Taking the request back failed"):
+        return join_requests.withdraw(class_id, user)
+
+
+class PlaygroundDraft(BaseModel):
+    language: Optional[str] = Field(None, max_length=40)
+    sources: Dict[str, str] = Field(default_factory=dict, max_length=60)
+    stdin: str = Field("", max_length=1_100_000)
+
+
+@router.get("/languages")
+def languages(user: User = Depends(require_student)):
+    return language_list()
+
+
+@router.get("/playground")
+def playground(user: User = Depends(require_student)):
+    with handled("Loading the playground failed"):
+        return S.playground(user)
+
+
+@router.put("/playground")
+def save_playground(body: PlaygroundDraft, user: User = Depends(require_student)):
+    with handled("Saving the playground failed"):
+        return S.save_playground(user, body.language or "", body.sources, body.stdin)
 
 
 @router.get("/assignments/{assignment_id}")
@@ -98,6 +151,12 @@ class CodeBody(BaseModel):
 def save_draft(assignment_id: str, problem_id: str, body: CodeBody, user: User = Depends(require_student)):
     with handled("Saving your code failed"):
         return S.save_draft(assignment_id, problem_id, user, body.language, body.source)
+
+
+@router.post("/playground/run", status_code=202)
+def playground_run(body: CodeBody, user: User = Depends(require_student)):
+    with handled("Running the code failed"):
+        return S.playground_run(user, body.language, body.source, body.stdin)
 
 
 @router.post("/assignments/{assignment_id}/problems/{problem_id}/run", status_code=202)

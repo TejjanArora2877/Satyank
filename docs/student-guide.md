@@ -10,22 +10,36 @@ You write and run your code in Satyank, submit it, and see how many tests it pas
      Type the **address** and **classroom code** from your teacher's screen. You need to be on
      the same network. The app remembers both.
    - **School** if your school has its own Satyank. Type the address your school gave you.
-2. Your teacher gives you a **username** and a **one-time code**, or a printed sign-in sheet.
+2. If your teacher hasn't given you a sign-in, choose **Ask to join a class**. Pick your class, type
+   your name, and choose a username and password. At a school you also need the **join code**
+   your teacher gives out. Your teacher approves the request; until then, signing in says that
+   it is waiting.
+3. Otherwise your teacher gives you a **username** and a **one-time code**, or a printed sign-in sheet.
    Choose **Use a code from your teacher**, enter your username and the code, then
    **Set your password**. The code works only once, and only for 14 days.
-3. Next time, open the app and sign in with your username and password. If your college has set it up, you can
+4. Next time, open the app and sign in with your username and password. If your college has set it up, you can
    use **Sign in with Google** or **Sign in with Microsoft** instead.
 
 Forgot your password? Ask your teacher for a new code.
 
 **"Can't reach your teacher's computer"** means your teacher isn't hosting yet or you are on
 another network. If your teacher's address has changed, type the new one; the code is the same.
-To join a different class, use **Join a different classroom** on the sign-in page.
+
+### Changing classroom
+
+**Switch classroom** (at a school, **Use another Satyank**), on the sign-in page and under **Your
+account**, lists the classrooms and
+schools you used before. Open one, **Remove** one, or **Add another**. You sign in again each time
+you switch.
 
 ## Your home page
 
-- **Assignments** lists your work: **To do**, **Coming up** and **Closed**, each with its due date.
+- **Home** shows what to do next, what is due soon, your latest grades and your classes. To join
+  another class, choose **Ask to join** beside it; your teacher approves the request.
+- **Assignments** lists all your work: **Open**, **Coming up** and **Closed**, each with its due date.
 - **Grades** shows your marks once your teacher lets you see them.
+- **Playground** runs any code with your own input. Nothing there is graded, and your code is kept
+  for next time. It is closed while you take a timed test.
 - **Your account** is where you change your password.
 
 ## Solving a coding problem

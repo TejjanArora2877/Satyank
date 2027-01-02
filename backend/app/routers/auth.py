@@ -22,6 +22,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from fastapi.responses import JSONResponse, RedirectResponse
 from pydantic import BaseModel, Field
 
+from backend.app.services import join_requests
 from backend.app.services.classroom import is_classroom
 from backend.app.config import settings
 from backend.app.errors import UserFacingError
@@ -95,6 +96,10 @@ def auth_state(request: Request, user: Optional[User] = Depends(optional_user)):
         # Organization sign-in needs the server's own address: not on the classroom network
         "providers": [] if classroom else oidc.public_list(),
         "listener": "classroom" if classroom else "main",
+        # Whether someone without an account can ask to join a class (services/join_requests.py)
+        "can_ask_to_join": join_requests.newcomers_can_ask() and (classroom or settings.SATYANK_MODE == "enterprise"),
+        # What the student's app calls this classroom in its list
+        "name": accounts.owner_name() if classroom else "",
     }
 
 

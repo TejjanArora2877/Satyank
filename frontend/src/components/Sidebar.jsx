@@ -1,8 +1,9 @@
-import React, { useLayoutEffect, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { BookCopy, ChartColumn, ClipboardList, Code2, FileCode2, PenLine, SquareTerminal, GraduationCap, ChevronRight, School, PanelLeftClose, PanelLeftOpen, Monitor, Moon, Sun, Users, CircleUser, CalendarCheck, Wifi } from 'lucide-react';
 import WindowControls, { useDesktopWindow } from './WindowControls';
 import { THEME_ORDER, useTheme } from '../theme';
 import { useAuth } from '../auth/AuthContext';
+import { classesApi } from '../teaching/classesApi';
 
 // Grouped in the order a teacher works: set up once, then grade and review.
 export const NAV_GROUPS = [
@@ -99,12 +100,27 @@ function useNavIndicator(navRef, activeSection) {
   return { box, ready };
 }
 
+// How many students wait to join a class: asked again every minute, and after a decision
+function useWaitingRequests() {
+  const [waiting, setWaiting] = useState(0);
+  useEffect(() => {
+    const c = new AbortController();
+    const load = () => { if (!document.hidden) classesApi.waiting(c.signal).then((r) => setWaiting(r.waiting)).catch(() => {}); };
+    load();
+    const timer = setInterval(load, 60000);
+    window.addEventListener('satyank:join-requests', load);
+    return () => { c.abort(); clearInterval(timer); window.removeEventListener('satyank:join-requests', load); };
+  }, []);
+  return waiting;
+}
+
 export default function Sidebar({ activeSection, onSelectSection, healthStatus, collapsed, user }) {
   const { mode } = useAuth();
   const hosts = mode === 'individual' && user?.manages_all;
   const groups = NAV_GROUPS.filter((g) => !g.adminOnly || (mode !== 'individual' && user?.role === 'admin'))
     .map((g) => ({ ...g, items: g.items.filter((i) => !i.hostOnly || hosts) }));
   const health = healthOf(healthStatus);
+  const waiting = useWaitingRequests();
   const navRef = useRef(null);
   const indicator = useNavIndicator(navRef, activeSection);
 
@@ -140,6 +156,9 @@ export default function Sidebar({ activeSection, onSelectSection, healthStatus, 
               >
                 <Icon size={18} aria-hidden="true" />
                 <span className="nav-label">{label}</span>
+                {id === 'classes' && waiting > 0 && (
+                  <span className="nav-count" title={`${waiting} waiting to join`}>{waiting}<span className="visually-hidden"> waiting to join</span></span>
+                )}
               </button>
             ))}
           </div>

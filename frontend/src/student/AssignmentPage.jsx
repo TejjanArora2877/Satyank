@@ -279,7 +279,7 @@ export default function AssignmentPage() {
   const timed = a.mode === 'timed';
   return (
     <div>
-      <Link to="/" className="back-link"><ChevronLeft size={15} aria-hidden="true" /> Assignments</Link>
+      <Link to="/assignments" className="back-link"><ChevronLeft size={15} aria-hidden="true" /> Assignments</Link>
       <PageHeader title={a.title} subtitle={`${a.class_name} · ${deadlineText(a)}`}
                   actions={<span className={`badge ${state.tone}`}>{state.label}</span>} />
       {a.score != null && (

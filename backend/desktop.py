@@ -138,18 +138,21 @@ class WindowApi:
 
     # ── Where Satyank runs ───────────────────────────────────────────────────
 
-    def _show_choice(self, view: str = "edition", **page) -> dict:
+    def _show_choice(self, view: str = "start", **page) -> dict:
         self._choice = None
         self._choosing.clear()
         self._local_page = True
-        self._window.load_html(desktop_pages.choice(view, **page))
+        known = desktop_client.places()
+        if view == "start":
+            view = "places" if known else "edition"
+        self._window.load_html(desktop_pages.choice(view, places=known, **page))
         self._choosing.wait()
         self._local_page = False
         return self._choice
 
-    def _chosen(self, choice: dict) -> None:
+    def _chosen(self, choice: dict, name: str = "") -> None:
         self._choice = choice
-        desktop_client.save(choice)
+        desktop_client.save(choice, name=name)
         self._choosing.set()
 
     def _ask_to_go_on(self, title: str, body: str, button: str) -> None:
@@ -189,11 +192,29 @@ class WindowApi:
             self._relay = desktop_classroom.Relay(address, code)
         except ValueError as e:
             return {"error": str(e)}
-        self._chosen({"mode": "classroom", "address": address, "code": code})
+        self._chosen({"mode": "classroom", "address": address, "code": code}, self._relay.name)
+        return {"ok": True}
+
+    def open_place(self, key: str) -> dict:
+        """One of the places used before, from the list."""
+        place = next((p for p in desktop_client.places() if p["key"] == key), None)
+        if not self._local_page or place is None:
+            return {"error": "Not available here."}
+        if place["mode"] == "classroom":
+            return self.join(place["address"], place["code"])
+        if place["mode"] == "server":
+            return self.connect(place["server_url"])
+        self.choose_local()
+        return {"ok": True}
+
+    def forget_place(self, key: str) -> dict:
+        if not self._local_page:
+            return {"error": "Not available here."}
+        desktop_client.forget(key)
         return {"ok": True}
 
     def change_server(self) -> dict:
-        """From the account or sign-in page: forget the choice. A window showing a classroom
+        """From the account or sign-in page: show the places used before, and ask. A window showing a classroom
         or a school asks again now; on a teacher's computer the backend is running, so the
         question comes at the next start."""
         desktop_client.reset()

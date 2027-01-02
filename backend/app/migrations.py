@@ -886,6 +886,49 @@ def _m0013_similarity(conn: sqlite3.Connection) -> None:
     conn.execute("CREATE INDEX idx_similarity_pairs_report ON code_similarity_pairs(report_id, position);")
 
 
+# ---------------------------------------------------------------------------
+# Migration 14: asking to join a class, and students' playground
+# ---------------------------------------------------------------------------
+
+def _m0014_join_requests(conn: sqlite3.Connection) -> None:
+    """Students ask to join a class and a teacher decides (services/join_requests.py). A
+    newcomer's account is made only when they are approved: until then the request holds
+    the username and the password's hash. Also the School's join code, and the code each
+    student left in the playground."""
+    conn.execute("ALTER TABLE classes ADD COLUMN accepts_requests INTEGER NOT NULL DEFAULT 1;")
+    conn.execute("""
+        CREATE TABLE class_join_requests (
+            id TEXT PRIMARY KEY,
+            class_id TEXT NOT NULL REFERENCES classes(id) ON DELETE CASCADE,
+            user_id TEXT REFERENCES users(id) ON DELETE CASCADE,
+            display_name TEXT NOT NULL,
+            roll_no TEXT NOT NULL DEFAULT '',
+            username TEXT NOT NULL COLLATE NOCASE,
+            password_hash TEXT,
+            ip TEXT NOT NULL DEFAULT '',
+            status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'approved', 'declined')),
+            created_at TEXT NOT NULL,
+            decided_at TEXT,
+            decided_by TEXT
+        );
+    """)
+    conn.execute("CREATE INDEX idx_join_requests_class ON class_join_requests(class_id, status);")
+    conn.execute("CREATE INDEX idx_join_requests_username ON class_join_requests(username, created_at);")
+    # One waiting request per student and class, and one newcomer per username
+    conn.execute("CREATE UNIQUE INDEX idx_join_requests_member ON class_join_requests(class_id, user_id) "
+                 "WHERE status = 'pending' AND user_id IS NOT NULL;")
+    conn.execute("CREATE UNIQUE INDEX idx_join_requests_newcomer ON class_join_requests(username) "
+                 "WHERE status = 'pending' AND user_id IS NULL;")
+    conn.execute("CREATE TABLE app_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at TEXT NOT NULL);")
+    conn.execute("""
+        CREATE TABLE playground_drafts (
+            user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+            draft TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+    """)
+
+
 MIGRATIONS: List[Migration] = [
     Migration(1, "baseline schema", _m0001_baseline),
     Migration(2, "BM25 index tables", _m0002_bm25_tables),
@@ -900,6 +943,7 @@ MIGRATIONS: List[Migration] = [
     Migration(11, "timed tests", _m0011_timed_tests),
     Migration(12, "desktop sign-in", _m0012_desktop_signin),
     Migration(13, "similarity", _m0013_similarity),
+    Migration(14, "join requests and playground drafts", _m0014_join_requests),
 ]
 
 

@@ -329,6 +329,8 @@ export function answer(method, url) {
     return { status: 200, body: { running: true, available: true, port: 8443, code: 'K7QM-3XWD', addresses: ['192.168.1.20', 'staffroom-pc.local'] } };
   }
   if (path === '/admin/users') return { status: 200, body: { users: PEOPLE, total: PEOPLE.length } };
+  if (path === '/admin/join-code') return { status: 200, body: { code: null } };
+  if (path === '/classes/requests') return { status: 200, body: { waiting: 0, school_code: null } };
   if (path === '/admin/audit') return { status: 200, body: { events: AUDIT } };
 
   if (path === '/health') return { status: 200, body: HEALTH };

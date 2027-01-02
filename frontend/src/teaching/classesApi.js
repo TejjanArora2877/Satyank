@@ -23,5 +23,8 @@ export const classesApi = {
   addTeacher: (id, username) => postJson(`${c(id)}/teachers`, { username }),
   updateMember: (id, uid, rollNo) => postJson(`${c(id)}/members/${encodeURIComponent(uid)}`, { roll_no: rollNo }, 'PATCH'),
   removeMember: (id, uid) => postJson(`${c(id)}/members/${encodeURIComponent(uid)}`, undefined, 'DELETE'),
+  waiting: (signal) => get('/classes/requests', signal),
+  requests: (id, signal) => get(`${c(id)}/requests`, signal),
+  decide: (id, rid, approve) => postJson(`${c(id)}/requests/${encodeURIComponent(rid)}/${approve ? 'approve' : 'decline'}`, {}),
   codes: (id, userIds) => postJson(`${c(id)}/codes`, { user_ids: userIds }),
 };

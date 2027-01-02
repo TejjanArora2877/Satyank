@@ -63,6 +63,12 @@ def is_active(att, at: Optional[datetime] = None) -> bool:
     return (at or A.now()) <= A.parse_time(att["ends_at"]) + timedelta(seconds=GRACE_SECONDS)
 
 
+def any_active(conn, user: User) -> bool:
+    """Whether the student is taking a timed test now."""
+    return any(is_active(att) for att in conn.execute(
+        "SELECT * FROM assignment_attempts WHERE user_id = ? AND finished_at IS NULL", (user.id,)))
+
+
 def describe(att, at: Optional[datetime] = None) -> Optional[Dict[str, Any]]:
     """What the student's page needs: times, and the server's clock to correct its own."""
     if att is None:

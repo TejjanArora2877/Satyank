@@ -17,17 +17,25 @@ function loadDraft() {
   }
 }
 
-// Try any code with your own input, in the same sandbox and limits students get
-export default function PlaygroundPage() {
-  const { languages, error: langError } = useLanguages();
-  const [draft] = useState(loadDraft);
+const keepHere = (draft) => localStorage.setItem(DRAFT_KEY, JSON.stringify(draft));
+
+// Try any code with your own input, in the same sandbox and limits students get. Teachers'
+// by default; students pass their own routes and keep the draft on the server.
+export default function PlaygroundPage({
+  title = 'Code playground',
+  subtitle = "Run any program with your own input, in the same sandbox and limits as students' code (5 s, 256 MB).",
+  initialDraft, onDraft = keepHere, runCode = codingApi.playgroundRun, fetchJudgment, fetchLanguages,
+}) {
+  const { languages, error: langError } = useLanguages(fetchLanguages);
+  const [draft] = useState(() => initialDraft || loadDraft());
+  const changed = useRef(false);
   const [language, setLanguage] = useState(draft.language || 'python');
   const [sources, setSources] = useState(draft.sources || {});
   const [stdin, setStdin] = useState(draft.stdin || '');
   const [resetKey, setResetKey] = useState(0);
   const [judgmentId, setJudgmentId] = useState(null);
   const [error, setError] = useState(null);
-  const { judgment, error: judgeError, pending } = useJudgment(judgmentId);
+  const { judgment, error: judgeError, pending } = useJudgment(judgmentId, fetchJudgment);
   const consoleRef = useRef(null);
 
   // SQL needs a problem's tables and web pages a browser: neither runs here
@@ -36,8 +44,10 @@ export default function PlaygroundPage() {
   const source = sources[language] ?? current?.template ?? '';
 
   useEffect(() => {
-    localStorage.setItem(DRAFT_KEY, JSON.stringify({ language, sources, stdin }));
-  }, [language, sources, stdin]);
+    // Not on the first render: nothing has changed yet
+    if (changed.current) onDraft({ language, sources, stdin });
+    changed.current = true;
+  }, [language, sources, stdin, onDraft]);
 
   // A language's template appears once the list has loaded
   useEffect(() => { setResetKey((k) => k + 1); }, [languages]);
@@ -46,7 +56,7 @@ export default function PlaygroundPage() {
     if (pending) return;
     setError(null);
     try {
-      const res = await codingApi.playgroundRun({ language, source, stdin });
+      const res = await runCode({ language, source, stdin });
       setJudgmentId(res.judgment_id);
       // When the console sits under the editor (narrow windows), bring it into view
       consoleRef.current?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
@@ -61,8 +71,8 @@ export default function PlaygroundPage() {
   return (
     <div>
       <PageHeader
-        title="Code playground"
-        subtitle="Run any program with your own input, in the same sandbox and limits as students' code (5 s, 256 MB)."
+        title={title}
+        subtitle={subtitle}
       />
       <div className="workspace">
         <section className="card workspace-editor">

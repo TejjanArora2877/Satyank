@@ -4,19 +4,23 @@ import AccountPage from '../account/AccountPage';
 import { BrandMark } from '../components/Sidebar';
 import WindowControls, { useDesktopWindow } from '../components/WindowControls';
 import { LoadingRow } from '../components/ui';
-import StudentHome, { GradesPage } from './StudentHome';
+import AssignmentsPage, { GradesPage } from './StudentHome';
+import StudentDashboard from './StudentDashboard';
 
 // The assignment and coding pages bring the editor, Markdown and maths: loaded when opened
 const AssignmentPage = lazy(() => import('./AssignmentPage'));
 const Workspace = lazy(() => import('./Workspace'));
+const StudentPlayground = lazy(() => import('./StudentPlayground'));
 
 const NAV = [
-  { to: '/', label: 'Assignments', match: (p) => p === '/' || p.startsWith('/a/') },
+  { to: '/', label: 'Home', match: (p) => p === '/' },
+  { to: '/assignments', label: 'Assignments', match: (p) => p === '/assignments' || p.startsWith('/a/') },
   { to: '/grades', label: 'Grades', match: (p) => p === '/grades' },
+  { to: '/playground', label: 'Playground', match: (p) => p === '/playground' },
   { to: '/account', label: 'Your account', match: (p) => p === '/account' },
 ];
 
-// What a student sees: their assignments, grades and account
+// What a student sees: their dashboard, assignments, grades, playground and account
 export default function StudentShell() {
   const desktopWindow = useDesktopWindow();
   const { pathname } = useLocation();
@@ -43,7 +47,9 @@ export default function StudentShell() {
         <main className={`main-content${solving ? ' main-wide' : ''}`}>
           <Suspense fallback={<LoadingRow>Loading…</LoadingRow>}>
             <Routes>
-              <Route path="/" element={<StudentHome />} />
+              <Route path="/" element={<StudentDashboard />} />
+              <Route path="/assignments" element={<AssignmentsPage />} />
+              <Route path="/playground" element={<StudentPlayground />} />
               <Route path="/a/:aid" element={<AssignmentPage />} />
               <Route path="/a/:aid/p/:pid" element={<Workspace />} />
               <Route path="/grades" element={<GradesPage />} />

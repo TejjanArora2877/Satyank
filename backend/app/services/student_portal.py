@@ -30,6 +30,9 @@ from backend.app.uploads import mb_to_bytes, save_upload_limited
 TEXT_PREVIEW = 64 * 1024
 MAX_DRAFT_BYTES = 256 * 1024
 MAX_PASTED_TEXT = 200_000
+MAX_PLAYGROUND_DRAFT = 1024 * 1024
+# Behind Run and Submit, so trying things out never slows someone's assignment or test
+PLAYGROUND_PRIORITY = 2
 # A hand-in still 'starting' after this long was interrupted: it no longer counts or blocks
 STARTING_STALE_MINUTES = 10
 WRITTEN_EXTENSIONS = (".pdf", ".docx", ".txt")
@@ -393,6 +396,8 @@ def judgment(judgment_id: str, user: User) -> Dict[str, Any]:
     with get_db() as conn:
         s = conn.execute("SELECT id, user_id, kind, assignment_id, problem_id, stdin FROM code_submissions WHERE id = ?",
                          (j["submission_id"],)).fetchone()
+        if s is not None and s["user_id"] == user.id and s["kind"] == "playground":
+            return j                        # their own code and input: nothing in it is hidden
         if s is None or s["user_id"] != user.id or not s["assignment_id"] or s["kind"] not in ("run", "submit"):
             raise NotFound(judgment_id)
         a = _load(conn, s["assignment_id"], user)
@@ -456,6 +461,43 @@ def student_view(j: Dict[str, Any], s: Dict[str, Any], a: Dict[str, Any], points
         out["score"] = out["max_score"] = None
         out["score_hidden"] = True
     return out
+
+
+# ─── Playground ──────────────────────────────────────────────────────────────
+
+def _require_no_test(user: User) -> None:
+    """Closed during a timed test: saved code would work as notes, and runs as a second editor."""
+    with get_db() as conn:
+        if T.any_active(conn, user):
+            raise UserFacingError("The playground is closed while you take a timed test. It opens again when you finish.")
+
+
+def playground(user: User) -> Dict[str, Any]:
+    """The code the student left there. Kept here because their app keeps nothing."""
+    _require_no_test(user)
+    with get_db() as conn:
+        row = conn.execute("SELECT draft FROM playground_drafts WHERE user_id = ?", (user.id,)).fetchone()
+    return json.loads(row["draft"]) if row else {"language": None, "sources": {}, "stdin": ""}
+
+
+def save_playground(user: User, language: str, sources: Dict[str, str], stdin: str) -> Dict[str, Any]:
+    _require_no_test(user)
+    known = registry.all_languages()
+    draft = json.dumps({"language": language if language in known else None,
+                        "sources": {k: v for k, v in sources.items() if k in known}, "stdin": stdin})
+    if len(draft.encode("utf-8")) > MAX_PLAYGROUND_DRAFT:
+        raise UserFacingError("This is too much code to keep in the playground (at most 1 MB).")
+    with get_db() as conn:
+        conn.execute("INSERT INTO playground_drafts (user_id, draft, updated_at) VALUES (?, ?, ?) "
+                     "ON CONFLICT (user_id) DO UPDATE SET draft = excluded.draft, updated_at = excluded.updated_at",
+                     (user.id, draft, A._iso(A.now())))
+    return {"saved": True}
+
+
+def playground_run(user: User, language: str, source: str, stdin: Optional[str]) -> Dict[str, str]:
+    _require_no_test(user)
+    return submissions.create("playground", user, language, source.encode("utf-8"), stdin=stdin or "",
+                              priority=PLAYGROUND_PRIORITY)
 
 
 # ─── Timed tests ─────────────────────────────────────────────────────────────

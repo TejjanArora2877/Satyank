@@ -1,9 +1,9 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Archive, FileUp, GraduationCap, KeyRound, Plus, School, Trash2, TriangleAlert, UserPlus, X } from 'lucide-react';
+import { Archive, Check, FileUp, GraduationCap, KeyRound, Plus, School, Trash2, TriangleAlert, UserPlus, X } from 'lucide-react';
 import { api, isAbortError } from '../api';
 import { useAuth } from '../auth/AuthContext';
 import ConfirmModal from '../components/ConfirmModal';
-import { Alert, EmptyState, LoadingRow, PageHeader, SearchInput, formatDateTime } from '../components/ui';
+import { Alert, EmptyState, LoadingRow, PageHeader, SearchInput, Switch, formatDateTime } from '../components/ui';
 import { classesApi } from './classesApi';
 import SignInSheet from './SignInSheet';
 
@@ -266,6 +266,69 @@ function Teachers({ cls, onChanged }) {
   );
 }
 
+// Students who ask to join (backend/app/services/join_requests.py)
+export const REQUESTS_CHANGED = 'satyank:join-requests';
+
+function JoinRequests({ cls, onChanged }) {
+  const { mode } = useAuth();
+  const [list, setList] = useState(null);
+  const [schoolCode, setSchoolCode] = useState(null);
+  const [busy, setBusy] = useState(null);
+  const [error, setError] = useState(null);
+
+  const load = useCallback((signal) => classesApi.requests(cls.id, signal).then((r) => setList(r.requests))
+    .catch((err) => { if (!isAbortError(err)) setError(err.message); }), [cls.id]);
+  useEffect(() => {
+    const c = new AbortController();
+    load(c.signal);
+    if (mode === 'enterprise') classesApi.waiting(c.signal).then((r) => setSchoolCode(r.school_code)).catch(() => {});
+    const timer = setInterval(() => { if (!document.hidden) load(c.signal); }, 20000);
+    return () => { c.abort(); clearInterval(timer); };
+  }, [load, mode]);
+
+  const act = async (key, fn) => {
+    setBusy(key);
+    setError(null);
+    try {
+      onChanged(await fn());
+      await load();
+      window.dispatchEvent(new Event(REQUESTS_CHANGED));
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setBusy(null);
+    }
+  };
+  const how = mode === 'individual' ? 'Students on your network can find this class and ask, with your classroom code.'
+    : schoolCode ? `Students ask with the school’s join code, ${schoolCode}.`
+      : 'Signed-in students can ask. For students without an account, an admin turns on a join code under People.';
+
+  return (
+    <section className="stack">
+      <h3 className="section-title">Requests to join{list?.length ? ` (${list.length})` : ''}</h3>
+      {error && <Alert tone="danger">{error}</Alert>}
+      {list?.length > 0 && (
+        <ul className="plain-list request-list">
+          {list.map((r) => (
+            <li key={r.id}>
+              <span className="record-text">
+                <span className="record-name">{r.display_name}{r.roll_no && <span className="muted"> · {r.roll_no}</span>}</span>
+                <span className="record-meta">{r.username} · {r.has_account ? 'has an account' : 'new account'} · asked {formatDateTime(r.created_at)}</span>
+              </span>
+              <button type="button" className="btn btn-ghost btn-sm" disabled={busy === r.id} aria-label={`Decline ${r.display_name}`}
+                      onClick={() => act(r.id, () => classesApi.decide(cls.id, r.id, false))}>Decline</button>
+              <button type="button" className="btn btn-primary btn-sm" disabled={busy === r.id} aria-label={`Approve ${r.display_name}`}
+                      onClick={() => act(r.id, () => classesApi.decide(cls.id, r.id, true))}><Check size={14} aria-hidden="true" /> Approve</button>
+            </li>
+          ))}
+        </ul>
+      )}
+      <Switch id="cls-requests" checked={cls.accepts_requests} disabled={busy === 'switch'} title="Accept requests" description={how}
+              onChange={(on) => act('switch', () => classesApi.update(cls.id, { accepts_requests: on }))} />
+    </section>
+  );
+}
+
 function ClassDetail({ id, onChanged, onDeleted }) {
   const { user } = useAuth();
   const [cls, setCls] = useState(null);
@@ -377,6 +440,8 @@ function ClassDetail({ id, onChanged, onDeleted }) {
         {error && <Alert tone="danger">{error}</Alert>}
         {notice && <Alert tone="success" action={<button type="button" className="btn btn-ghost btn-sm" onClick={() => setNotice(null)}>Done</button>}>{notice}</Alert>}
 
+        <JoinRequests cls={cls} onChanged={show} />
+
         <div className="section-bar">
           <h3 className="section-title">Students</h3>
           <div className="page-actions">
@@ -481,7 +546,11 @@ export default function ClassesPage() {
       setError(err.message);
     }
   }, [archived]);
-  useEffect(() => { refresh(); }, [refresh]);
+  useEffect(() => {
+    refresh();
+    window.addEventListener(REQUESTS_CHANGED, refresh);
+    return () => window.removeEventListener(REQUESTS_CHANGED, refresh);
+  }, [refresh]);
 
   const onChanged = useCallback((c) => {
     setList((l) => (l || []).map((x) => (x.id === c.id ? { ...x, name: c.name, section: c.section, students: c.students, archived: c.archived } : x)));
@@ -513,7 +582,7 @@ export default function ClassesPage() {
                   <span className="record-status idle"><GraduationCap size={17} aria-hidden="true" /></span>
                   <span className="record-text">
                     <span className="record-name">{c.name}</span>
-                    <span className="record-meta">{c.section ? `${c.section} · ` : ''}{c.students} {c.students === 1 ? 'student' : 'students'}{c.archived ? ' · archived' : ''}</span>
+                    <span className="record-meta">{c.section ? `${c.section} · ` : ''}{c.students} {c.students === 1 ? 'student' : 'students'}{c.requests > 0 ? ` · ${c.requests} waiting to join` : ''}{c.archived ? ' · archived' : ''}</span>
                   </span>
                 </button>
               </div>

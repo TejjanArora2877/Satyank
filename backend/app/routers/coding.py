@@ -56,6 +56,10 @@ def _save_upload(upload: UploadFile, max_mb: float, label: str) -> Path:
 
 @router.get("/languages")
 def list_languages() -> List[Dict[str, Any]]:
+    return language_list()
+
+
+def language_list() -> List[Dict[str, Any]]:
     out = []
     for lid, lang in registry.all_languages().items():
         out.append({"id": lid, "name": lang.name, "family": lang.family, "extensions": lang.extensions,

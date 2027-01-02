@@ -2,12 +2,11 @@ import React, { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { ClipboardList, Code2, FileText, GraduationCap } from 'lucide-react';
 import { isAbortError } from '../api';
-import { useAuth } from '../auth/AuthContext';
 import { Alert, EmptyState, LoadingRow, PageHeader } from '../components/ui';
 import { studentApi } from './studentApi';
 import { deadlineText, fmtPoints, plural, stateOf } from './studentShared';
 
-function AssignmentRow({ a }) {
+export function AssignmentRow({ a }) {
   const state = stateOf(a);
   const progress = a.kind === 'coding' && a.parts
     ? `${a.handed_in} of ${plural(a.parts, 'problem', 'problems')} handed in`
@@ -39,8 +38,8 @@ function Group({ title, items }) {
   );
 }
 
-export default function StudentHome() {
-  const { user } = useAuth();
+// Every assignment, by what can be done with it now
+export default function AssignmentsPage() {
   const [list, setList] = useState(null);
   const [classes, setClasses] = useState(null);
   const [error, setError] = useState(null);
@@ -55,11 +54,11 @@ export default function StudentHome() {
   const open = (list || []).filter((a) => a.status === 'published' && a.window === 'open');
   const upcoming = (list || []).filter((a) => a.status === 'published' && a.window === 'upcoming');
   const closed = (list || []).filter((a) => a.status === 'archived' || a.window === 'closed').reverse();
-  const subtitle = classes?.length ? classes.map((c) => c.name).join(' · ') : 'Your assignments and grades.';
+  const subtitle = classes?.length ? classes.map((c) => c.name).join(' · ') : 'Work your teachers have set.';
 
   return (
     <div>
-      <PageHeader title={`Hello, ${user.display_name}`} subtitle={subtitle} />
+      <PageHeader title="Assignments" subtitle={subtitle} />
       {error && <Alert tone="danger">{error}</Alert>}
       {!list ? <section className="card"><LoadingRow>Loading your assignments…</LoadingRow></section> : (
         classes.length === 0 ? (
@@ -74,7 +73,7 @@ export default function StudentHome() {
           </section>
         ) : (
           <>
-            <Group title="To do" items={open} />
+            <Group title="Open" items={open} />
             <Group title="Coming up" items={upcoming} />
             <Group title="Closed" items={closed} />
           </>

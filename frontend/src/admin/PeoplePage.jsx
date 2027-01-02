@@ -24,6 +24,11 @@ const EVENT_LABELS = {
   code_redeemed: 'Code used',
   code_failed: 'Code refused',
   signed_out_by_admin: 'Signed out by an admin',
+  join_requested: 'Asked to join a class',
+  join_approved: 'Request to join approved',
+  join_declined: 'Request to join declined',
+  join_code_changed: 'Join code made',
+  join_code_removed: 'Join code turned off',
   oidc_linked: 'Organization account linked',
   oidc_unknown: 'Organization sign-in refused (no account)',
   oidc_student_created: 'Student account made at sign-in',
@@ -176,6 +181,40 @@ function AddPerson({ onCreated }) {
   );
 }
 
+// Lets students without an account ask to join a class; its teacher approves them
+function JoinCode() {
+  const [code, setCode] = useState(undefined);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState(null);
+  useEffect(() => { api.getJoinCode().then((r) => setCode(r.code)).catch((err) => setError(err.message)); }, []);
+  const act = async (fn) => {
+    setBusy(true);
+    setError(null);
+    try {
+      setCode((await fn()).code);
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <section className="card">
+      <CardHeader title="Join code" description="Students without an account use it to ask to join a class. Nobody gets in until the class’s teacher approves." />
+      {error && <Alert tone="danger">{error}</Alert>}
+      {code ? (
+        <div className="join-code">
+          <span className="mono join-code-value">{code}</span>
+          <button type="button" className="btn btn-secondary btn-sm" disabled={busy} onClick={() => act(api.newJoinCode)}>Replace with a new code</button>
+          <button type="button" className="btn btn-ghost btn-sm" disabled={busy} onClick={() => act(api.removeJoinCode)}>Turn off</button>
+        </div>
+      ) : code === null && (
+        <button type="button" className="btn btn-secondary" disabled={busy} onClick={() => act(api.newJoinCode)}>Turn on and make a code</button>
+      )}
+    </section>
+  );
+}
+
 export default function PeoplePage() {
   const { user: me } = useAuth();
   const [role, setRole] = useState('');
@@ -315,6 +354,8 @@ export default function PeoplePage() {
           </div>
         )}
       </section>
+
+      <JoinCode />
 
       <SignInSetup />
 

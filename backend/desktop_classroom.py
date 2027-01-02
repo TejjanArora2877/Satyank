@@ -17,7 +17,7 @@ import socket
 import ssl
 import threading
 import time
-from typing import Optional
+from typing import Optional, Tuple
 from urllib.parse import urlsplit
 
 import httpx
@@ -35,7 +35,7 @@ UNREACHABLE = ("Can't reach your teacher's computer. Check that you're on the sa
 # Headers about one connection only (RFC 9110), plus the ones the relay sets itself
 _HOP = {b"connection", b"keep-alive", b"proxy-authenticate", b"proxy-authorization", b"proxy-connection", b"te",
         b"trailer", b"transfer-encoding", b"upgrade"}
-_NOT_SENT = _HOP | {b"host", b"origin", b"referer"}
+_NOT_SENT = _HOP | {b"host", b"origin", b"referer", classroom_code.HEADER.encode()}
 _NOT_RETURNED = _HOP | {b"strict-transport-security", b"location", b"set-cookie"}
 _SECURE = re.compile(rb";\s*secure(?=;|$)", re.I)
 
@@ -87,9 +87,10 @@ def _is_school(host: str, port: int) -> bool:
         return False
 
 
-def verify(address: str, code: str) -> ssl.SSLContext:
+def verify(address: str, code: str) -> Tuple[ssl.SSLContext, str]:
     """Checks that the computer at `address` is the one the code belongs to and that it is
-    hosting a class. Returns the context to talk to it with; ValueError says why not."""
+    hosting a class. Returns the context to talk to it with, and the teacher's name;
+    ValueError says why not."""
     host, port = _split(address)
     try:
         # Not trusted yet: read it, compare its key with the code, then accept only this one
@@ -111,7 +112,7 @@ def verify(address: str, code: str) -> ssl.SSLContext:
         state = None
     if not isinstance(state, dict) or state.get("listener") != "classroom":
         raise ValueError("That computer isn't hosting a Satyank classroom.")
-    return context
+    return context, str(state.get("name") or "")[:80]
 
 
 class Relay:
@@ -119,7 +120,7 @@ class Relay:
 
     def __init__(self, address: str, code: str):
         self.address, self.code = address, code
-        self._context = verify(address, code)
+        self._context, self.name = verify(address, code)
         self._client: Optional[httpx.AsyncClient] = None
         self._renewing: Optional[asyncio.Lock] = None
         self._server: Optional[uvicorn.Server] = None
@@ -170,7 +171,7 @@ class Relay:
             self._renewing = asyncio.Lock()
         async with self._renewing:
             if self._client is failed:
-                self._context = await asyncio.to_thread(verify, self.address, self.code)
+                self._context, _ = await asyncio.to_thread(verify, self.address, self.code)
                 self._client = self._new_client()
 
     async def __call__(self, scope, receive, send):
@@ -189,6 +190,8 @@ class Relay:
             self._client = self._new_client()
         sent = [(k, v) for k, v in headers if k not in _NOT_SENT]
         sent.append((b"host", self.address.encode()))
+        if scope["path"] == "/api/join" or scope["path"].startswith("/api/join/"):
+            sent.append((classroom_code.HEADER.encode(), self.code.encode()))
         if b"origin" in first:
             sent.append((b"origin", f"https://{self.address}".encode()))
         has_body = first.get(b"content-length", b"0") != b"0" or b"transfer-encoding" in first

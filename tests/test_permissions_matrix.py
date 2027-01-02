@@ -20,6 +20,8 @@ OPEN = {
     "/auth/oidc/{provider}/start", "/auth/oidc/{provider}/callback",
     # The desktop app claiming a browser sign-in: needs the single-use code and the secret
     "/auth/desktop/claim",
+    # Someone without an account asking to join a class: needs the join code
+    "/join", "/join/classes",
 }
 # Open to any signed-in user (students included)
 ANY_USER = {"/auth/me", "/auth/password"}
