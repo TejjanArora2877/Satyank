@@ -1,0 +1,48 @@
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
+import { api, SIGNED_OUT_EVENT } from '../api';
+
+// Who is signed in, the mode (individual or enterprise), and whether first-time setup is
+// open. Loaded once, again after signing in or out, and whenever a request finds the
+// session gone.
+const AuthContext = createContext(null);
+
+export function AuthProvider({ children }) {
+  const [state, setState] = useState({ loading: true, user: null, mode: 'individual', needsSetup: false, providers: [], error: null });
+
+  const refresh = useCallback(async () => {
+    try {
+      const s = await api.getAuthState();
+      setState({ loading: false, user: s.user, mode: s.mode, needsSetup: s.needs_setup, providers: s.providers || [], listener: s.listener || 'main', error: null });
+      return s.user;
+    } catch (err) {
+      setState((prev) => ({ ...prev, loading: false, error: err.message || 'Satyank is not reachable.' }));
+      return null;
+    }
+  }, []);
+
+  const signedIn = useCallback((user) => setState((prev) => ({ ...prev, user, needsSetup: false })), []);
+
+  const signOut = useCallback(async () => {
+    try {
+      await api.signOut();
+    } finally {
+      await refresh();
+    }
+  }, [refresh]);
+
+  useEffect(() => {
+    refresh();
+    const onSignedOut = () => refresh();
+    window.addEventListener(SIGNED_OUT_EVENT, onSignedOut);
+    return () => window.removeEventListener(SIGNED_OUT_EVENT, onSignedOut);
+  }, [refresh]);
+
+  const value = useMemo(() => ({ ...state, refresh, signedIn, signOut }), [state, refresh, signedIn, signOut]);
+  return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
+}
+
+export function useAuth() {
+  return useContext(AuthContext);
+}
+
+export const ROLE_LABELS = { admin: 'Admin', teacher: 'Teacher', student: 'Student' };

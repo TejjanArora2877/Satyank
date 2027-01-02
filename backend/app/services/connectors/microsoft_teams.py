@@ -15,6 +15,7 @@ from backend.app.services.connectors.base import (
     BaseConnector,
     ExternalFile,
     ExternalSubmission,
+    RosterEntry,
     SkipFile,
 )
 
@@ -110,6 +111,21 @@ class MicrosoftTeamsConnector(BaseConnector):
 
     def get_assignment(self, class_id: str, assignment_id: str) -> ExternalAssignment:
         return self._to_assignment(self.get_json(f"{GRAPH}/education/classes/{class_id}/assignments/{assignment_id}"))
+
+    def list_roster(self, class_id: str) -> List[RosterEntry]:
+        members = self._pages(f"{GRAPH}/education/classes/{class_id}/members",
+                              {"$select": "id,displayName,mail,userPrincipalName,primaryRole"})
+        teachers = {t.get("id") for t in self._pages(f"{GRAPH}/education/classes/{class_id}/teachers",
+                                                      {"$select": "id"})}
+        out = []
+        for m in members:
+            if not m.get("id") or not m.get("displayName") or m["id"] in teachers:
+                continue
+            if m.get("primaryRole") and m["primaryRole"] != "student":
+                continue
+            email = m.get("mail") or (m.get("userPrincipalName") if "@" in (m.get("userPrincipalName") or "") else None)
+            out.append(RosterEntry(m["id"], m["displayName"], email or None))
+        return out
 
     def _student_names(self, class_id: str) -> Dict[str, str]:
         members = self._pages(f"{GRAPH}/education/classes/{class_id}/members")

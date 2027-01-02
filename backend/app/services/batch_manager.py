@@ -151,7 +151,8 @@ class BatchManager:
         feedback_mode: Optional[str] = None,
         source: Optional[str] = None,
         external_assignment: Optional[Dict[str, Any]] = None,
-        external_refs: Optional[List[Dict[str, Any]]] = None
+        external_refs: Optional[List[Dict[str, Any]]] = None,
+        owner_id: Optional[str] = None
     ) -> BatchJobResponse:
         """
         Stores the job with one pending item per file and queues it for the worker.
@@ -167,10 +168,11 @@ class BatchManager:
             conn.execute("""
                 INSERT INTO batch_jobs (
                     batch_id, assessment_id, assessment_title, feedback_mode, temp_dir, status, created_at,
-                    source, external_assignment
-                ) VALUES (?, ?, ?, ?, ?, 'processing', ?, ?, ?)
+                    source, external_assignment, owner_id
+                ) VALUES (?, ?, ?, ?, ?, 'processing', ?, ?, ?, ?)
             """, (batch_id, assessment.id, assessment.title, feedback_mode, temp_dir, now_iso,
-                  source, json.dumps(external_assignment) if external_assignment is not None else None))
+                  source, json.dumps(external_assignment) if external_assignment is not None else None,
+                  owner_id))
             conn.executemany("""
                 INSERT INTO batch_items (batch_id, seq, filename, file_path, status, external_ref)
                 VALUES (?, ?, ?, ?, 'pending', ?)
@@ -278,11 +280,15 @@ class BatchManager:
             return cls._job_from_row(conn, job)
 
     @classmethod
-    def list_batches(cls, limit: int = 20) -> List[BatchJobResponse]:
-        """Most recent batches first, without per-file results."""
+    def list_batches(cls, limit: int = 20, owner_filter: Tuple[str, list] = ("1=1", [])) -> List[BatchJobResponse]:
+        """Most recent batches first, without per-file results (`owner_filter`: a condition
+        from auth.deps.owner_filter). A student's own upload to an assignment is a batch of
+        one file, listed with the assignment instead."""
+        where, params = owner_filter
         with get_db() as conn:
             jobs = conn.execute(
-                "SELECT * FROM batch_jobs ORDER BY created_at DESC LIMIT ?", (limit,)
+                f"SELECT * FROM batch_jobs WHERE {where} AND COALESCE(source, '') != 'student' "
+                "ORDER BY created_at DESC LIMIT ?", (*params, limit)
             ).fetchall()
             return [cls._job_from_row(conn, j, include_results=False) for j in jobs]
 
@@ -343,7 +349,8 @@ class BatchManager:
                 return
 
             for item in pending:
-                cls._grade_file(batch_id, item["seq"], assessment, item["filename"], item["file_path"], feedback_mode)
+                cls._grade_file(batch_id, item["seq"], assessment, item["filename"], item["file_path"], feedback_mode,
+                                owner_id=job["owner_id"])
 
             cls._finish_job(batch_id, "completed")
             logger.info(f"Batch {batch_id} completed.")
@@ -362,7 +369,8 @@ class BatchManager:
         assessment: AssessmentResponse,
         filename: str,
         file_path: str,
-        feedback_mode: Optional[str]
+        feedback_mode: Optional[str],
+        owner_id: Optional[str] = None
     ) -> BatchItemResult:
         """
         Grades one batch file and records its outcome on the batch item. A graded file's
@@ -370,7 +378,7 @@ class BatchManager:
         can never leave a saved record behind a still-pending item that would be graded
         (and saved) again on resume.
         """
-        result = cls._grade_and_record(batch_id, seq, assessment, filename, file_path, feedback_mode)
+        result = cls._grade_and_record(batch_id, seq, assessment, filename, file_path, feedback_mode, owner_id)
         if result.status != "completed":
             cls._finish_item(batch_id, seq, result)
         return result
@@ -383,7 +391,8 @@ class BatchManager:
         assessment: AssessmentResponse,
         filename: str,
         file_path: str,
-        feedback_mode: Optional[str]
+        feedback_mode: Optional[str],
+        owner_id: Optional[str] = None
     ) -> BatchItemResult:
         """The file's result; a 'completed' one has already been recorded with its grading record."""
         t_file_start = time.perf_counter()
@@ -439,7 +448,8 @@ class BatchManager:
             # Persist record for auditability; a failed save marks this file as failed below
             t_persist0 = time.perf_counter()
             with get_db() as conn:
-                save_grading_record(grading_response, student_text, sub_type="file", sub_filename=filename, conn=conn)
+                save_grading_record(grading_response, student_text, sub_type="file", sub_filename=filename,
+                                    conn=conn, owner_id=owner_id)
                 persist_ms = (time.perf_counter() - t_persist0) * 1000
                 result = cls._completed_result(grading_response, filename, t_file_start, ext_ms, persist_ms)
                 cls._finish_item(batch_id, seq, result, conn=conn)
@@ -479,7 +489,8 @@ class BatchManager:
             stage_durations=stage_durations,
             extraction_ms=round(ext_ms, 2),
             persistence_ms=round(persist_ms, 2),
-            question_results=getattr(grading_response, "question_results", None)
+            question_results=getattr(grading_response, "question_results", None),
+            record_id=grading_response.id
         )
 
     @classmethod

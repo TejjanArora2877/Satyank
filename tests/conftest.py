@@ -15,6 +15,9 @@ settings.UPLOADS_DIR = TEST_DATA_DIR / "uploads"
 for p in [settings.SQLITE_DB_PATH.parent, settings.CHROMA_PERSIST_DIR, settings.BM25_PERSIST_DIR, settings.UPLOADS_DIR]:
     p.mkdir(parents=True, exist_ok=True)
 
+# TestClient sends Host: testserver
+settings.ALLOWED_HOSTS = [*settings.ALLOWED_HOSTS, "testserver"]
+
 from backend.app.database import get_db, init_db
 from backend.app.services.vector_store import VectorStore
 from backend.app.services.bm25_index import BM25Service
@@ -190,6 +193,12 @@ def clean_database():
         conn.execute("DELETE FROM bm25_postings")
         conn.execute("DELETE FROM bm25_docs")
         conn.execute("DELETE FROM bm25_terms")
+        for table in ("code_similarity_pairs", "code_similarity_reports",
+                      "attempt_events", "assignment_attempts", "assignment_adjustments", "written_submissions",
+                      "code_drafts"):
+            conn.execute(f"DELETE FROM {table}")
+        conn.execute("DELETE FROM code_submissions WHERE assignment_id IS NOT NULL")
+        conn.execute("DELETE FROM assignments")
         conn.execute("DELETE FROM batch_items")
         conn.execute("DELETE FROM batch_jobs")
         conn.execute("DELETE FROM connector_accounts")
@@ -200,9 +209,58 @@ def clean_database():
         conn.execute("DELETE FROM assessments")
         conn.execute("DELETE FROM document_chunks")
         conn.execute("DELETE FROM documents")
+        for table in ("code_adjustments", "code_batch_items", "code_test_results", "code_judgments", "code_jobs",
+                      "code_submissions", "code_batches", "code_assessment_problems", "code_assessments",
+                      "code_solutions", "code_tests", "code_test_groups", "code_problems"):
+            conn.execute(f"DELETE FROM {table}")
+        conn.execute("DELETE FROM class_members")
+        conn.execute("DELETE FROM classes")
+        conn.execute("DELETE FROM oidc_states")
+        conn.execute("DELETE FROM desktop_handoffs")
+        conn.execute("DELETE FROM auth_audit")
+        conn.execute("DELETE FROM users")  # cascades to sessions, identities and codes
     _clear_vector_store()
     _clear_bm25()
     HybridRetriever.clear_cache()
+
+
+# ---------------------------------------------------------------------------
+# Sign-in: every request is made by a signed-in admin, so tests written before accounts
+# existed run unchanged. Tests marked @pytest.mark.real_auth get the real checks.
+# ---------------------------------------------------------------------------
+
+TEST_ADMIN = None
+
+
+@pytest.fixture(autouse=True)
+def no_judge_workers(monkeypatch):
+    """API tests queue code jobs but never judge them in the background (tests/coding runs
+    the judge with a real sandbox)."""
+    from backend.app.services.coding import queue
+
+    monkeypatch.setattr(queue.service, "start", lambda: None)
+    monkeypatch.setattr(queue.service, "wake", lambda: None)
+
+
+@pytest.fixture(autouse=True)
+def signed_in_admin(request):
+    global TEST_ADMIN
+    from backend.app.main import app
+    from backend.app.services.auth import deps
+    from backend.app.services.auth.accounts import User, ip_throttle
+
+    ip_throttle.clear()
+    if request.node.get_closest_marker("real_auth"):
+        yield None
+        return
+    TEST_ADMIN = User(id="test-admin", username="test-admin", display_name="Test admin", email=None,
+                      role="admin", is_owner=True, disabled=False, has_password=True,
+                      created_at="2026-01-01T00:00:00+00:00", last_login_at=None)
+    for dep in (deps.optional_user, deps.require_user, deps.require_staff, deps.require_admin):
+        app.dependency_overrides[dep] = lambda: TEST_ADMIN
+    yield TEST_ADMIN
+    for dep in (deps.optional_user, deps.require_user, deps.require_staff, deps.require_admin):
+        app.dependency_overrides.pop(dep, None)
 
 
 @pytest.fixture(autouse=True)

@@ -346,12 +346,560 @@ def _m0005_school_connections(conn: sqlite3.Connection):
     conn.execute("CREATE INDEX idx_batch_jobs_source ON batch_jobs(source);")
 
 
+# ---------------------------------------------------------------------------
+# Migration 6: accounts (teachers, admins and students), sessions, one-time codes
+# ---------------------------------------------------------------------------
+
+def _m0006_accounts(conn: sqlite3.Connection):
+    conn.execute("""
+        CREATE TABLE users (
+            id TEXT PRIMARY KEY,
+            username TEXT NOT NULL UNIQUE COLLATE NOCASE,
+            display_name TEXT NOT NULL,
+            email TEXT COLLATE NOCASE,
+            role TEXT NOT NULL CHECK (role IN ('admin', 'teacher', 'student')),
+            password_hash TEXT,
+            is_owner INTEGER NOT NULL DEFAULT 0,
+            disabled INTEGER NOT NULL DEFAULT 0,
+            failed_logins INTEGER NOT NULL DEFAULT 0,
+            locked_until TEXT,
+            password_changed_at TEXT,
+            last_login_at TEXT,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+    """)
+    conn.execute("CREATE UNIQUE INDEX idx_users_email ON users(email) WHERE email IS NOT NULL;")
+    conn.execute("CREATE INDEX idx_users_role ON users(role);")
+    # Google / Microsoft accounts linked to a user (organization sign-in)
+    conn.execute("""
+        CREATE TABLE user_identities (
+            provider TEXT NOT NULL,
+            subject TEXT NOT NULL,
+            user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            email TEXT,
+            created_at TEXT NOT NULL,
+            PRIMARY KEY (provider, subject)
+        );
+    """)
+    # id is the SHA-256 of the session token: the token itself is only in the cookie
+    conn.execute("""
+        CREATE TABLE sessions (
+            id TEXT PRIMARY KEY,
+            user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            kind TEXT NOT NULL DEFAULT 'browser',
+            created_at TEXT NOT NULL,
+            last_seen_at TEXT NOT NULL,
+            expires_at TEXT NOT NULL,
+            ip TEXT,
+            user_agent TEXT
+        );
+    """)
+    conn.execute("CREATE INDEX idx_sessions_user ON sessions(user_id);")
+    # Single-use secrets, stored as SHA-256: set-password codes for roster accounts and
+    # sign-in links for the desktop app and `manage signin-link`
+    conn.execute("""
+        CREATE TABLE account_codes (
+            id TEXT PRIMARY KEY,
+            user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            purpose TEXT NOT NULL CHECK (purpose IN ('set_password', 'signin_link')),
+            code_hash TEXT NOT NULL UNIQUE,
+            created_by TEXT,
+            created_at TEXT NOT NULL,
+            expires_at TEXT NOT NULL,
+            used_at TEXT
+        );
+    """)
+    conn.execute("CREATE INDEX idx_account_codes_user ON account_codes(user_id);")
+    conn.execute("""
+        CREATE TABLE auth_audit (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            at TEXT NOT NULL,
+            event TEXT NOT NULL,
+            user_id TEXT,
+            username TEXT,
+            actor_id TEXT,
+            ip TEXT,
+            detail TEXT
+        );
+    """)
+    conn.execute("CREATE INDEX idx_auth_audit_at ON auth_audit(at);")
+
+
+# ---------------------------------------------------------------------------
+# Migration 7: who owns each document, assessment, grading record and batch
+# ---------------------------------------------------------------------------
+
+def _m0007_ownership(conn: sqlite3.Connection):
+    # NULL: made before accounts existed, visible to every teacher. Not a foreign key, so
+    # records keep their owner's id even if that account is ever removed.
+    for table in ("documents", "assessments", "grading_records", "batch_jobs"):
+        conn.execute(f"ALTER TABLE {table} ADD COLUMN owner_id TEXT;")
+        conn.execute(f"CREATE INDEX idx_{table}_owner ON {table}(owner_id);")
+
+
+# ---------------------------------------------------------------------------
+# Migration 8: the Code module (problems, tests, judging, code assessments)
+# ---------------------------------------------------------------------------
+
+def _m0008_coding(conn: sqlite3.Connection):
+    # Problem statements, settings and the list of tests. The test files themselves live
+    # under CODE_WORK_DIR/problems/<problem id>/tests/, named by the test's id.
+    conn.execute("""
+        CREATE TABLE code_problems (
+            id TEXT PRIMARY KEY,
+            owner_id TEXT,
+            title TEXT NOT NULL,
+            statement TEXT NOT NULL DEFAULT '',
+            difficulty TEXT NOT NULL DEFAULT '',
+            tags TEXT NOT NULL DEFAULT '[]',
+            kind TEXT NOT NULL DEFAULT 'stdio',
+            time_limit_ms INTEGER NOT NULL,
+            memory_mb INTEGER NOT NULL,
+            output_limit_mb REAL NOT NULL,
+            input_file TEXT,
+            output_file TEXT,
+            checker TEXT NOT NULL,
+            validator TEXT,
+            languages TEXT NOT NULL DEFAULT '[]',
+            time_factors TEXT NOT NULL DEFAULT '{}',
+            starter TEXT NOT NULL DEFAULT '{}',
+            signature TEXT,
+            version INTEGER NOT NULL DEFAULT 1,
+            status TEXT NOT NULL DEFAULT 'draft',
+            validation TEXT,
+            validated_version INTEGER,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+    """)
+    conn.execute("CREATE INDEX idx_code_problems_owner ON code_problems(owner_id);")
+    conn.execute("""
+        CREATE TABLE code_test_groups (
+            id TEXT PRIMARY KEY,
+            problem_id TEXT NOT NULL REFERENCES code_problems(id) ON DELETE CASCADE,
+            name TEXT NOT NULL,
+            position INTEGER NOT NULL,
+            points REAL NOT NULL,
+            scoring TEXT NOT NULL DEFAULT 'proportional',
+            is_sample INTEGER NOT NULL DEFAULT 0,
+            UNIQUE (problem_id, name)
+        );
+    """)
+    conn.execute("""
+        CREATE TABLE code_tests (
+            id TEXT PRIMARY KEY,
+            problem_id TEXT NOT NULL REFERENCES code_problems(id) ON DELETE CASCADE,
+            group_id TEXT NOT NULL REFERENCES code_test_groups(id) ON DELETE CASCADE,
+            position INTEGER NOT NULL,
+            name TEXT NOT NULL,
+            input_size INTEGER NOT NULL,
+            input_sha256 TEXT NOT NULL,
+            answer_size INTEGER,
+            answer_sha256 TEXT,
+            created_at TEXT NOT NULL,
+            UNIQUE (problem_id, name)
+        );
+    """)
+    conn.execute("CREATE INDEX idx_code_tests_problem ON code_tests(problem_id, position);")
+    conn.execute("""
+        CREATE TABLE code_solutions (
+            id TEXT PRIMARY KEY,
+            problem_id TEXT NOT NULL REFERENCES code_problems(id) ON DELETE CASCADE,
+            name TEXT NOT NULL,
+            language TEXT NOT NULL,
+            source TEXT NOT NULL,
+            expected TEXT NOT NULL,
+            is_main INTEGER NOT NULL DEFAULT 0,
+            created_at TEXT NOT NULL
+        );
+    """)
+    conn.execute("""
+        CREATE TABLE code_assessments (
+            id TEXT PRIMARY KEY,
+            owner_id TEXT,
+            title TEXT NOT NULL,
+            description TEXT NOT NULL DEFAULT '',
+            score_rule TEXT NOT NULL DEFAULT 'best',
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+    """)
+    conn.execute("CREATE INDEX idx_code_assessments_owner ON code_assessments(owner_id);")
+    conn.execute("""
+        CREATE TABLE code_assessment_problems (
+            assessment_id TEXT NOT NULL REFERENCES code_assessments(id) ON DELETE CASCADE,
+            problem_id TEXT NOT NULL REFERENCES code_problems(id),
+            key TEXT NOT NULL,
+            position INTEGER NOT NULL,
+            points REAL NOT NULL,
+            PRIMARY KEY (assessment_id, problem_id),
+            UNIQUE (assessment_id, key)
+        );
+    """)
+    conn.execute("""
+        CREATE TABLE code_batches (
+            id TEXT PRIMARY KEY,
+            owner_id TEXT,
+            assessment_id TEXT NOT NULL REFERENCES code_assessments(id) ON DELETE CASCADE,
+            source TEXT NOT NULL DEFAULT 'upload',
+            external_assignment TEXT,
+            grades_sent_at TEXT,
+            created_at TEXT NOT NULL
+        );
+    """)
+    conn.execute("""
+        CREATE TABLE code_submissions (
+            id TEXT PRIMARY KEY,
+            owner_id TEXT,
+            user_id TEXT,
+            kind TEXT NOT NULL,
+            problem_id TEXT REFERENCES code_problems(id) ON DELETE CASCADE,
+            assessment_id TEXT REFERENCES code_assessments(id) ON DELETE CASCADE,
+            batch_id TEXT REFERENCES code_batches(id) ON DELETE SET NULL,
+            student_key TEXT,
+            student_name TEXT,
+            language TEXT NOT NULL,
+            source TEXT NOT NULL,
+            source_sha256 TEXT NOT NULL,
+            filename TEXT,
+            stdin TEXT,
+            created_at TEXT NOT NULL
+        );
+    """)
+    conn.execute("CREATE INDEX idx_code_submissions_assessment ON code_submissions(assessment_id, student_key);")
+    conn.execute("CREATE INDEX idx_code_submissions_problem ON code_submissions(problem_id, kind);")
+    conn.execute("CREATE INDEX idx_code_submissions_batch ON code_submissions(batch_id);")
+    conn.execute("CREATE INDEX idx_code_submissions_owner ON code_submissions(owner_id, kind, created_at);")
+    conn.execute("""
+        CREATE TABLE code_judgments (
+            id TEXT PRIMARY KEY,
+            submission_id TEXT NOT NULL REFERENCES code_submissions(id) ON DELETE CASCADE,
+            is_current INTEGER NOT NULL DEFAULT 0,
+            reason TEXT NOT NULL DEFAULT 'submit',
+            status TEXT NOT NULL DEFAULT 'queued',
+            verdict TEXT,
+            score REAL,
+            max_score REAL,
+            compile_output TEXT,
+            message TEXT,
+            problem_version INTEGER,
+            tests_sha256 TEXT,
+            provenance TEXT,
+            created_at TEXT NOT NULL,
+            finished_at TEXT
+        );
+    """)
+    conn.execute("CREATE INDEX idx_code_judgments_submission ON code_judgments(submission_id, is_current);")
+    conn.execute("""
+        CREATE TABLE code_test_results (
+            judgment_id TEXT NOT NULL REFERENCES code_judgments(id) ON DELETE CASCADE,
+            position INTEGER NOT NULL,
+            test_id TEXT,
+            name TEXT NOT NULL,
+            group_name TEXT NOT NULL,
+            is_sample INTEGER NOT NULL DEFAULT 0,
+            verdict TEXT NOT NULL,
+            score REAL NOT NULL DEFAULT 0,
+            cpu_ms INTEGER, wall_ms INTEGER, memory_kb INTEGER, exit_code INTEGER,
+            message TEXT, stdout TEXT, stderr TEXT, runs INTEGER,
+            PRIMARY KEY (judgment_id, position)
+        );
+    """)
+    # The judge's work queue: judging, validating a problem, generating its answers
+    conn.execute("""
+        CREATE TABLE code_jobs (
+            id TEXT PRIMARY KEY,
+            kind TEXT NOT NULL,
+            ref_id TEXT NOT NULL,
+            priority INTEGER NOT NULL,
+            status TEXT NOT NULL DEFAULT 'queued',
+            attempts INTEGER NOT NULL DEFAULT 0,
+            owner_id TEXT,
+            worker INTEGER,
+            error TEXT,
+            created_at TEXT NOT NULL,
+            started_at TEXT,
+            finished_at TEXT
+        );
+    """)
+    conn.execute("CREATE INDEX idx_code_jobs_queue ON code_jobs(status, priority, created_at);")
+    conn.execute("CREATE INDEX idx_code_jobs_ref ON code_jobs(ref_id);")
+    conn.execute("""
+        CREATE TABLE code_batch_items (
+            id TEXT PRIMARY KEY,
+            batch_id TEXT NOT NULL REFERENCES code_batches(id) ON DELETE CASCADE,
+            position INTEGER NOT NULL,
+            filename TEXT NOT NULL,
+            student_key TEXT,
+            student_name TEXT,
+            problem_id TEXT,
+            language TEXT,
+            submission_id TEXT REFERENCES code_submissions(id) ON DELETE SET NULL,
+            status TEXT NOT NULL,
+            message TEXT,
+            source TEXT,
+            external_ref TEXT
+        );
+    """)
+    conn.execute("CREATE INDEX idx_code_batch_items_batch ON code_batch_items(batch_id, position);")
+    conn.execute("""
+        CREATE TABLE code_adjustments (
+            id TEXT PRIMARY KEY,
+            assessment_id TEXT NOT NULL REFERENCES code_assessments(id) ON DELETE CASCADE,
+            student_key TEXT NOT NULL,
+            problem_id TEXT NOT NULL,
+            delta REAL NOT NULL,
+            reason TEXT NOT NULL,
+            actor_id TEXT,
+            created_at TEXT NOT NULL
+        );
+    """)
+    conn.execute("CREATE INDEX idx_code_adjustments_cell ON code_adjustments(assessment_id, student_key, problem_id);")
+    # Start-up CPU time of an empty program per language, toolchain and computer
+    conn.execute("""
+        CREATE TABLE code_calibrations (
+            key TEXT PRIMARY KEY,
+            startup_cpu_ms INTEGER NOT NULL,
+            startup_memory_kb INTEGER NOT NULL,
+            samples TEXT NOT NULL,
+            measured_at TEXT NOT NULL
+        );
+    """)
+
+
+def _m0009_classes(conn: sqlite3.Connection) -> None:
+    """Classes and their members (M4), and pending organization sign-ins."""
+    conn.execute("""
+        CREATE TABLE classes (
+            id TEXT PRIMARY KEY,
+            owner_id TEXT REFERENCES users(id) ON DELETE SET NULL,
+            name TEXT NOT NULL,
+            section TEXT NOT NULL DEFAULT '',
+            description TEXT NOT NULL DEFAULT '',
+            provider TEXT,
+            external_id TEXT,
+            external_name TEXT,
+            archived INTEGER NOT NULL DEFAULT 0,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+    """)
+    conn.execute("CREATE INDEX idx_classes_owner ON classes(owner_id);")
+    conn.execute("""
+        CREATE TABLE class_members (
+            class_id TEXT NOT NULL REFERENCES classes(id) ON DELETE CASCADE,
+            user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            role TEXT NOT NULL CHECK (role IN ('teacher', 'student')),
+            roll_no TEXT NOT NULL DEFAULT '',
+            external_id TEXT,
+            added_by TEXT,
+            added_at TEXT NOT NULL,
+            PRIMARY KEY (class_id, user_id)
+        );
+    """)
+    conn.execute("CREATE INDEX idx_class_members_user ON class_members(user_id);")
+    conn.execute("""
+        CREATE TABLE oidc_states (
+            state_hash TEXT PRIMARY KEY,
+            provider TEXT NOT NULL,
+            verifier TEXT NOT NULL,
+            nonce TEXT NOT NULL,
+            next TEXT NOT NULL DEFAULT '/',
+            created_at TEXT NOT NULL
+        );
+    """)
+
+
+def _m0010_assignments(conn: sqlite3.Connection) -> None:
+    """Assignments for a class (M5): coding work in Satyank's editor, or written work
+    uploaded by students and graded by the written engine; drafts, written submissions
+    and grade adjustments."""
+    conn.execute("""
+        CREATE TABLE assignments (
+            id TEXT PRIMARY KEY,
+            class_id TEXT NOT NULL REFERENCES classes(id) ON DELETE CASCADE,
+            owner_id TEXT REFERENCES users(id) ON DELETE SET NULL,
+            title TEXT NOT NULL,
+            instructions TEXT NOT NULL DEFAULT '',
+            kind TEXT NOT NULL CHECK (kind IN ('coding', 'written')),
+            mode TEXT NOT NULL DEFAULT 'homework',
+            code_assessment_id TEXT REFERENCES code_assessments(id) ON DELETE SET NULL,
+            written_assessment_id TEXT REFERENCES assessments(id) ON DELETE SET NULL,
+            opens_at TEXT,
+            due_at TEXT,
+            closes_at TEXT,
+            late_penalty_pct REAL NOT NULL DEFAULT 0,
+            late_penalty_cap_pct REAL NOT NULL DEFAULT 100,
+            max_submissions INTEGER NOT NULL DEFAULT 0,
+            score_rule TEXT NOT NULL DEFAULT 'best',
+            feedback_policy TEXT NOT NULL DEFAULT 'counts',
+            release_policy TEXT NOT NULL DEFAULT 'immediate',
+            released_at TEXT,
+            languages TEXT,
+            status TEXT NOT NULL DEFAULT 'draft',
+            published_at TEXT,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+    """)
+    conn.execute("CREATE INDEX idx_assignments_class ON assignments(class_id, status);")
+    conn.execute("ALTER TABLE code_submissions ADD COLUMN assignment_id TEXT "
+                 "REFERENCES assignments(id) ON DELETE CASCADE;")
+    conn.execute("CREATE INDEX idx_code_submissions_assignment ON code_submissions(assignment_id, user_id, problem_id);")
+    conn.execute("""
+        CREATE TABLE code_drafts (
+            assignment_id TEXT NOT NULL REFERENCES assignments(id) ON DELETE CASCADE,
+            user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            problem_id TEXT NOT NULL,
+            language TEXT NOT NULL,
+            source TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            PRIMARY KEY (assignment_id, user_id, problem_id, language)
+        );
+    """)
+    conn.execute("""
+        CREATE TABLE written_submissions (
+            id TEXT PRIMARY KEY,
+            assignment_id TEXT NOT NULL REFERENCES assignments(id) ON DELETE CASCADE,
+            user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            filename TEXT NOT NULL,
+            batch_id TEXT,
+            status TEXT NOT NULL,
+            record_id TEXT,
+            total_score REAL,
+            max_score REAL,
+            message TEXT,
+            submitted_at TEXT NOT NULL,
+            graded_at TEXT
+        );
+    """)
+    conn.execute("CREATE INDEX idx_written_submissions_student ON written_submissions(assignment_id, user_id);")
+    conn.execute("""
+        CREATE TABLE assignment_adjustments (
+            id TEXT PRIMARY KEY,
+            assignment_id TEXT NOT NULL REFERENCES assignments(id) ON DELETE CASCADE,
+            user_id TEXT NOT NULL,
+            problem_id TEXT NOT NULL DEFAULT '',
+            delta REAL NOT NULL,
+            reason TEXT NOT NULL,
+            actor_id TEXT,
+            created_at TEXT NOT NULL
+        );
+    """)
+    conn.execute("CREATE INDEX idx_assignment_adjustments ON assignment_adjustments(assignment_id, user_id);")
+
+
+def _m0011_timed_tests(conn: sqlite3.Connection) -> None:
+    """Timed tests (M6): each student's attempt with its own clock, the activity it logged,
+    and submissions made for a student when the time ran out."""
+    for column in ("duration_minutes INTEGER", "block_paste INTEGER NOT NULL DEFAULT 0",
+                   "require_fullscreen INTEGER NOT NULL DEFAULT 0", "log_activity INTEGER NOT NULL DEFAULT 1"):
+        conn.execute(f"ALTER TABLE assignments ADD COLUMN {column};")
+    conn.execute("ALTER TABLE code_submissions ADD COLUMN auto_submitted INTEGER NOT NULL DEFAULT 0;")
+    conn.execute("""
+        CREATE TABLE assignment_attempts (
+            id TEXT PRIMARY KEY,
+            assignment_id TEXT NOT NULL REFERENCES assignments(id) ON DELETE CASCADE,
+            user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            started_at TEXT NOT NULL,
+            ends_at TEXT NOT NULL,
+            extra_minutes INTEGER NOT NULL DEFAULT 0,
+            finished_at TEXT,
+            finish_reason TEXT,
+            last_seen_at TEXT,
+            UNIQUE (assignment_id, user_id)
+        );
+    """)
+    conn.execute("CREATE INDEX idx_attempts_open ON assignment_attempts(finished_at, ends_at);")
+    conn.execute("""
+        CREATE TABLE attempt_events (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            attempt_id TEXT NOT NULL REFERENCES assignment_attempts(id) ON DELETE CASCADE,
+            at TEXT NOT NULL,
+            kind TEXT NOT NULL,
+            problem_id TEXT,
+            detail TEXT
+        );
+    """)
+    conn.execute("CREATE INDEX idx_attempt_events ON attempt_events(attempt_id, at);")
+
+
+def _m0012_desktop_signin(conn: sqlite3.Connection) -> None:
+    """Organization sign-in for the desktop app (M7): the system browser signs in, then hands
+    the session back to the app through its loopback address (RFC 8252)."""
+    conn.execute("ALTER TABLE oidc_states ADD COLUMN handoff_hash TEXT;")
+    conn.execute("ALTER TABLE oidc_states ADD COLUMN handoff_port INTEGER;")
+    conn.execute("""
+        CREATE TABLE desktop_handoffs (
+            code_hash TEXT PRIMARY KEY,
+            handoff_hash TEXT NOT NULL,
+            user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            created_at TEXT NOT NULL
+        );
+    """)
+
+
+
+# ---------------------------------------------------------------------------
+# Migration 13: similarity reports (M8)
+# ---------------------------------------------------------------------------
+
+def _m0013_similarity(conn: sqlite3.Connection) -> None:
+    """Similarity checks of code handed in for one problem of an assignment or of a code
+    assessment: the report, with its settings so it can be explained and repeated, and the
+    pairs it flags for a teacher to review. Flags never change marks."""
+    conn.execute("""
+        CREATE TABLE code_similarity_reports (
+            id TEXT PRIMARY KEY,
+            assignment_id TEXT REFERENCES assignments(id) ON DELETE CASCADE,
+            assessment_id TEXT REFERENCES code_assessments(id) ON DELETE CASCADE,
+            problem_id TEXT NOT NULL,
+            created_by TEXT,
+            created_at TEXT NOT NULL,
+            settings TEXT NOT NULL,
+            summary TEXT NOT NULL,
+            excluded TEXT NOT NULL DEFAULT '[]',
+            CHECK ((assignment_id IS NULL) <> (assessment_id IS NULL))
+        );
+    """)
+    conn.execute("CREATE INDEX idx_similarity_reports_assignment ON code_similarity_reports(assignment_id, problem_id, created_at);")
+    conn.execute("CREATE INDEX idx_similarity_reports_assessment ON code_similarity_reports(assessment_id, problem_id, created_at);")
+    conn.execute("""
+        CREATE TABLE code_similarity_pairs (
+            id TEXT PRIMARY KEY,
+            report_id TEXT NOT NULL REFERENCES code_similarity_reports(id) ON DELETE CASCADE,
+            position INTEGER NOT NULL,
+            a_submission TEXT NOT NULL REFERENCES code_submissions(id) ON DELETE CASCADE,
+            b_submission TEXT NOT NULL REFERENCES code_submissions(id) ON DELETE CASCADE,
+            score REAL NOT NULL,
+            jaccard REAL NOT NULL,
+            containment_a REAL NOT NULL,
+            containment_b REAL NOT NULL,
+            shared INTEGER NOT NULL,
+            review TEXT NOT NULL DEFAULT 'open' CHECK (review IN ('open', 'cleared', 'concern')),
+            note TEXT NOT NULL DEFAULT '',
+            reviewed_by TEXT,
+            reviewed_at TEXT
+        );
+    """)
+    conn.execute("CREATE INDEX idx_similarity_pairs_report ON code_similarity_pairs(report_id, position);")
+
+
 MIGRATIONS: List[Migration] = [
     Migration(1, "baseline schema", _m0001_baseline),
     Migration(2, "BM25 index tables", _m0002_bm25_tables),
     Migration(3, "document extraction version", _m0003_extraction_version),
     Migration(4, "criterion answer_type", _m0004_criterion_answer_type),
     Migration(5, "school connections", _m0005_school_connections),
+    Migration(6, "accounts", _m0006_accounts),
+    Migration(7, "ownership", _m0007_ownership),
+    Migration(8, "code module", _m0008_coding),
+    Migration(9, "classes and organization sign-in", _m0009_classes),
+    Migration(10, "assignments", _m0010_assignments),
+    Migration(11, "timed tests", _m0011_timed_tests),
+    Migration(12, "desktop sign-in", _m0012_desktop_signin),
+    Migration(13, "similarity", _m0013_similarity),
 ]
 
 

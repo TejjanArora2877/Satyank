@@ -293,10 +293,40 @@ const CONNECTORS = [
   },
 ];
 
+// Signed in as the owner of an Individual installation (an admin), as the desktop app is
+const OWNER = {
+  id: 'u-owner', username: 'mehta', display_name: 'Ms Mehta', email: null, role: 'admin', is_owner: true,
+  disabled: false, has_password: false, created_at: '2026-09-01T08:00:00+00:00',
+  last_login_at: '2026-11-18T08:55:00+00:00',
+};
+const PEOPLE = [
+  OWNER,
+  {
+    id: 'u-t1', username: 'r.iyer', display_name: 'Rahul Iyer', email: 'r.iyer@school.example', role: 'teacher',
+    is_owner: false, disabled: false, has_password: true, created_at: '2026-09-02T08:00:00+00:00',
+    last_login_at: '2026-11-17T14:10:00+00:00',
+  },
+  {
+    id: 'u-s1', username: '10b-07', display_name: 'Asha Rao', email: null, role: 'student', is_owner: false,
+    disabled: false, has_password: false, created_at: '2026-11-18T08:58:00+00:00', last_login_at: null,
+  },
+];
+const AUDIT = [
+  { id: 3, at: '2026-11-18T08:58:00+00:00', event: 'code_issued', username: '10b-07', ip: null, detail: '' },
+  { id: 2, at: '2026-11-18T08:58:00+00:00', event: 'user_created', username: '10b-07', ip: null, detail: 'role=student' },
+  { id: 1, at: '2026-11-18T08:55:00+00:00', event: 'signin', username: 'mehta', ip: '127.0.0.1', detail: 'sign-in link' },
+];
+
 export function answer(method, url) {
   const { pathname, searchParams } = new URL(url);
   const path = pathname.replace(/^.*?\/api/, '').replace(/\/+$/, '') || '/';
   if (method !== 'GET') return { status: 200, body: {} };
+
+  if (path === '/auth/state') {
+    return { status: 200, body: { mode: 'individual', user: OWNER, needs_setup: false, no_accounts: false, providers: [] } };
+  }
+  if (path === '/admin/users') return { status: 200, body: { users: PEOPLE, total: PEOPLE.length } };
+  if (path === '/admin/audit') return { status: 200, body: { events: AUDIT } };
 
   if (path === '/health') return { status: 200, body: HEALTH };
   if (path === '/documents') return { status: 200, body: { documents: DOCS, total: DOCS.length } };

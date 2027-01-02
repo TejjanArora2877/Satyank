@@ -1,0 +1,535 @@
+{
+  "_comment": "Pinned language runtimes for the code judge. Installed with `python -m backend.manage runtimes install`; every archive is checked against its sha256 before it is unpacked. Platforms: windows|linux|macos - x64|arm64, or 'any'. On Linux and macOS C and C++ use the system compiler (gcc, or Apple clang), which the judge checks and records. A runtime with several 'parts' is merged from several archives; 'system' says how one is found on an OS that provides it (checked and recorded like the system C compiler); 'unavailable' says why one isn't offered on an OS.",
+  "version": 1,
+  "runtimes": {
+    "gcc": {
+      "title": "GCC (WinLibs, UCRT)",
+      "version": "16.2.0",
+      "platforms": {
+        "windows-x64": {
+          "file": "winlibs-x86_64-posix-seh-gcc-16.2.0-mingw-w64ucrt-14.0.0-r3.zip",
+          "url": "https://github.com/brechtsanders/winlibs_mingw/releases/download/16.2.0posix-23.1.3-14.0.0-ucrt-r3/winlibs-x86_64-posix-seh-gcc-16.2.0-mingw-w64ucrt-14.0.0-r3.zip",
+          "sha256": "3c69305081e4a647144339a936244fcf7d3d9e558319e1ad7be2cd2886d4b6a1",
+          "size": 276414382
+        }
+      }
+    },
+    "jdk": {
+      "title": "Java (Eclipse Temurin JDK 21)",
+      "version": "21.0.13.1+2",
+      "platforms": {
+        "windows-x64": {
+          "file": "OpenJDK21U-jdk_x64_windows_hotspot_21.0.13.1_2.zip",
+          "url": "https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.13.1%2B2/OpenJDK21U-jdk_x64_windows_hotspot_21.0.13.1_2.zip",
+          "sha256": "bbebea1469996b276683c9299c227b294f85c847039c82633218186a4ad4fbf2",
+          "size": 205447663
+        },
+        "windows-arm64": {
+          "version": "21.0.12.1+1",
+          "file": "OpenJDK21U-jdk_aarch64_windows_hotspot_21.0.12.1_1.zip",
+          "url": "https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.12.1%2B1/OpenJDK21U-jdk_aarch64_windows_hotspot_21.0.12.1_1.zip",
+          "sha256": "ccf2e51f527d542a70ba5794a600d3aac04b4e967950e227834c7566cb1bec7b",
+          "size": 192680862
+        },
+        "linux-x64": {
+          "file": "OpenJDK21U-jdk_x64_linux_hotspot_21.0.13.1_2.tar.gz",
+          "url": "https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.13.1%2B2/OpenJDK21U-jdk_x64_linux_hotspot_21.0.13.1_2.tar.gz",
+          "sha256": "bb8a93f9ae6e7a693b2b721e85dbeff26ae1a77447985a8d7afcdd9c7cf6222e",
+          "size": 207869899
+        },
+        "linux-arm64": {
+          "file": "OpenJDK21U-jdk_aarch64_linux_hotspot_21.0.13.1_2.tar.gz",
+          "url": "https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.13.1%2B2/OpenJDK21U-jdk_aarch64_linux_hotspot_21.0.13.1_2.tar.gz",
+          "sha256": "8c72816a6b308842d5ed1f13e5826b69c567da4784f7238d7e800efa71fe54b1",
+          "size": 206031041
+        },
+        "macos-x64": {
+          "file": "OpenJDK21U-jdk_x64_mac_hotspot_21.0.13.1_2.tar.gz",
+          "url": "https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.13.1%2B2/OpenJDK21U-jdk_x64_mac_hotspot_21.0.13.1_2.tar.gz",
+          "sha256": "1b5eff1741bb83d32e2e19aade71452bb42e40f047c01d3e178d438304c9a26d",
+          "size": 193986883,
+          "home": "Contents/Home"
+        },
+        "macos-arm64": {
+          "file": "OpenJDK21U-jdk_aarch64_mac_hotspot_21.0.13.1_2.tar.gz",
+          "url": "https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.13.1%2B2/OpenJDK21U-jdk_aarch64_mac_hotspot_21.0.13.1_2.tar.gz",
+          "sha256": "48067f2b7c958ed104a9d8a5749be7d25220b0a356b4d2d1bcfaab3e16ad0b14",
+          "size": 199772678,
+          "home": "Contents/Home"
+        }
+      }
+    },
+    "python": {
+      "title": "Python 3.13 (python-build-standalone)",
+      "version": "3.13.18",
+      "platforms": {
+        "windows-x64": {
+          "file": "cpython-3.13.18+20261215-x86_64-pc-windows-msvc-install_only_stripped.tar.gz",
+          "url": "https://github.com/astral-sh/python-build-standalone/releases/download/20261215/cpython-3.13.18%2B20261215-x86_64-pc-windows-msvc-install_only_stripped.tar.gz",
+          "sha256": "8eeb270d51cc9cd544cb6c314719f170b251859b61016ec7915494d016ef5932",
+          "size": 22419587
+        },
+        "windows-arm64": {
+          "file": "cpython-3.13.18+20261215-aarch64-pc-windows-msvc-install_only_stripped.tar.gz",
+          "url": "https://github.com/astral-sh/python-build-standalone/releases/download/20261215/cpython-3.13.18%2B20261215-aarch64-pc-windows-msvc-install_only_stripped.tar.gz",
+          "sha256": "5c4f730b340221d5513ca9f6490d85e987b7ea295287534bd03a5b4712e0b6db",
+          "size": 21409127
+        },
+        "linux-x64": {
+          "file": "cpython-3.13.18+20261215-x86_64-unknown-linux-gnu-install_only_stripped.tar.gz",
+          "url": "https://github.com/astral-sh/python-build-standalone/releases/download/20261215/cpython-3.13.18%2B20261215-x86_64-unknown-linux-gnu-install_only_stripped.tar.gz",
+          "sha256": "ff74eb4cbfedf13968cb04545b4626bbcd1c05bf976f7dbaa625cb5143ef44b7",
+          "size": 31647691
+        },
+        "linux-arm64": {
+          "file": "cpython-3.13.18+20261215-aarch64-unknown-linux-gnu-install_only_stripped.tar.gz",
+          "url": "https://github.com/astral-sh/python-build-standalone/releases/download/20261215/cpython-3.13.18%2B20261215-aarch64-unknown-linux-gnu-install_only_stripped.tar.gz",
+          "sha256": "6ba18019c976442543df14609e3c8d32943a85dff417900cea3fc9290a61748d",
+          "size": 27388148
+        },
+        "macos-x64": {
+          "file": "cpython-3.13.18+20261215-x86_64-apple-darwin-install_only_stripped.tar.gz",
+          "url": "https://github.com/astral-sh/python-build-standalone/releases/download/20261215/cpython-3.13.18%2B20261215-x86_64-apple-darwin-install_only_stripped.tar.gz",
+          "sha256": "f42a1c210e73a27dcbecb5bafc0ef6733b5d9f2606c73fc714ecef3e3428cfc0",
+          "size": 22515558
+        },
+        "macos-arm64": {
+          "file": "cpython-3.13.18+20261215-aarch64-apple-darwin-install_only_stripped.tar.gz",
+          "url": "https://github.com/astral-sh/python-build-standalone/releases/download/20261215/cpython-3.13.18%2B20261215-aarch64-apple-darwin-install_only_stripped.tar.gz",
+          "sha256": "d48c41b0e03bb060c3a87e18b00e4b1947671fb0286fa6c9066e1637f40c82c8",
+          "size": 22986874
+        }
+      }
+    },
+    "node": {
+      "title": "Node.js 22 LTS",
+      "version": "22.24.0",
+      "platforms": {
+        "windows-x64": {
+          "file": "node-v22.24.0-win-x64.zip",
+          "url": "https://nodejs.org/dist/v22.24.0/node-v22.24.0-win-x64.zip",
+          "sha256": "4263b6f719b291ceec663d4416100e745429f3981e76eb97d362409e635e3366"
+        },
+        "windows-arm64": {
+          "file": "node-v22.24.0-win-arm64.zip",
+          "url": "https://nodejs.org/dist/v22.24.0/node-v22.24.0-win-arm64.zip",
+          "sha256": "05f458a6f16a9f035b1ee8e007416892b081fc3e3ce89f8f60feba99a8efae61"
+        },
+        "linux-x64": {
+          "file": "node-v22.24.0-linux-x64.tar.xz",
+          "url": "https://nodejs.org/dist/v22.24.0/node-v22.24.0-linux-x64.tar.xz",
+          "sha256": "d97f6cf3dcda8aac8401ffc168b0e6b6debb387a10816752e40e4bc88de33fa2"
+        },
+        "linux-arm64": {
+          "file": "node-v22.24.0-linux-arm64.tar.xz",
+          "url": "https://nodejs.org/dist/v22.24.0/node-v22.24.0-linux-arm64.tar.xz",
+          "sha256": "2c80687029b236cb3db838be270e061391b6cee0bf32ac9aa303a3f15c405152"
+        },
+        "macos-x64": {
+          "file": "node-v22.24.0-darwin-x64.tar.gz",
+          "url": "https://nodejs.org/dist/v22.24.0/node-v22.24.0-darwin-x64.tar.gz",
+          "sha256": "c31d8e8e0312aa534472f9bbc08745cc00df11ec32038a29a52c34a486478741"
+        },
+        "macos-arm64": {
+          "file": "node-v22.24.0-darwin-arm64.tar.gz",
+          "url": "https://nodejs.org/dist/v22.24.0/node-v22.24.0-darwin-arm64.tar.gz",
+          "sha256": "3c50870c74752340f1413be9b5005f1b1d71dbbe8e1a890a9425568614a75b5b"
+        }
+      }
+    },
+    "typescript": {
+      "title": "TypeScript compiler",
+      "version": "5.9.3",
+      "requires": [
+        "node"
+      ],
+      "platforms": {
+        "any": {
+          "file": "typescript-5.9.3.tgz",
+          "url": "https://registry.npmjs.org/typescript/-/typescript-5.9.3.tgz",
+          "sha256": "10e108c9cf7d5f2879053dff18515fb405abf2ccef63eaaf017d9c571687a1d3",
+          "size": 4377468
+        }
+      }
+    },
+    "go": {
+      "title": "Go",
+      "version": "1.27.5",
+      "setup": "go",
+      "platforms": {
+        "linux-arm64": {
+          "file": "go1.27.5.linux-arm64.tar.gz",
+          "url": "https://go.dev/dl/go1.27.5.linux-arm64.tar.gz",
+          "sha256": "6646f0fca41f88090aef3ebbfc2b93a80b33c329f16f8a140302809eea0ebbdb",
+          "size": 67208130
+        },
+        "linux-x64": {
+          "file": "go1.27.5.linux-amd64.tar.gz",
+          "url": "https://go.dev/dl/go1.27.5.linux-amd64.tar.gz",
+          "sha256": "174b28eaedab04ef98bf14ee72d24122d14f66fcde618c76028b61d9f88fff91",
+          "size": 70771336
+        },
+        "macos-arm64": {
+          "file": "go1.27.5.darwin-arm64.tar.gz",
+          "url": "https://go.dev/dl/go1.27.5.darwin-arm64.tar.gz",
+          "sha256": "fc3e42ad253316ca380b8c79650e5949a2070035240bcba14020400eef19d2b0",
+          "size": 68324942
+        },
+        "macos-x64": {
+          "file": "go1.27.5.darwin-amd64.tar.gz",
+          "url": "https://go.dev/dl/go1.27.5.darwin-amd64.tar.gz",
+          "sha256": "830cfc7aa9cac957f03908131bee2a0e0e5d5b22f1596e2b5dcdd8740e1ee597",
+          "size": 71849432
+        },
+        "windows-arm64": {
+          "file": "go1.27.5.windows-arm64.zip",
+          "url": "https://go.dev/dl/go1.27.5.windows-arm64.zip",
+          "sha256": "b7e41817ec8dac63a69df507c489b0ea4d958e7fd14fd16e2cf3656b14abf2ef",
+          "size": 75269911
+        },
+        "windows-x64": {
+          "file": "go1.27.5.windows-amd64.zip",
+          "url": "https://go.dev/dl/go1.27.5.windows-amd64.zip",
+          "sha256": "d32fac0b088b92c35df5c230fd5e8a71f3b68c5196c5c53dd349cbcb989e1847",
+          "size": 79174232
+        }
+      }
+    },
+    "rust": {
+      "title": "Rust (rustc)",
+      "version": "1.101.0",
+      "platforms": {
+        "windows-x64": {
+          "parts": [
+            {
+              "file": "rustc-1.101.0-x86_64-pc-windows-gnu.tar.xz",
+              "url": "https://static.rust-lang.org/dist/2026-12-24/rustc-1.101.0-x86_64-pc-windows-gnu.tar.xz",
+              "sha256": "c6014908d7ac053a3255c2dc84b2e5ca610f025e2e2fde61ee355d207847a790",
+              "subdirs": [
+                "rustc"
+              ]
+            },
+            {
+              "file": "rust-std-1.101.0-x86_64-pc-windows-gnu.tar.xz",
+              "url": "https://static.rust-lang.org/dist/2026-12-24/rust-std-1.101.0-x86_64-pc-windows-gnu.tar.xz",
+              "sha256": "5ea6ae34ad54afa4a0c1a754777b1158672b4dba4e6f903f50c8e4d4616b306d",
+              "subdirs": [
+                "rust-std-x86_64-pc-windows-gnu"
+              ]
+            },
+            {
+              "file": "rust-mingw-1.101.0-x86_64-pc-windows-gnu.tar.xz",
+              "url": "https://static.rust-lang.org/dist/2026-12-24/rust-mingw-1.101.0-x86_64-pc-windows-gnu.tar.xz",
+              "sha256": "e7c3d3faa0fe5a80b1b8014e9b27ec1a91af83793c10e0320833164939bd989a",
+              "subdirs": [
+                "rust-mingw"
+              ]
+            }
+          ]
+        },
+        "linux-x64": {
+          "parts": [
+            {
+              "file": "rustc-1.101.0-x86_64-unknown-linux-gnu.tar.xz",
+              "url": "https://static.rust-lang.org/dist/2026-12-24/rustc-1.101.0-x86_64-unknown-linux-gnu.tar.xz",
+              "sha256": "e4b015cbd2cc8abd44ab79e97f813e9f6053069ef1cb3093829d2f25e1a6baed",
+              "subdirs": [
+                "rustc"
+              ]
+            },
+            {
+              "file": "rust-std-1.101.0-x86_64-unknown-linux-gnu.tar.xz",
+              "url": "https://static.rust-lang.org/dist/2026-12-24/rust-std-1.101.0-x86_64-unknown-linux-gnu.tar.xz",
+              "sha256": "6114df92459b012144a6cdefd7779549344a115cb145d55541a51cba7719b3b4",
+              "subdirs": [
+                "rust-std-x86_64-unknown-linux-gnu"
+              ]
+            }
+          ]
+        },
+        "linux-arm64": {
+          "parts": [
+            {
+              "file": "rustc-1.101.0-aarch64-unknown-linux-gnu.tar.xz",
+              "url": "https://static.rust-lang.org/dist/2026-12-24/rustc-1.101.0-aarch64-unknown-linux-gnu.tar.xz",
+              "sha256": "accc191a7172350b5e14938f3469e56eabd61be07633546dbd7d8191d226a16a",
+              "subdirs": [
+                "rustc"
+              ]
+            },
+            {
+              "file": "rust-std-1.101.0-aarch64-unknown-linux-gnu.tar.xz",
+              "url": "https://static.rust-lang.org/dist/2026-12-24/rust-std-1.101.0-aarch64-unknown-linux-gnu.tar.xz",
+              "sha256": "dab6c2ead08407a4c2ab2b28939811caa30d52d5119ef514f38cbef621748926",
+              "subdirs": [
+                "rust-std-aarch64-unknown-linux-gnu"
+              ]
+            }
+          ]
+        },
+        "macos-x64": {
+          "parts": [
+            {
+              "file": "rustc-1.101.0-x86_64-apple-darwin.tar.xz",
+              "url": "https://static.rust-lang.org/dist/2026-12-24/rustc-1.101.0-x86_64-apple-darwin.tar.xz",
+              "sha256": "d61902508b0d27d80202540b96326879125dbb2c64c87094f095b471d6084f13",
+              "subdirs": [
+                "rustc"
+              ]
+            },
+            {
+              "file": "rust-std-1.101.0-x86_64-apple-darwin.tar.xz",
+              "url": "https://static.rust-lang.org/dist/2026-12-24/rust-std-1.101.0-x86_64-apple-darwin.tar.xz",
+              "sha256": "7ba6198488cbb87776cabcb0b711f885a2f3e7fa8ec33b121c48f52c880a01f3",
+              "subdirs": [
+                "rust-std-x86_64-apple-darwin"
+              ]
+            }
+          ]
+        },
+        "macos-arm64": {
+          "parts": [
+            {
+              "file": "rustc-1.101.0-aarch64-apple-darwin.tar.xz",
+              "url": "https://static.rust-lang.org/dist/2026-12-24/rustc-1.101.0-aarch64-apple-darwin.tar.xz",
+              "sha256": "363255fc6383e76914f449499d3262fffa7cedbd1f3141f43a042656372ed1f4",
+              "subdirs": [
+                "rustc"
+              ]
+            },
+            {
+              "file": "rust-std-1.101.0-aarch64-apple-darwin.tar.xz",
+              "url": "https://static.rust-lang.org/dist/2026-12-24/rust-std-1.101.0-aarch64-apple-darwin.tar.xz",
+              "sha256": "7122678529507c84881fe191fa2be6d28014b9cbf73723853d161680bffe2b0d",
+              "subdirs": [
+                "rust-std-aarch64-apple-darwin"
+              ]
+            }
+          ]
+        }
+      },
+      "unavailable": {
+        "windows": "Rust on Windows ARM isn't offered yet: it needs the MSVC linker."
+      }
+    },
+    "dotnet": {
+      "title": ".NET runtime 10 (LTS)",
+      "version": "10.0.16",
+      "bin": "",
+      "platforms": {
+        "linux-arm64": {
+          "file": "dotnet-runtime-10.0.16-linux-arm64.tar.gz",
+          "url": "https://builds.dotnet.microsoft.com/dotnet/Runtime/10.0.16/dotnet-runtime-10.0.16-linux-arm64.tar.gz",
+          "sha512": "b49e0acb2ec8c0c0d47b10d7aaef4d400f3bf621823bf3522e589fa3ffe2afd2728a1b8405ef5bc2df6ff5d04ec77389878bc0c0e351d2fe07bfac6e1b8895c7"
+        },
+        "linux-x64": {
+          "file": "dotnet-runtime-10.0.16-linux-x64.tar.gz",
+          "url": "https://builds.dotnet.microsoft.com/dotnet/Runtime/10.0.16/dotnet-runtime-10.0.16-linux-x64.tar.gz",
+          "sha512": "b4cd850a1a2e35254220372ee825feca202df3f51d869c14e7b98ea348ee125c3bbc4f6fa41270f73041d3a167cac2010f148aa2e3070c7791eeb75ad706265d"
+        },
+        "macos-arm64": {
+          "file": "dotnet-runtime-10.0.16-osx-arm64.tar.gz",
+          "url": "https://builds.dotnet.microsoft.com/dotnet/Runtime/10.0.16/dotnet-runtime-10.0.16-osx-arm64.tar.gz",
+          "sha512": "33373e33c543962c02936761c1f5f0fa766896b503f878bc4b6bcb153175f1595e2788c40a9c8592bfc338cfc13080189668cc9b97dba396d8370dee1ba727f7"
+        },
+        "macos-x64": {
+          "file": "dotnet-runtime-10.0.16-osx-x64.tar.gz",
+          "url": "https://builds.dotnet.microsoft.com/dotnet/Runtime/10.0.16/dotnet-runtime-10.0.16-osx-x64.tar.gz",
+          "sha512": "d0ee2807121728e01e0520f8e87c6cec3f0b450c86e6ceb41e52b73df2a02cf5f13d9845f7c2df0085ae93346710c4de12c91ddafe079d336f5ce78b9a2fa5cb"
+        },
+        "windows-arm64": {
+          "file": "dotnet-runtime-10.0.16-win-arm64.zip",
+          "url": "https://builds.dotnet.microsoft.com/dotnet/Runtime/10.0.16/dotnet-runtime-10.0.16-win-arm64.zip",
+          "sha512": "e72917884cf40bc236d201797916dda0d0f40a1f753163affaecd9b022f115f27bf37fa1e2d44a294370ff27c4233c1c8ef669c5ccf1ef781ef5b498cbf04caf"
+        },
+        "windows-x64": {
+          "file": "dotnet-runtime-10.0.16-win-x64.zip",
+          "url": "https://builds.dotnet.microsoft.com/dotnet/Runtime/10.0.16/dotnet-runtime-10.0.16-win-x64.zip",
+          "sha512": "49d59abed15d08c1369a9b8b4441dc472ef95a915d38c0c1090d0b2d6b5fa9e430cf4e6a410629afeab54dac4b3b0d102ebcdc07ae3930f5954dcf8fe0c30858"
+        }
+      }
+    },
+    "roslyn": {
+      "title": "C# compiler (Roslyn)",
+      "version": "5.13.0",
+      "requires": [
+        "dotnet",
+        "dotnet-ref"
+      ],
+      "platforms": {
+        "any": {
+          "file": "microsoft.net.compilers.toolset.5.13.0.nupkg",
+          "url": "https://api.nuget.org/v3-flatcontainer/microsoft.net.compilers.toolset/5.13.0/microsoft.net.compilers.toolset.5.13.0.nupkg",
+          "sha256": "972d6829f790377de74906976fccb1b4bc360c14ea450c0eff8c72d4e0398a6c",
+          "size": 22888592
+        }
+      }
+    },
+    "dotnet-ref": {
+      "title": ".NET 10 reference assemblies",
+      "version": "10.0.16",
+      "setup": "dotnet-ref",
+      "platforms": {
+        "any": {
+          "file": "microsoft.netcore.app.ref.10.0.16.nupkg",
+          "url": "https://api.nuget.org/v3-flatcontainer/microsoft.netcore.app.ref/10.0.16/microsoft.netcore.app.ref.10.0.16.nupkg",
+          "sha256": "a77bf9e3cd00f9872931e4bc510edf7130a9cbb9c1975cfadcd83c66c3d95819",
+          "size": 7189244
+        }
+      }
+    },
+    "kotlin": {
+      "title": "Kotlin compiler",
+      "version": "2.5.0",
+      "requires": [
+        "jdk"
+      ],
+      "bin": "lib",
+      "platforms": {
+        "any": {
+          "file": "kotlin-compiler-2.5.0.zip",
+          "url": "https://github.com/JetBrains/kotlin/releases/download/v2.5.0/kotlin-compiler-2.5.0.zip",
+          "sha256": "eed3e0c994d7588d27f74e80c5623a97118006d78ed2c5bb756af97903815a27",
+          "size": 91490731
+        }
+      }
+    },
+    "php": {
+      "title": "PHP 8.5",
+      "version": "8.5.14",
+      "bin": "",
+      "platforms": {
+        "windows-x64": {
+          "file": "php-8.5.14-nts-Win32-vs17-x64.zip",
+          "url": "https://downloads.php.net/~windows/releases/archives/php-8.5.14-nts-Win32-vs17-x64.zip",
+          "sha256": "4cebe0d74f4945e2713062466d5d7cd32c50868ea38bc5606fe95360d582d8ae",
+          "size": 36383135
+        }
+      },
+      "system": {
+        "linux": {
+          "programs": [
+            "php"
+          ],
+          "paths": [
+            "/usr/bin",
+            "/usr/local/bin"
+          ],
+          "min_version": "8.1",
+          "hint": "install php-cli (Debian/Ubuntu) or php-cli (Fedora)."
+        },
+        "macos": {
+          "programs": [
+            "php"
+          ],
+          "paths": [
+            "/opt/homebrew/bin",
+            "/usr/local/bin"
+          ],
+          "min_version": "8.1",
+          "hint": "install it with Homebrew: brew install php."
+        }
+      }
+    },
+    "ruby": {
+      "title": "Ruby",
+      "version": "system",
+      "platforms": {},
+      "system": {
+        "linux": {
+          "programs": [
+            "ruby"
+          ],
+          "paths": [
+            "/usr/bin",
+            "/usr/local/bin"
+          ],
+          "min_version": "3.0",
+          "hint": "install ruby (Debian/Ubuntu or Fedora)."
+        },
+        "macos": {
+          "programs": [
+            "ruby"
+          ],
+          "paths": [
+            "/opt/homebrew/opt/ruby/bin",
+            "/usr/local/opt/ruby/bin"
+          ],
+          "min_version": "3.0",
+          "hint": "install it with Homebrew: brew install ruby (macOS's own Ruby 2.6 is too old)."
+        }
+      },
+      "unavailable": {
+        "windows": "Ruby isn't offered on Windows: inside the sandbox it can't load its own standard library (require resolves the real path of every parent folder, which the sandbox doesn't let it read). Use a Linux or macOS judge."
+      }
+    },
+    "r": {
+      "title": "R",
+      "version": "system",
+      "platforms": {},
+      "system": {
+        "linux": {
+          "programs": [
+            "Rscript"
+          ],
+          "paths": [
+            "/usr/bin",
+            "/usr/local/bin"
+          ],
+          "min_version": "4.0",
+          "hint": "install r-base-core (Debian/Ubuntu) or R-core (Fedora).",
+          "readable": [
+            "/etc/R"
+          ]
+        },
+        "macos": {
+          "programs": [
+            "Rscript"
+          ],
+          "paths": [
+            "/usr/local/bin",
+            "/opt/homebrew/bin"
+          ],
+          "min_version": "4.0",
+          "hint": "install R from CRAN (r-project.org) or with Homebrew: brew install r."
+        }
+      },
+      "unavailable": {
+        "windows": "R isn't offered on Windows: R for Windows ships only as an installer, so Satyank can't pin and sandbox it. Use a Linux or macOS judge."
+      }
+    },
+    "bash": {
+      "title": "Bash",
+      "version": "system",
+      "platforms": {},
+      "system": {
+        "linux": {
+          "programs": [
+            "bash"
+          ],
+          "paths": [
+            "/usr/bin",
+            "/bin"
+          ],
+          "min_version": "4.0",
+          "hint": "install bash."
+        },
+        "macos": {
+          "programs": [
+            "bash"
+          ],
+          "paths": [
+            "/opt/homebrew/bin",
+            "/usr/local/bin",
+            "/bin"
+          ],
+          "min_version": "3.2",
+          "hint": "macOS includes Bash 3.2; brew install bash gives a newer one."
+        }
+      },
+      "unavailable": {
+        "windows": "Bash isn't offered on Windows. Use a Linux or macOS judge."
+      }
+    }
+  }
+}

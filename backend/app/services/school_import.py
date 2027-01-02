@@ -15,7 +15,7 @@ import re
 import shutil
 import uuid
 from datetime import datetime, timezone
-from typing import Dict, List, Set, Tuple
+from typing import Dict, List, Optional, Set, Tuple
 
 from backend.app.config import settings
 from backend.app.database import get_db
@@ -135,7 +135,8 @@ def _download_submission(
     return downloaded, reasons, used
 
 
-def import_submissions(provider: str, req: ImportSubmissionsRequest, assessment: AssessmentResponse) -> ImportSubmissionsResponse:
+def import_submissions(provider: str, req: ImportSubmissionsRequest, assessment: AssessmentResponse,
+                       owner_id: Optional[str] = None) -> ImportSubmissionsResponse:
     connector = get_connector(provider)
     assignment = connector.get_assignment(req.class_id, req.assignment_id)
     submissions = connector.list_submissions(req.class_id, req.assignment_id)
@@ -221,6 +222,7 @@ def import_submissions(provider: str, req: ImportSubmissionsRequest, assessment:
         temp_dir=temp_dir,
         feedback_mode=req.feedback_mode,
         source=provider,
+        owner_id=owner_id,
         external_assignment={
             "class_id": req.class_id,
             "class_name": req.class_name,

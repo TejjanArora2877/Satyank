@@ -63,3 +63,10 @@ landing/shots/
 
 # UI screenshot tool output (tools/ui-snapshots)
 tools/ui-snapshots/.out/
+
+# Built by frontend/scripts/build-web.mjs (npm run build / npm run dev)
+frontend/public/web/react-vendor.js
+frontend/public/web/web-build.js
+
+# Built by scripts/dsa_problems.py
+dsa-problems/

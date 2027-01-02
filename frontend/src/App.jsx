@@ -1,4 +1,5 @@
-import React, { useState, useEffect, useCallback, useRef } from 'react';
+import React, { Suspense, lazy, useState, useEffect, useCallback, useRef } from 'react';
+import { HashRouter, Navigate, useLocation, useNavigate } from 'react-router-dom';
 import Sidebar, { TopBar } from './components/Sidebar';
 import ReferenceMaterials from './components/ReferenceMaterials';
 import AssessmentsRubrics from './components/AssessmentsRubrics';
@@ -6,15 +7,87 @@ import GradeSubmissions from './components/GradeSubmissions';
 import ResultsReview from './components/ResultsReview';
 import SchoolConnections from './components/SchoolConnections';
 import { api, isAbortError } from './api';
+import { AuthProvider, useAuth } from './auth/AuthContext';
+import { SignedOutRoutes, StartupScreen, useLeaveAuthPages } from './auth/SignInPages';
+import AccountPage from './account/AccountPage';
+import PeoplePage from './admin/PeoplePage';
+import StudentShell from './student/StudentShell';
+import { LoadingRow } from './components/ui';
+
+// The code pages bring the editor, Markdown and maths: loaded when first opened
+const ProblemsPage = lazy(() => import('./coding/ProblemsPage'));
+const PlaygroundPage = lazy(() => import('./coding/PlaygroundPage'));
+const CodeGradingPage = lazy(() => import('./coding/CodeGradingPage'));
+const ClassesPage = lazy(() => import('./teaching/ClassesPage'));
+const AssignmentsPage = lazy(() => import('./teaching/AssignmentsPage'));
+const ClassroomPage = lazy(() => import('./admin/ClassroomPage'));
 
 const HEALTH_POLL_MS = 30000;
 const HEALTH_TIMEOUT_MS = 10000;
 const OFFLINE_STATUS = { status: 'offline', ollama_ready: false };
 
+// Below this window width the sidebar starts as an icon rail
+const NARROW_WINDOW = '(max-width: 1199px)';
+
+// The sidebar follows the window width until the user toggles it; crossing the
+// breakpoint again hands control back to the width.
+function useSidebarCollapsed() {
+  const [collapsed, setCollapsed] = useState(() => window.matchMedia(NARROW_WINDOW).matches);
+  useEffect(() => {
+    const query = window.matchMedia(NARROW_WINDOW);
+    const onChange = (e) => setCollapsed(e.matches);
+    query.addEventListener('change', onChange);
+    return () => query.removeEventListener('change', onChange);
+  }, []);
+  const toggle = useCallback(() => setCollapsed((c) => !c), []);
+  return [collapsed, toggle];
+}
+
+// Each section has its own address (#/materials, #/people, ...). Hash addresses, because
+// the API also answers at unprefixed paths such as /assessments.
+const STAFF_SECTIONS = ['materials', 'assessments', 'problems', 'playground', 'grade', 'results', 'code', 'classes', 'assignments', 'school', 'account'];
+const ADMIN_SECTIONS = ['people', 'classroom'];
+
 export default function App() {
-  const [activeSection, setActiveSection] = useState('materials');
-  const [sidebarOpen, setSidebarOpen] = useState(false);
-  const closeSidebar = useCallback(() => setSidebarOpen(false), []);
+  return (
+    <HashRouter>
+      <AuthProvider>
+        <Root />
+      </AuthProvider>
+    </HashRouter>
+  );
+}
+
+function Root() {
+  const auth = useAuth();
+  if (auth.loading) return <StartupScreen />;
+  if (!auth.user) {
+    return auth.error ? <StartupScreen error={auth.error} onRetry={auth.refresh} /> : <SignedOutRoutes />;
+  }
+  return <SignedIn student={auth.user.role === 'student'} />;
+}
+
+function SignedIn({ student }) {
+  useLeaveAuthPages();
+  return student ? <StudentShell /> : <StaffShell />;
+}
+
+function StaffShell() {
+  const { user, mode } = useAuth();
+  const { pathname } = useLocation();
+  const navigate = useNavigate();
+  const sections = user.role === 'admin'
+    ? [...STAFF_SECTIONS, ...ADMIN_SECTIONS.filter((s) => s !== 'classroom' || mode === 'individual')] : STAFF_SECTIONS;
+  const requested = pathname.replace(/^\/+/, '').split('/')[0];
+  const activeSection = sections.includes(requested) ? requested : null;
+  const setActiveSection = useCallback((id) => navigate(`/${id}`), [navigate]);
+  const [sidebarCollapsed, toggleSidebar] = useSidebarCollapsed();
+  const scrollRef = useRef(null);
+
+  // A new section starts at its top, not wherever the last one was scrolled to
+  useEffect(() => {
+    if (scrollRef.current) scrollRef.current.scrollTop = 0;
+  }, [activeSection]);
   const [healthStatus, setHealthStatus] = useState(null);
   const [selectedAssessmentId, setSelectedAssessmentId] = useState('');
   const [gradingResult, setGradingResult] = useState(null);
@@ -117,24 +190,28 @@ export default function App() {
     refreshAssessments,
   };
 
+  if (!activeSection) return <Navigate to="/materials" replace />;
+
   return (
-    <div className="app-shell">
+    <div className={`app-shell${sidebarCollapsed ? ' rail' : ''}`}>
       <Sidebar
         activeSection={activeSection}
         onSelectSection={setActiveSection}
         healthStatus={healthStatus}
-        open={sidebarOpen}
-        onClose={closeSidebar}
+        collapsed={sidebarCollapsed}
+        user={user}
       />
 
       <div className="main-col">
       <TopBar
         activeSection={activeSection}
-        sidebarOpen={sidebarOpen}
-        onToggleSidebar={() => setSidebarOpen((o) => !o)}
+        sidebarCollapsed={sidebarCollapsed}
+        onToggleSidebar={toggleSidebar}
       />
 
+      <div className="main-scroll" ref={scrollRef}>
       <main className="main-content">
+        <div key={activeSection} className="section-enter">
         {activeSection === 'materials' && <ReferenceMaterials />}
         {activeSection === 'assessments' && (
           <AssessmentsRubrics
@@ -163,8 +240,22 @@ export default function App() {
             onGoTo={setActiveSection}
           />
         )}
+        {['problems', 'playground', 'code', 'classes', 'assignments', 'classroom'].includes(activeSection) && (
+          <Suspense fallback={<LoadingRow>Loading…</LoadingRow>}>
+            {activeSection === 'problems' && <ProblemsPage />}
+            {activeSection === 'playground' && <PlaygroundPage />}
+            {activeSection === 'code' && <CodeGradingPage />}
+            {activeSection === 'classes' && <ClassesPage />}
+            {activeSection === 'assignments' && <AssignmentsPage />}
+            {activeSection === 'classroom' && <ClassroomPage />}
+          </Suspense>
+        )}
         {activeSection === 'school' && <SchoolConnections />}
+        {activeSection === 'people' && <PeoplePage />}
+        {activeSection === 'account' && <AccountPage />}
+        </div>
       </main>
+      </div>
       </div>
     </div>
   );

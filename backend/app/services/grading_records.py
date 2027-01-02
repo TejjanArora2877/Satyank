@@ -54,6 +54,7 @@ def save_grading_record(
     sub_type: str,
     sub_filename: Optional[str] = None,
     conn: Optional[sqlite3.Connection] = None,
+    owner_id: Optional[str] = None,
 ) -> None:
     """
     Persists a graded submission for auditing and history, filling in the record
@@ -81,8 +82,8 @@ def save_grading_record(
                     student_text, total_score, max_score, percentage,
                     requires_teacher_review, review_reasons,
                     criterion_results, evidence_citations, provenance,
-                    question_results, overall_feedback, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    question_results, overall_feedback, created_at, owner_id
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """, (
                 record_id,
                 res.assessment_id,
@@ -100,7 +101,8 @@ def save_grading_record(
                 json.dumps(res.provenance),
                 json.dumps([q.model_dump() for q in res.question_results]) if res.question_results else None,
                 res.overall_feedback or "",
-                now_iso
+                now_iso,
+                owner_id
             ))
     except Exception as e:
         logger.error(f"[Persistence] Failed to save grading record for '{sub_filename or sub_type}': {e}", exc_info=True)

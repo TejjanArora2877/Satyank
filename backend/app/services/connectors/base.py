@@ -74,6 +74,14 @@ class ExternalSubmission:
     other_attachments: List[str] = field(default_factory=list)
 
 
+@dataclass
+class RosterEntry:
+    """A student in a school class, as the provider knows them."""
+    external_id: str
+    name: str
+    email: Optional[str] = None
+
+
 class BaseConnector:
     provider: str = ""          # "classroom" | "teams"
     name: str = ""              # "Google Classroom"
@@ -120,6 +128,10 @@ class BaseConnector:
 
     def list_submissions(self, class_id: str, assignment_id: str) -> List[ExternalSubmission]:
         """Turned-in submissions, with their attachments (not yet downloaded)."""
+        raise NotImplementedError
+
+    def list_roster(self, class_id: str) -> List["RosterEntry"]:
+        """The class's students (teachers left out), for making Satyank accounts."""
         raise NotImplementedError
 
     def download_file(self, file: ExternalFile, dest_stem: str, max_bytes: int) -> str:

@@ -1,5 +1,8 @@
-import React from 'react';
-import { BookCopy, ChartColumn, ClipboardList, Menu, PenLine, ChevronRight, School } from 'lucide-react';
+import React, { useLayoutEffect, useRef, useState } from 'react';
+import { BookCopy, ChartColumn, ClipboardList, Code2, FileCode2, PenLine, SquareTerminal, GraduationCap, ChevronRight, School, PanelLeftClose, PanelLeftOpen, Monitor, Moon, Sun, Users, CircleUser, CalendarCheck, Wifi } from 'lucide-react';
+import WindowControls, { useDesktopWindow } from './WindowControls';
+import { THEME_ORDER, useTheme } from '../theme';
+import { useAuth } from '../auth/AuthContext';
 
 // Grouped in the order a teacher works: set up once, then grade and review.
 export const NAV_GROUPS = [
@@ -8,6 +11,8 @@ export const NAV_GROUPS = [
     items: [
       { id: 'materials', label: 'Reference materials', icon: BookCopy },
       { id: 'assessments', label: 'Assessments & rubrics', icon: ClipboardList },
+      { id: 'problems', label: 'Coding problems', icon: Code2 },
+      { id: 'playground', label: 'Code playground', icon: SquareTerminal },
     ],
   },
   {
@@ -15,6 +20,14 @@ export const NAV_GROUPS = [
     items: [
       { id: 'grade', label: 'Grade answers', icon: PenLine },
       { id: 'results', label: 'Results & review', icon: ChartColumn },
+      { id: 'code', label: 'Grade code', icon: FileCode2 },
+    ],
+  },
+  {
+    label: 'Teaching',
+    items: [
+      { id: 'classes', label: 'Classes', icon: GraduationCap },
+      { id: 'assignments', label: 'Assignments', icon: CalendarCheck },
     ],
   },
   {
@@ -23,11 +36,20 @@ export const NAV_GROUPS = [
       { id: 'school', label: 'Connect your school', icon: School },
     ],
   },
+  {
+    label: 'Admin',
+    adminOnly: true,
+    items: [
+      { id: 'people', label: 'People', icon: Users },
+      { id: 'classroom', label: 'Host a classroom', icon: Wifi, individualOnly: true },
+    ],
+  },
 ];
 
-export const SECTION_LABELS = Object.fromEntries(
-  NAV_GROUPS.flatMap((g) => g.items.map((i) => [i.id, i.label]))
-);
+export const SECTION_LABELS = {
+  ...Object.fromEntries(NAV_GROUPS.flatMap((g) => g.items.map((i) => [i.id, i.label]))),
+  account: 'Your account',
+};
 
 function healthOf(healthStatus) {
   if (!healthStatus) return { dot: '', text: 'Connecting…' };
@@ -39,73 +61,130 @@ function healthOf(healthStatus) {
 export function BrandMark() {
   return (
     <svg className="brand-mark" viewBox="0 0 32 32" aria-hidden="true">
-      <rect width="32" height="32" rx="9" fill="var(--accent)" />
+      <rect width="32" height="32" rx="9" fill="var(--accent-fill)" />
       <path d="M9 16.5l4.5 4.5L23 11.5" fill="none" stroke="#fff" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round" />
     </svg>
   );
 }
 
-export default function Sidebar({ activeSection, onSelectSection, healthStatus, open, onClose }) {
+// Places the highlight under the active nav item, and keeps it there when items resize
+// (rail toggle, short windows). It only animates once it has been placed, so it never
+// slides in from the top on first render.
+function useNavIndicator(navRef, activeSection) {
+  const [box, setBox] = useState(null);
+  const [ready, setReady] = useState(false);
+
+  useLayoutEffect(() => {
+    const nav = navRef.current;
+    if (!nav) return undefined;
+    const place = () => {
+      const item = nav.querySelector('.nav-item.active');
+      setBox(item ? { top: item.offsetTop, height: item.offsetHeight } : null);
+    };
+    place();
+    const observer = new ResizeObserver(place);
+    observer.observe(nav);
+    return () => observer.disconnect();
+  }, [navRef, activeSection]);
+
+  useLayoutEffect(() => {
+    if (box && !ready) {
+      const frame = requestAnimationFrame(() => setReady(true));
+      return () => cancelAnimationFrame(frame);
+    }
+    return undefined;
+  }, [box, ready]);
+
+  return { box, ready };
+}
+
+export default function Sidebar({ activeSection, onSelectSection, healthStatus, collapsed, user }) {
+  const { mode } = useAuth();
+  const groups = NAV_GROUPS.filter((g) => !g.adminOnly || user?.role === 'admin')
+    .map((g) => ({ ...g, items: g.items.filter((i) => !i.individualOnly || mode === 'individual') }));
   const health = healthOf(healthStatus);
+  const navRef = useRef(null);
+  const indicator = useNavIndicator(navRef, activeSection);
 
   return (
-    <>
-      <div className={`sidebar-scrim${open ? ' open' : ''}`} onClick={onClose} aria-hidden="true" />
-      <aside className={`sidebar${open ? ' open' : ''}`} id="app-sidebar" aria-label="Main">
-        <div className="sidebar-brand">
-          <BrandMark />
-          <div>
-            <div className="brand-name">Satyank</div>
-            <div className="brand-sub">Explainable grading</div>
-          </div>
+    <aside className="sidebar" id="app-sidebar" aria-label="Main">
+      <div className="sidebar-brand">
+        <BrandMark />
+        <div className="brand-text">
+          <div className="brand-name">Satyank</div>
+          <div className="brand-sub">Explainable grading</div>
         </div>
+      </div>
 
-        <nav aria-label="Sections">
-          {NAV_GROUPS.map((group) => (
-            <div className="nav-group" key={group.label}>
-              <div className="nav-group-label">{group.label}</div>
-              {group.items.map(({ id, label, icon: Icon }) => (
-                <button
-                  key={id}
-                  type="button"
-                  className={`nav-item${activeSection === id ? ' active' : ''}`}
-                  aria-current={activeSection === id ? 'page' : undefined}
-                  onClick={() => {
-                    onSelectSection(id);
-                    onClose();
-                  }}
-                >
-                  <Icon size={18} aria-hidden="true" />
-                  {label}
-                </button>
-              ))}
-            </div>
-          ))}
-        </nav>
-
-        <div className="sidebar-footer">
-          <div className="system-status" role="status">
-            <span className={`status-dot ${health.dot}`} aria-hidden="true" />
-            <span>{health.text}</span>
+      <nav aria-label="Sections" ref={navRef} className={indicator.box ? 'has-indicator' : undefined}>
+        {indicator.box && (
+          <span
+            className={`nav-indicator${indicator.ready ? ' ready' : ''}`}
+            style={{ transform: `translateY(${indicator.box.top}px)`, height: indicator.box.height }}
+            aria-hidden="true"
+          />
+        )}
+        {groups.map((group) => (
+          <div className="nav-group" key={group.label}>
+            <div className="nav-group-label">{group.label}</div>
+            {group.items.map(({ id, label, icon: Icon }) => (
+              <button
+                key={id}
+                type="button"
+                className={`nav-item${activeSection === id ? ' active' : ''}`}
+                aria-current={activeSection === id ? 'page' : undefined}
+                title={collapsed ? label : undefined}
+                onClick={() => onSelectSection(id)}
+              >
+                <Icon size={18} aria-hidden="true" />
+                <span className="nav-label">{label}</span>
+              </button>
+            ))}
           </div>
+        ))}
+      </nav>
+
+      <div className="sidebar-footer">
+        {user && (
+          <button
+            type="button"
+            className={`nav-item account-item${activeSection === 'account' ? ' active' : ''}`}
+            aria-current={activeSection === 'account' ? 'page' : undefined}
+            title={collapsed ? `${user.display_name}: your account` : undefined}
+            onClick={() => onSelectSection('account')}
+          >
+            <CircleUser size={18} aria-hidden="true" />
+            <span className="nav-label account-label">
+              <span className="account-name">{user.display_name}</span>
+              <span className="account-role">{user.role === 'admin' ? 'Admin' : 'Teacher'}</span>
+            </span>
+          </button>
+        )}
+        <div className="system-status" role="status" title={collapsed ? health.text : undefined}>
+          <span className={`status-dot ${health.dot}`} aria-hidden="true" />
+          <span className="status-text">{health.text}</span>
         </div>
-      </aside>
-    </>
+      </div>
+    </aside>
   );
 }
 
-export function TopBar({ activeSection, sidebarOpen, onToggleSidebar }) {
+export function TopBar({ activeSection, sidebarCollapsed, onToggleSidebar }) {
+  const ToggleIcon = sidebarCollapsed ? PanelLeftOpen : PanelLeftClose;
+  const toggleLabel = sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar';
+  const desktopWindow = useDesktopWindow();
   return (
     <div className="topbar">
       <button
         type="button"
-        className="btn btn-ghost btn-sm btn-icon menu-toggle"
+        className="btn btn-ghost btn-sm btn-icon"
         onClick={onToggleSidebar}
-        aria-expanded={sidebarOpen}
+        aria-expanded={!sidebarCollapsed}
         aria-controls="app-sidebar"
-        aria-label={sidebarOpen ? 'Close menu' : 'Open menu'}
+        aria-label={toggleLabel}
+        title={toggleLabel}
       >
-        <Menu size={18} aria-hidden="true" />
+        <ToggleIcon size={18} aria-hidden="true" />
       </button>
       <ol className="breadcrumb" aria-label="Breadcrumb">
         <li>Satyank</li>
@@ -114,6 +193,28 @@ export function TopBar({ activeSection, sidebarOpen, onToggleSidebar }) {
           <span>{SECTION_LABELS[activeSection]}</span>
         </li>
       </ol>
+      <div className="topbar-actions">
+        <ThemeButton />
+      </div>
+      {desktopWindow && <WindowControls maximized={desktopWindow.maximized} />}
     </div>
+  );
+}
+
+const THEMES = {
+  system: { icon: Monitor, label: 'Theme follows your system' },
+  dark: { icon: Moon, label: 'Dark theme' },
+  light: { icon: Sun, label: 'Light theme' },
+};
+
+function ThemeButton() {
+  const [choice, cycle] = useTheme();
+  const next = THEMES[THEME_ORDER[(THEME_ORDER.indexOf(choice) + 1) % THEME_ORDER.length]];
+  const { icon: Icon, label } = THEMES[choice];
+  const text = `${label}. Switch to ${next.label.charAt(0).toLowerCase()}${next.label.slice(1)}`;
+  return (
+    <button type="button" className="btn btn-ghost btn-sm btn-icon" onClick={cycle} aria-label={text} title={text}>
+      <Icon size={17} aria-hidden="true" />
+    </button>
   );
 }
