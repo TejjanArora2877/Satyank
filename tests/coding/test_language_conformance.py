@@ -2,6 +2,8 @@
 Every language, in the real sandbox: the same programs must get the same verdicts on
 Windows, Linux and macOS. A Tier 2 language is offered on an OS only where this passes.
 """
+from dataclasses import replace
+
 import pytest
 
 from backend.app.services.coding import judge as J
@@ -101,6 +103,9 @@ for _table, _extra in ((SUM, T2.SUM), (ECHO, T2.ECHO), (EXIT3, T2.EXIT3), (CE_LI
 
 FAST = J.ProblemLimits(time_limit_ms=1000, memory_mb=256, output_limit_mb=1,
                        time_factors={lang: 1.0 for lang in LANGS})
+# Filling the memory takes CPU time too: on a slow machine Bash and C# need over a second to
+# reach 256 MB, and would get TLE first. Only the memory limit should be able to stop them.
+ROOMY = replace(FAST, time_limit_ms=10_000)
 
 
 @pytest.fixture(params=LANGS)
@@ -154,7 +159,7 @@ def test_time_limit(lang, make_tests):
 
 
 def test_memory_limit(lang, make_tests):
-    j = J.judge(ALLOC[lang].encode(), lang, make_tests([("", "")]), limits=FAST)
+    j = J.judge(ALLOC[lang].encode(), lang, make_tests([("", "")]), limits=ROOMY)
     assert j.verdict == "MLE", [(t.verdict, t.message, t.memory_kb, t.stderr[-200:]) for t in j.tests]
 
 
